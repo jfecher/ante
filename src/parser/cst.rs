@@ -479,14 +479,14 @@ pub struct Assignment {
     pub op: Option<(CompoundAssignOp, ExprId)>,
 }
 
-/// An imperative loop `while cond do body` whose body and whole expression are Unit.
+/// `while cond do body`
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Hash, Clone)]
 pub struct While {
     pub condition: ExprId,
     pub body: ExprId,
 }
 
-/// An end-exclusive numeric range loop `for variable in start .. end do body`.
+/// `for variable in start .. end do body`
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Hash, Clone)]
 pub struct For {
     pub variable: NameId,

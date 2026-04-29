@@ -512,16 +512,16 @@ enum ExprDesugar {
     /// `"a${x}b${y}c"` desugars to `"a" ++ cast x : String ++ "b" ++ cast y : String ++ "c"`
     StringInterpolation(ExprId),
 
-    /// For `if <and-chain containing is> then T else E`, rewrite the whole If into
-    /// a nested match so each `is`'s pattern bindings scope over subsequent
-    /// chain elements and the then-branch.
+    /// `if <and-chain containing is> then T else E`: rewrite the whole If into
+    /// a nested match so each `is`'s pattern bindings are in scope for any
+    /// subsequent chain elements and the then branch.
     IfWithIs(ExprId),
 
-    /// For a value-position `and`-chain containing at least one `is`, rewrite the
-    /// whole chain (used as a Bool) into a nested match.
+    /// Value-position `and`-chain containing at least one `is`: rewrite the
+    /// whole chain into a nested match.
     AndWithIs(ExprId),
 
-    /// A bare `x is P` not absorbed by a parent IfWithIs / AndWithIs.
+    /// A bare `x is P` not in a parent if/and expression.
     BareIs(ExprId),
 }
 
@@ -785,9 +785,9 @@ fn desugar_tilde_arrow(expr: ExprId, context: &mut DesugarContext) {
 
 /// Element of a flattened `and`-chain.
 enum ChainElement {
-    /// Opaque boolean subexpression with no pattern bindings to propagate.
+    /// No pattern bindings to propagate.
     Cond(ExprId),
-    /// `lhs is pattern`, whose pattern bindings scope over subsequent chain elements.
+    /// `lhs is pattern`: pattern bindings scope over subsequent chain elements.
     Is(cst::Is),
 }
 
