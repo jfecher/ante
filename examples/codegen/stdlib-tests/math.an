@@ -21,6 +21,11 @@ main () =
     assert <| abs (0.0 - 7.5) == 7.5
     assert <| abs 5 == 5
     assert <| abs (0 - 12345) == 12345
+
+    assert <| -3 % 5 == 2
+    assert <| 3 % -5 == -2
+    assert <| -3 % -5 == -3
+
     assert <| (try do checked_add_i32 2_147_483_647 1) is None
     assert <| (try do checked_add_i32 40 2) is Some 42
     assert <| (try do checked_add_i8 127i8 1i8) is None
