@@ -1022,9 +1022,17 @@ impl<'ctx> ModuleContext<'ctx> {
                 self.builder.build_float_div(a, b, "").unwrap().as_basic_value_enum()
             },
             mir::Instruction::ModSigned(a, b) => {
+                // `srem` truncates, so adjust a nonzero remainder to take the sign of the divisor for floored modulo
                 let a = self.lookup_value(a).into_int_value();
                 let b = self.lookup_value(b).into_int_value();
-                self.builder.build_int_signed_rem(a, b, "").unwrap().as_basic_value_enum()
+                let remainder = self.builder.build_int_signed_rem(a, b, "").unwrap();
+                let zero = remainder.get_type().const_zero();
+                let nonzero = self.builder.build_int_compare(IntPredicate::NE, remainder, zero, "").unwrap();
+                let sign_bits = self.builder.build_xor(remainder, b, "").unwrap();
+                let signs_differ = self.builder.build_int_compare(IntPredicate::SLT, sign_bits, zero, "").unwrap();
+                let adjust = self.builder.build_and(nonzero, signs_differ, "").unwrap();
+                let adjusted = self.builder.build_int_add(remainder, b, "").unwrap();
+                self.builder.build_select(adjust, adjusted, remainder, "").unwrap()
             },
             mir::Instruction::ModUnsigned(a, b) => {
                 let a = self.lookup_value(a).into_int_value();

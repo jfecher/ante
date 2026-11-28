@@ -881,6 +881,24 @@ impl Builder {
         self.write(";");
     }
 
+    /// `<result> vN = <a> % <b>; if (vN != 0 && (vN ^ <b>) < 0) vN += <b>;`
+    /// C's `%` truncates, so this adjusts the remainder to take the sign of the divisor for floored modulo.
+    fn write_mod_signed(
+        &mut self, id: InstructionId, definition: &mir::Definition, mir: &mir::Mir, a: &mir::Value, b: &mir::Value,
+    ) {
+        self.write_binary_signed(id, definition, mir, a, " % ", b, true);
+
+        let signed = match definition.instruction_result_type(id) {
+            mir::Type::Primitive(mir::PrimitiveType::Int(kind)) => int_kind_with_sign(*kind, true),
+            other => unreachable!("ModSigned result should be an integer, found {other}"),
+        };
+        let _ = write!(self.current_item, " if (({signed}){id} != 0 && (({signed}){id} ^ ");
+        self.write_int_operand(b, true, definition, mir);
+        let _ = write!(self.current_item, ") < 0) {id} += ");
+        self.write_int_operand(b, true, definition, mir);
+        self.write(";");
+    }
+
     /// Write `(intN_t)value` / `(uintN_t)value`, choosing the same-width type of the requested
     /// signedness so the following operation interprets the bits correctly. Char operands (a
     /// signed/unsigned compare on a `char`) are cast to the matching 1-byte type; anything else
@@ -1234,7 +1252,7 @@ impl Builder {
             mir::Instruction::DivSigned(a, b) => self.write_binary_signed(id, definition, mir, a, " / ", b, true),
             mir::Instruction::DivUnsigned(a, b) => self.write_binary_signed(id, definition, mir, a, " / ", b, false),
             mir::Instruction::DivFloat(a, b) => self.write_binary(id, definition, mir, a, " / ", b),
-            mir::Instruction::ModSigned(a, b) => self.write_binary_signed(id, definition, mir, a, " % ", b, true),
+            mir::Instruction::ModSigned(a, b) => self.write_mod_signed(id, definition, mir, a, b),
             mir::Instruction::ModUnsigned(a, b) => self.write_binary_signed(id, definition, mir, a, " % ", b, false),
             mir::Instruction::ModFloat(a, b) => {
                 self.write_result_binding(id, definition);
