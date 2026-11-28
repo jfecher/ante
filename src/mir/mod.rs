@@ -129,7 +129,7 @@ where
     let mut items = Vec::new();
 
     for crate_ in GetCrateGraph.get(compiler).values() {
-        for file in crate_.source_files.values() {
+        for file in crate_.source_files().values() {
             let parse = Parse(*file).get(compiler);
             for item in parse.cst.top_level_items.iter() {
                 items.push(item.id);

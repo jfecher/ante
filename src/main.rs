@@ -369,7 +369,7 @@ fn display_tokens(compiler: &Db) {
     let crates = GetCrateGraph.get(compiler);
     let local_crate = &crates[&CrateId::LOCAL];
 
-    for file_id in local_crate.source_files.values() {
+    for file_id in local_crate.source_files().values() {
         let file = file_id.get(compiler);
         let tokens = lexer::Lexer::new(&file.contents).collect::<Vec<_>>();
         for (token, _) in tokens {
@@ -387,7 +387,7 @@ fn for_each_emitted_file(
     let mut diagnostics = BTreeSet::new();
     for (crate_id, crate_) in crates.iter() {
         if emit_all || *crate_id == CrateId::LOCAL {
-            for file in crate_.source_files.values() {
+            for file in crate_.source_files().values() {
                 diagnostics.extend(f(compiler, *file));
             }
         }
@@ -587,7 +587,7 @@ fn select_main(compiler: &Db, bin: Option<&str>) -> TopLevelName {
     let local_crate = &crates[&CrateId::LOCAL];
 
     let mut mains = BTreeSet::new();
-    for (path, file_id) in &local_crate.source_files {
+    for (path, file_id) in local_crate.source_files() {
         let definitions = AllDefinitions(*file_id).get(compiler);
         for (name, top_level_name) in &definitions.definitions {
             if name.as_str() == "main" && top_level_name.top_level_item.source_file == *file_id {

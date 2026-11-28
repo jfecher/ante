@@ -110,13 +110,7 @@ fn load_module(db: &Db, crate_name: &str, path: &Path, file: SourceFileId) -> Mo
 
 /// `Std` and `Foo/Bar.an` give `Std.Foo.Bar`
 fn module_name(crate_name: &str, path: &Path) -> String {
-    let mut name = crate_name.to_owned();
-    let parents = path.parent().into_iter().flatten();
-    for segment in parents.chain(path.file_stem()) {
-        name.push('.');
-        name.push_str(&segment.to_string_lossy());
-    }
-    name
+    ante::paths::dotted_module_path(crate_name, &ante::paths::module_path(path))
 }
 
 /// Return a string representing the signature of the given item
@@ -168,7 +162,8 @@ fn load_session(root: &Path) -> Option<Session> {
 
     let graph = GetCrateGraph.get(&db);
     let crate_ = graph.get(&crate_id)?;
-    let modules = crate_.source_files.iter().map(|(path, file)| load_module(&db, &crate_.name, path, *file)).collect();
+    let modules =
+        crate_.source_files().iter().map(|(path, file)| load_module(&db, &crate_.name, path, *file)).collect();
     Some(Session { crate_name: c_string(crate_.name.clone()), modules })
 }
 

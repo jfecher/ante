@@ -1,19 +1,19 @@
 use std::{
     collections::BTreeMap,
+    ffi::OsStr,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-use clap::builder::OsStr;
 use rustc_hash::FxHashSet;
 
 use crate::{
     dependencies::DEPENDENCIES_DIR_NAME,
     files::read_file,
-    incremental::{Crate, Db, GetCrateGraph, SourceFile},
+    incremental::{Crate, Db, GetCrateGraph, ModuleCandidates, ModuleFile, SourceFile},
     manifest::{MANIFEST_FILE_NAME, Manifest},
     name_resolution::namespace::{CrateId, SourceFileId},
-    paths::stdlib_path,
+    paths::{module_name, module_path, stdlib_path},
     project::{MAIN_FILE, SRC_FOLDER},
 };
 
@@ -88,18 +88,16 @@ fn add_stdlib_crate(crates: &mut CrateGraph) {
 fn populate_local_crate_with_starting_files(
     compiler: &mut Db, crates: &mut CrateGraph, local_crate_root: &std::path::Path, starting_files: &[PathBuf],
 ) {
-    let mut source_files = BTreeMap::new();
+    let mut crate_ = Crate::new(DEFAULT_LOCAL_CRATE_NAME.to_string(), local_crate_root.to_path_buf());
 
     for path in starting_files {
         let relative_path = SourceFileId::normalize_path(local_crate_root, path).to_path_buf();
         let id = SourceFileId::new(CrateId::LOCAL, &relative_path);
         let data = read_file_data(path.to_path_buf());
         id.set(compiler, Arc::new(data));
-        source_files.insert(Arc::new(relative_path), id);
+        crate_.insert_source_file(Arc::new(relative_path), id);
     }
 
-    let mut crate_ = Crate::new(DEFAULT_LOCAL_CRATE_NAME.to_string(), local_crate_root.to_path_buf());
-    crate_.source_files = source_files;
     if let Some(manifest) = Manifest::read(local_crate_root) {
         manifest.apply(&mut crate_);
     }
@@ -127,6 +125,7 @@ fn add_source_files_of_crate(compiler: &mut Db, crates: &mut CrateGraph, crate_i
         // allow either the local crate or the stdlib to not be present and still compile when
         // we're only working on a single source file. We may want to separate the compile mode
         // more explicitly in the CLI in the future.
+        // TODO: Above comment is old, do we error yet? Need to remember to test this.
         let Ok(dir) = current_dir.read_dir() else {
             continue;
         };
@@ -136,7 +135,7 @@ fn add_source_files_of_crate(compiler: &mut Db, crates: &mut CrateGraph, crate_i
 
             if path.is_dir() {
                 remaining.push(path);
-            } else if path.extension() == Some(&OsStr::from("an")) {
+            } else if path.extension().is_some_and(|extension| extension == "an") {
                 // All paths are relative to the `src` directory so that they
                 // can be reconstructed from only the module names. E.g. `Foo.Bar` = `foo_crate_root/src/bar.an`
                 let src_relative = path.strip_prefix(&src_folder).unwrap_or(&path);
@@ -150,34 +149,37 @@ fn add_source_files_of_crate(compiler: &mut Db, crates: &mut CrateGraph, crate_i
         }
     }
 
-    register_directory_modules(compiler, crate_id, &mut source_files);
+    let crate_ = crates.get_mut(&crate_id).unwrap();
+    for (path, id) in &source_files {
+        crate_.insert_source_file(path.clone(), *id);
+    }
 
-    // `extend` instead of setting it in case this is LOCAL_CRATE and `populate_local_crate_with_starting_files`
-    // populated it with an initial set of files manually specified by the user.
-    crates.get_mut(&crate_id).unwrap().source_files.extend(source_files);
+    register_directory_modules(compiler, crate_id, crate_, &source_files);
 }
 
-/// Register a synthetic module for every subdirectory so nested paths like `Crate.Dir.Module`
-/// resolve. Each directory module holds a `submodules` map of its direct children.
+/// Register a synthetic module for every subdirectory of `files` so nested paths like `Crate.Dir.Module`
+/// resolve. Each directory module holds a `submodules` map of its direct children. Directories are
+/// keyed by module path, so `foo/` and `Foo/` are both the directory module `Foo`.
 fn register_directory_modules(
-    compiler: &mut Db, crate_id: CrateId, source_files: &mut BTreeMap<Arc<PathBuf>, SourceFileId>,
+    compiler: &mut Db, crate_id: CrateId, crate_: &mut Crate, files: &BTreeMap<Arc<PathBuf>, SourceFileId>,
 ) {
-    // Map each directory (relative to `src`, empty path = crate root) to its direct children.
-    let mut dir_children: BTreeMap<PathBuf, BTreeMap<String, SourceFileId>> = BTreeMap::new();
+    // Map each directory's module path to the files that may be each of its children.
+    // The crate root has an empty module path.
+    let mut dir_children: BTreeMap<PathBuf, BTreeMap<String, ModuleCandidates>> = BTreeMap::new();
+    let mut add_child = |dir: &Path, name: &OsStr, child: Arc<PathBuf>, id| {
+        let children = dir_children.entry(dir.to_path_buf()).or_default();
+        children.entry(module_name(name)).or_default().insert(child, id);
+    };
 
-    let files: Vec<(PathBuf, SourceFileId)> = source_files.iter().map(|(path, id)| ((**path).clone(), *id)).collect();
-
-    for (path, id) in &files {
-        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-        let mut dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        dir_children.entry(dir.clone()).or_default().insert(name, *id);
+    for (path, id) in files {
+        let mut dir = module_path(path.parent().unwrap_or(Path::new("")));
+        add_child(&dir, path.file_stem().unwrap(), path.clone(), *id);
 
         // Chain each ancestor directory up to its own parent as a submodule.
         while !dir.as_os_str().is_empty() {
             let parent = dir.parent().map(Path::to_path_buf).unwrap_or_default();
-            let dir_name = dir.file_name().unwrap().to_string_lossy().into_owned();
-            let dir_id = file_beside_directory(&dir, source_files).unwrap_or_else(|| SourceFileId::new(crate_id, &dir));
-            dir_children.entry(parent.clone()).or_default().insert(dir_name, dir_id);
+            let dir_id = file_beside_directory(&dir, crate_).unwrap_or_else(|| SourceFileId::new(crate_id, &dir));
+            add_child(&parent, dir.file_name().unwrap(), Arc::new(dir.clone()), dir_id);
             dir = parent;
         }
     }
@@ -186,7 +188,9 @@ fn register_directory_modules(
         if dir.as_os_str().is_empty() {
             continue; // crate root is resolved specially, it has no backing SourceFile
         }
-        if let Some(file_id) = file_beside_directory(&dir, source_files) {
+        let children = children.into_iter().map(|(name, files)| (name, ModuleFile::from_candidates(&files))).collect();
+
+        if let Some(file_id) = file_beside_directory(&dir, crate_) {
             let file = file_id.get(compiler);
             let source_file =
                 SourceFile { path: file.path.clone(), contents: file.contents.clone(), submodules: children };
@@ -197,13 +201,15 @@ fn register_directory_modules(
         let mut source_file = SourceFile::new(Arc::new(dir.clone()), String::new());
         source_file.submodules = children;
         dir_id.set(compiler, Arc::new(source_file));
-        source_files.insert(Arc::new(dir), dir_id);
+        crate_.insert_source_file(Arc::new(dir), dir_id);
     }
 }
 
-/// A directory `X/` beside a file `X.an` extends that file's module instead of shadowing it
-fn file_beside_directory(dir: &Path, source_files: &BTreeMap<Arc<PathBuf>, SourceFileId>) -> Option<SourceFileId> {
-    source_files.get(&dir.with_extension("an")).copied()
+/// A directory `X/` beside a file `X.an` extends that file's module instead of shadowing it.
+/// If there are multiple such files, e.g. `x.an` and `X.an`, the directory extends neither,
+/// we should issue an error in that case anyway.
+fn file_beside_directory(dir_module_path: &Path, crate_: &Crate) -> Option<SourceFileId> {
+    crate_.module(&dir_module_path.with_extension("an"))?.unique()
 }
 
 fn read_file_data(file: PathBuf) -> SourceFile {

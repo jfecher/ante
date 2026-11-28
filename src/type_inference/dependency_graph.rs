@@ -84,7 +84,7 @@ pub fn get_type_check_graph_impl(_: &TypeCheckDependencyGraph, db: &DbHandle) ->
     let crates = GetCrateGraph.get(db);
     let mut untyped_exports: FxHashMap<Name, Vec<TopLevelId>> = FxHashMap::default();
     for crate_ in crates.values() {
-        for file in crate_.source_files.values() {
+        for file in crate_.source_files().values() {
             let exported = ExportedDefinitions(*file).get(db);
             for (name, id) in &exported.definitions {
                 if lacks_known_type_map.get(&id.top_level_item).copied().unwrap_or(false) {
@@ -138,7 +138,7 @@ pub fn get_type_check_graph_impl(_: &TypeCheckDependencyGraph, db: &DbHandle) ->
 /// Retrieves all top-level ids in the program (including dependencies)
 fn get_all_top_level_ids(db: &DbHandle) -> Vec<TopLevelId> {
     let crates = GetCrateGraph.get(db);
-    let files: Vec<_> = crates.values().flat_map(|crate_| crate_.source_files.values().copied()).collect();
+    let files: Vec<_> = crates.values().flat_map(|crate_| crate_.source_files().values().copied()).collect();
     let parses: Vec<_> = files.into_par_iter().map(|file| Parse(file).get(db)).collect();
     parses.iter().flat_map(|parse| parse.top_level_data.keys().copied()).collect()
 }

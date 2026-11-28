@@ -77,6 +77,12 @@ pub enum Diagnostic {
         module_name: Arc<PathBuf>,
         location: Location,
     },
+    AmbiguousModule {
+        /// The module as written, e.g. `Std.Collections.Vec`
+        module: String,
+        files: Vec<Arc<PathBuf>>,
+        location: Location,
+    },
     UnknownImportItem {
         name: Name,
         module: Arc<PathBuf>,
@@ -605,14 +611,22 @@ impl Diagnostic {
                     format!("Could not find module `{}` in crate `{crate_name}`", module_name.display())
                 }
             },
+            Diagnostic::AmbiguousModule { module, files, location: _ } => {
+                let files = files.iter().map(|file| format!("`{}`", file.display())).collect::<Vec<_>>().join(", ");
+                format!("Module `{}` matches multiple files: {files}", color_type(module))
+            },
             Diagnostic::UnknownImportItem { name, module, location: _ } => {
-                format!("`{name}` not found in module `{}`", module.display())
+                format!("`{name}` not found in module `{}`", color_type(&module.to_string_lossy()))
             },
             Diagnostic::ItemNotExported { name, module, location: _ } => {
                 format!("`{name}` is not exported from module `{}`", module.display())
             },
             Diagnostic::NoTypeNamedAfterModule { name, module, location: _ } => {
-                format!("Module {} does not export a type named {}", color_type(&module.to_string_lossy()), color_name(name))
+                format!(
+                    "Module {} does not export a type named {}",
+                    color_type(&module.to_string_lossy()),
+                    color_type(name)
+                )
             },
             Diagnostic::ExportedItemNotFound { name, location: _ } => {
                 format!("`{name}` is not defined")
@@ -1017,6 +1031,7 @@ impl Diagnostic {
             | Diagnostic::ImportedNameAlreadyInScope { second_location: location, .. }
             | Diagnostic::UnusedName { location, .. }
             | Diagnostic::UnknownImportFile { location, .. }
+            | Diagnostic::AmbiguousModule { location, .. }
             | Diagnostic::UnknownImportItem { location, .. }
             | Diagnostic::ItemNotExported { location, .. }
             | Diagnostic::NoTypeNamedAfterModule { location, .. }
@@ -1588,7 +1603,7 @@ pub(crate) fn check_all(_: &CheckAll, compiler: &DbHandle) {
 
     let crates = GetCrateGraph.get(compiler);
     crates.par_iter().for_each(|(_, crate_)| {
-        crate_.source_files.par_iter().for_each(|(_, file)| {
+        crate_.source_files().par_iter().for_each(|(_, file)| {
             let parse = Parse(*file).get(compiler);
 
             parse.cst.top_level_items.par_iter().for_each(|item| {

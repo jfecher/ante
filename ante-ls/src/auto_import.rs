@@ -39,15 +39,16 @@ impl ItemKind {
 #[derive(Clone)]
 pub struct Candidate {
     pub crate_name: String,
-    /// Module path as it appears in `crate.source_files`, e.g. `Vec.an`, `Bar/Baz.an`.
+    /// The capitalized module path of the file, e.g. `Vec.an`, `Bar/Baz.an`.
     pub module_path_with_ext: std::path::PathBuf,
     /// User-facing dotted form like `Std.Collections.Vec` or `Std.Bar.Baz` for the action title.
     pub dotted_display: String,
 }
 
 impl Candidate {
+    /// Create a candidate from the module path used to import a file
     pub fn new(crate_name: &str, module_path_with_ext: &Path) -> Self {
-        let dotted_display = dotted_module(crate_name, module_path_with_ext);
+        let dotted_display = ante::paths::dotted_module_path(crate_name, module_path_with_ext);
         Self {
             crate_name: crate_name.to_string(),
             module_path_with_ext: module_path_with_ext.to_path_buf(),
@@ -65,11 +66,10 @@ where
     let crates = GetCrateGraph.get(compiler);
     for (_crate_id, crate_) in crates.iter() {
         let crate_name = crate_.name.as_str();
-        for (module_path_with_ext, source_file_id) in crate_.source_files.iter() {
-            if *source_file_id == current_file_id {
-                continue;
+        for (module_path, source_file_id) in crate_.importable_modules() {
+            if source_file_id != current_file_id {
+                f(crate_name, module_path, source_file_id);
             }
-            f(crate_name, module_path_with_ext.as_path(), *source_file_id);
         }
     }
 }
@@ -81,12 +81,9 @@ where
 pub fn candidate_for_file(compiler: &Db, file_id: SourceFileId) -> Option<Candidate> {
     let crates = GetCrateGraph.get(compiler);
     let crate_ = crates.get(&file_id.crate_id)?;
-    for (module_path_with_ext, source_file_id) in crate_.source_files.iter() {
-        if *source_file_id == file_id {
-            return Some(Candidate::new(&crate_.name, module_path_with_ext.as_path()));
-        }
-    }
-    None
+    let (file_path, _) = crate_.source_files().iter().find(|(_, source_file_id)| **source_file_id == file_id)?;
+    let module_path = crate_.importable_module_path(file_path)?;
+    Some(Candidate::new(&crate_.name, &module_path))
 }
 
 /// Iterate every (name, top-level-name, kind) exported by `source_file_id`.
@@ -118,9 +115,8 @@ pub fn exports_index(compiler: &Db, current_file_id: SourceFileId) -> BTreeMap<S
             // (crate, module) is processed contiguously, so the last entry
             // for this name is the most recent push. If it's us, we already
             // covered this (module, name) pair.
-            let already = entry
-                .last()
-                .is_some_and(|c| c.crate_name == crate_name && c.module_path_with_ext.as_path() == module_path);
+            let already =
+                entry.last().is_some_and(|c| c.crate_name == crate_name && c.module_path_with_ext == module_path);
             if already {
                 return;
             }
@@ -129,16 +125,6 @@ pub fn exports_index(compiler: &Db, current_file_id: SourceFileId) -> BTreeMap<S
         });
     });
     index
-}
-
-fn dotted_module(crate_name: &str, module_path_with_ext: &Path) -> String {
-    let mut s = String::from(crate_name);
-    let stripped = module_path_with_ext.with_extension("");
-    for comp in stripped.components() {
-        s.push('.');
-        s.push_str(&comp.as_os_str().to_string_lossy());
-    }
-    s
 }
 
 /// Choose where and what to insert to bring `cand` into scope. With

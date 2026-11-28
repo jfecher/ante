@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    ffi::{OsStr, OsString},
+    path::{Component, Path, PathBuf},
+};
 
 /// Returns the default name of the outputted binary file
 /// as a result of compiling the program with the given entry module.
@@ -55,9 +58,41 @@ pub fn prelude_path_relative_to_stdlib_source_folder() -> &'static std::path::Pa
     std::path::Path::new("Prelude.an")
 }
 
-/// Format an import path: `CrateName.module.path.itemName`.
-pub fn format_module_path(crate_name: &str, rel_path: &Path, item_name: &str) -> String {
-    let stem = rel_path.with_extension("");
-    let dotted = stem.to_string_lossy().replace(std::path::MAIN_SEPARATOR, ".");
-    if dotted.is_empty() { format!("{crate_name}.{item_name}") } else { format!("{crate_name}.{dotted}.{item_name}") }
+/// The module path of a source file or directory, given its path relative to `src`.
+/// The first letter of each module is case-insensitive so `foo/bar.an` is `Foo.Bar`.
+pub fn module_path(rel_path: &Path) -> PathBuf {
+    rel_path
+        .components()
+        .map(|component| match component {
+            Component::Normal(segment) => capitalize(segment),
+            other => other.as_os_str().to_owned(),
+        })
+        .collect()
+}
+
+/// The name of the module for the given file stem or directory name
+pub fn module_name(segment: &OsStr) -> String {
+    capitalize(segment).to_string_lossy().into_owned()
+}
+
+fn capitalize(segment: &OsStr) -> OsString {
+    let Some(segment) = segment.to_str() else { return segment.to_owned() };
+    let mut chars = segment.chars();
+    let Some(first) = chars.next() else { return OsString::new() };
+    first.to_uppercase().chain(chars).collect::<String>().into()
+}
+
+/// Format a module: `CrateName.Module.Path` given a capitalized module path such as `Module/Path.an`.
+pub fn dotted_module_path(crate_name: &str, module_path: &Path) -> String {
+    let mut dotted = crate_name.to_owned();
+    for component in module_path.with_extension("").components() {
+        dotted.push('.');
+        dotted.push_str(&component.as_os_str().to_string_lossy());
+    }
+    dotted
+}
+
+/// Format an import path: `CrateName.Module.Path.itemName` given a capitalized module path.
+pub fn format_module_path(crate_name: &str, module_path: &Path, item_name: &str) -> String {
+    format!("{}.{item_name}", dotted_module_path(crate_name, module_path))
 }
