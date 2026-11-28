@@ -1969,7 +1969,6 @@ impl<'tokens> Parser<'tokens> {
             | Token::DivAssign
             | Token::ModAssign => Some((Self::ASSIGNMENT_PRECEDENCE, true)),
             Token::ApplyLeft => Some((3, true)),
-            Token::TildeArrow => Some((4, false)),
             Token::Comma if !ban_comma => Some((5, true)),
             Token::Or => Some((6, false)),
             Token::And => Some((7, false)),
@@ -1987,17 +1986,17 @@ impl<'tokens> Parser<'tokens> {
             Token::Multiply | Token::Divide | Token::Modulus => Some((13, false)),
             Token::Index => Some((14, false)),
             Token::As => Some((15, false)),
-            Token::ApplyRight => Some((16, false)),
+            Token::ApplyRight | Token::TildeArrow => Some((16, false)),
             _ => None,
         }
     }
 
     /// The precedence compared against the `min_prec` floor of a trailing lambda, `do`, or
-    /// `return` body. `|>` binds tighter than other binary operators but still keeps its old
-    /// low floor so that `xs |> filter fn x -> x > 0 |> count` keeps `x > 0` in the lambda body
+    /// `return` body. `|>` and `~>` bind tighter than other binary operators but still keep their
+    /// old low floor so that `xs |> filter fn x -> x > 0 |> count` keeps `x > 0` in the lambda body
     /// while ending the body at the next `|>`.
     fn body_floor_precedence(token: &Token, prec: i8) -> i8 {
-        if *token == Token::ApplyRight { 4 } else { prec }
+        if matches!(token, Token::ApplyRight | Token::TildeArrow) { 4 } else { prec }
     }
 
     /// Should we push this operator onto our operator stack and keep parsing our expression?
