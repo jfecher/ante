@@ -1,7 +1,7 @@
 use std::{
     cell::Cell,
     collections::BTreeMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -156,7 +156,42 @@ pub fn println(msg: std::fmt::Arguments) {
 pub struct SourceFile {
     pub path: Arc<PathBuf>,
     pub contents: String,
-    pub submodules: BTreeMap<String, SourceFileId>,
+    pub submodules: BTreeMap<String, ModuleFile>,
+}
+
+/// The module a module path refers to. Since the first letter of a file name is case-insensitive,
+/// a crate with both `foo.an` and `Foo.an` has two files for the module `Foo`. This is only an
+/// error if that module is used.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ModuleFile {
+    Unique(SourceFileId),
+    /// Each file sharing this module path, relative to the crate's `src` directory
+    Ambiguous(Vec<Arc<PathBuf>>),
+}
+
+/// The files which may be a module, keyed by their paths relative to the crate's `src` directory
+pub type ModuleCandidates = BTreeMap<Arc<PathBuf>, SourceFileId>;
+
+impl ModuleFile {
+    /// Resolve a module's candidate files. Multiple paths sharing one id are still the same
+    /// module, e.g. a directory `foo/` extending the file `Foo.an`.
+    pub fn from_candidates(candidates: &ModuleCandidates) -> ModuleFile {
+        let mut ids = candidates.values();
+        let first = *ids.next().expect("a module has at least one candidate file");
+        if ids.all(|id| *id == first) {
+            ModuleFile::Unique(first)
+        } else {
+            ModuleFile::Ambiguous(candidates.keys().cloned().collect())
+        }
+    }
+
+    /// The module's file, or `None` if the module is ambiguous
+    pub fn unique(&self) -> Option<SourceFileId> {
+        match self {
+            ModuleFile::Unique(id) => Some(*id),
+            ModuleFile::Ambiguous(_) => None,
+        }
+    }
 }
 
 impl SourceFile {
@@ -173,7 +208,7 @@ define_input!(100, SourceFileId -> Arc<SourceFile>, DbStorage);
 /// The submodules of a given file module
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Submodules(pub SourceFileId);
-define_intermediate!(150, Submodules -> Arc<BTreeMap<String, SourceFileId>>, DbStorage, |context, db| {
+define_intermediate!(150, Submodules -> Arc<BTreeMap<String, ModuleFile>>, DbStorage, |context, db| {
     enter_query();
     println(format_args!("Getting submodules of {:?}", context.0));
     let submodules = Arc::new(context.0.get(db).submodules.clone());
@@ -205,8 +240,12 @@ pub struct Crate {
     /// owned by dependencies.
     ///
     /// The path buf these are keyed on does not include the `src` directory.
-    /// For example, a module `MyCrate.Foo.Bar` would correspond to the path `foo/bar.an`
-    pub source_files: BTreeMap<Arc<PathBuf>, SourceFileId>,
+    /// For example, a module `MyCrate.Foo.Bar` could correspond to the path `foo/bar.an`.
+    source_files: BTreeMap<Arc<PathBuf>, SourceFileId>,
+
+    /// The entries of `source_files` grouped by their capitalized module path.
+    /// E.g. `foo/bar.an` and `Foo/bar.an` are both under `Foo/Bar.an`.
+    modules: BTreeMap<PathBuf, ModuleCandidates>,
 
     /// Native libraries to link against, from this crate's `ante.toml` `link-lib` field.
     pub link_libs: Vec<String>,
@@ -222,9 +261,47 @@ impl Crate {
             path,
             dependencies: Vec::new(),
             source_files: BTreeMap::new(),
+            modules: BTreeMap::new(),
             link_libs: Vec::new(),
             link_search_paths: Vec::new(),
         }
+    }
+
+    /// Add a source file to this crate given its path relative to the crate's `src` directory
+    pub fn insert_source_file(&mut self, path: Arc<PathBuf>, id: SourceFileId) {
+        let module_path = crate::paths::module_path(&path);
+        self.modules.entry(module_path).or_default().insert(path.clone(), id);
+        self.source_files.insert(path, id);
+    }
+
+    /// Find the module with the given module path, e.g. `Foo/Bar.an` for the file module `Foo.Bar`
+    /// or `Foo/Bar` for a directory module.
+    pub fn module(&self, module_path: &Path) -> Option<ModuleFile> {
+        Some(ModuleFile::from_candidates(self.modules.get(module_path)?))
+    }
+
+    /// Find the file module `Foo/Bar.an` given `Foo/Bar`, falling back to the directory module `Foo/Bar`
+    pub fn file_or_directory_module(&self, module_path: &Path) -> Option<ModuleFile> {
+        self.module(&module_path.with_extension("an")).or_else(|| self.module(module_path))
+    }
+
+    /// All source files within this crate, keyed by their path relative to the crate's `src` directory
+    pub fn source_files(&self) -> &BTreeMap<Arc<PathBuf>, SourceFileId> {
+        &self.source_files
+    }
+
+    /// Each module that can be imported without ambiguity, along with its module path
+    pub fn importable_modules(&self) -> impl Iterator<Item = (&Path, SourceFileId)> {
+        self.modules.iter().filter_map(|(module_path, files)| {
+            Some((module_path.as_path(), ModuleFile::from_candidates(files).unique()?))
+        })
+    }
+
+    /// The module path to import the given source file with, e.g. `Foo/Bar.an` for `foo/bar.an`.
+    /// Returns `None` if that module path is ambiguous since importing it would be an error.
+    pub fn importable_module_path(&self, file_path: &Path) -> Option<PathBuf> {
+        let module_path = crate::paths::module_path(file_path);
+        self.module(&module_path)?.unique().map(|_| module_path)
     }
 }
 

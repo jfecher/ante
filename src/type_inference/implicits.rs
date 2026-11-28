@@ -1507,12 +1507,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
         for crate_id in &candidate_crates {
             let Some(crate_) = crates.get(crate_id) else { continue };
-            for (rel_path, source_file_id) in &crate_.source_files {
-                let exports = ExportedDefinitions(*source_file_id).get(self.compiler);
+            for (module_path, source_file_id) in crate_.importable_modules() {
+                let exports = ExportedDefinitions(source_file_id).get(self.compiler);
 
                 for (name, top_level_name) in &exports.definitions {
                     // Skip re-exports so each implicit is only suggested from its defining module
-                    if skip.contains(top_level_name) || top_level_name.top_level_item.source_file != *source_file_id {
+                    if skip.contains(top_level_name) || top_level_name.top_level_item.source_file != source_file_id {
                         continue;
                     }
 
@@ -1532,7 +1532,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                     }
 
                     suggestions.push(ImportSuggestion {
-                        qualified_path: crate::paths::format_module_path(&crate_.name, rel_path, name),
+                        qualified_path: crate::paths::format_module_path(&crate_.name, module_path, name),
                         location: top_level_name.location(self.compiler),
                     });
                     if suggestions.len() >= SUGGESTION_CAP {

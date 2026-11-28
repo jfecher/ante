@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
     sync::Arc,
 };
 
@@ -14,7 +15,7 @@ pub mod namespace;
 use crate::{
     diagnostics::{Diagnostic, Location, NameKind},
     incremental::{
-        self, DbHandle, ExportedDefinitions, ExportedTypes, GetCrateGraph, GetItem, Resolve, Submodules,
+        self, DbHandle, ExportedDefinitions, ExportedTypes, GetCrateGraph, GetItem, ModuleFile, Resolve, Submodules,
         VisibleDefinitions, VisibleDefinitionsResult,
     },
     iterator_extensions::mapvec,
@@ -420,19 +421,21 @@ impl<'local, 'inner> Resolver<'local, 'inner> {
     }
 
     /// Retrieve each visible namespace in the given namespace, restricting the namespace
-    /// to only items visible from `self.namespace()`
-    fn get_child_namespace(&self, name: &String, namespace: Namespace) -> Option<Namespace> {
+    /// to only items visible from `self.namespace()`.
+    /// Returns `Err(files)` if `name` is a submodule with multiple files.
+    fn get_child_namespace(&self, name: &String, namespace: Namespace) -> Result<Option<Namespace>, Vec<Arc<PathBuf>>> {
         let current = match namespace {
             Namespace::Local => None,
             Namespace::Crate(id) => Some(Qualifier::Crate(id)),
             Namespace::Module(id) => Some(Qualifier::Module(id)),
-            Namespace::Type(_) => return None,
+            Namespace::Type(_) => return Ok(None),
         };
-        match resolve_qualifier_child(self.compiler, self.item.source_file, name, current)? {
-            Qualifier::Crate(id) => Some(Namespace::Crate(id)),
-            Qualifier::Module(id) => Some(Namespace::Module(id)),
-            Qualifier::Type(type_name) => Some(Namespace::Type(type_name.top_level_item)),
-        }
+        let child = resolve_qualifier_child(self.compiler, self.item.source_file, name, current)?;
+        Ok(child.map(|child| match child {
+            Qualifier::Crate(id) => Namespace::Crate(id),
+            Qualifier::Module(id) => Namespace::Module(id),
+            Qualifier::Type(type_name) => Namespace::Type(type_name.top_level_item),
+        }))
     }
 
     /// Retrieve each visible item in the given namespace, restricting the namespace
@@ -465,15 +468,24 @@ impl<'local, 'inner> Resolver<'local, 'inner> {
     where
         Iter: ExactSizeIterator<Item = &'a (Name, Location)>,
     {
+        let mut module_path = Vec::new();
+
         while path.len() > 1 {
             let (item_name, item_location) = path.next().unwrap();
+            module_path.push(item_name.as_str());
 
-            if let Some(next_namespace) = self.get_child_namespace(item_name, namespace) {
-                namespace = next_namespace;
-            } else {
-                let name = item_name.to_string();
-                let location = item_location.clone();
-                return Err(Diagnostic::NamespaceNotFound { name, location });
+            match self.get_child_namespace(item_name, namespace) {
+                Ok(Some(next_namespace)) => namespace = next_namespace,
+                Err(files) => {
+                    let module = module_path.join(".");
+                    let location = item_location.clone();
+                    return Err(Diagnostic::AmbiguousModule { module, files, location });
+                },
+                Ok(None) => {
+                    let name = item_name.to_string();
+                    let location = item_location.clone();
+                    return Err(Diagnostic::NamespaceNotFound { name, location });
+                },
             }
         }
 
@@ -511,7 +523,7 @@ impl<'local, 'inner> Resolver<'local, 'inner> {
             && name.as_str() == "intrinsic"
         {
             Ok(Origin::Builtin(Builtin::Intrinsic))
-        } else if let Some(Namespace::Module(_) | Namespace::Crate(_)) = self.get_child_namespace(name, namespace) {
+        } else if let Ok(Some(Namespace::Module(_) | Namespace::Crate(_))) = self.get_child_namespace(name, namespace) {
             let location = location.clone();
             let name = name.clone();
             let (actual, expected) = (NameKind::Module, NameKind::of_position(is_type));
@@ -1408,26 +1420,37 @@ where
     }
 
     while i <= index {
-        current = Some(resolve_qualifier_child(db, file, &components[i].0, current)?);
+        current = Some(resolve_qualifier_child(db, file, &components[i].0, current).ok()??);
         i += 1;
     }
     current
 }
 
 /// Resolve one qualifier component within `current`.
-/// `current = None` will resolve `name` in `current_file`
+/// `current = None` will resolve `name` in `current_file`.
+/// Returns `Err(files)` if `name` is a submodule with multiple files.
 fn resolve_qualifier_child<Db>(
     db: &Db, current_file: SourceFileId, name: &String, current: Option<Qualifier>,
-) -> Option<Qualifier>
+) -> Result<Option<Qualifier>, Vec<Arc<PathBuf>>>
 where
     Db: DbGet<GetCrateGraph> + DbGet<VisibleDefinitions> + DbGet<GetItem> + DbGet<ExportedTypes> + DbGet<Submodules>,
 {
+    match find_submodule(db, current_file, name, current) {
+        Some(ModuleFile::Unique(submodule)) => Ok(Some(Qualifier::Module(submodule))),
+        Some(ModuleFile::Ambiguous(files)) => Err(files),
+        None => Ok(resolve_qualifier_item(db, current_file, name, current)),
+    }
+}
+
+/// Resolve a qualifier component which is not a submodule of `current`
+fn resolve_qualifier_item<Db>(
+    db: &Db, current_file: SourceFileId, name: &String, current: Option<Qualifier>,
+) -> Option<Qualifier>
+where
+    Db: DbGet<VisibleDefinitions> + DbGet<GetItem> + DbGet<ExportedTypes>,
+{
     match current {
         None => {
-            if let Some(&submodule) = Submodules(current_file).get(db).get(name) {
-                return Some(Qualifier::Module(submodule));
-            }
-
             let visible = VisibleDefinitions(current_file).get(db);
             if let Some(&module_id) = visible.imported_modules.get(name) {
                 return Some(Qualifier::Module(module_id));
@@ -1437,36 +1460,39 @@ where
             let (item, _) = GetItem(type_id.top_level_item).get(db);
             matches!(&item.kind, TopLevelItemKind::TypeDefinition(_)).then_some(Qualifier::Type(*type_id))
         },
-        Some(Qualifier::Type(_)) => None,
-        Some(Qualifier::Crate(crate_id)) => get_crate_module(db, crate_id, name).map(Qualifier::Module),
+        Some(Qualifier::Type(_) | Qualifier::Crate(_)) => None,
         Some(Qualifier::Module(id)) => {
-            if let Some(&submodule) = Submodules(id).get(db).get(name) {
-                return Some(Qualifier::Module(submodule));
-            }
-
             let exported = ExportedTypes(id).get(db);
             exported.get(name).copied().map(Qualifier::Type)
         },
     }
 }
 
+/// Find the submodule `name` within `current`, which may be ambiguous.
+/// `current = None` will find `name` in `current_file`
+fn find_submodule<Db>(db: &Db, current_file: SourceFileId, name: &str, current: Option<Qualifier>) -> Option<ModuleFile>
+where
+    Db: DbGet<GetCrateGraph> + DbGet<Submodules>,
+{
+    match current {
+        None => Submodules(current_file).get(db).get(name).cloned(),
+        Some(Qualifier::Module(id)) => Submodules(id).get(db).get(name).cloned(),
+        Some(Qualifier::Crate(crate_id)) => get_crate_module(db, crate_id, name),
+        Some(Qualifier::Type(_)) => None,
+    }
+}
+
 /// Retrieve the top-level module `name` of the given crate
-fn get_crate_module(db: &impl DbGet<GetCrateGraph>, crate_id: CrateId, name: &str) -> Option<SourceFileId> {
+fn get_crate_module(db: &impl DbGet<GetCrateGraph>, crate_id: CrateId, name: &str) -> Option<ModuleFile> {
     let crates = GetCrateGraph.get(db);
     let crate_ = crates.get(&crate_id)?;
-    let module_file = std::path::PathBuf::from(name).with_extension("an");
 
     // TODO: This should be a relative lookup, not an absolute one in the current crate
-    if let Some(id) = crate_.source_files.get(&module_file).copied() {
-        return Some(id);
-    }
-
-    let directory = std::path::PathBuf::from(name);
-    if let Some(id) = crate_.source_files.get(&directory).copied() {
-        return Some(id);
+    if let Some(module) = crate_.file_or_directory_module(std::path::Path::new(name)) {
+        return Some(module);
     }
 
     // Fall back to absolute path
-    let absolute = crate_.path.join(SRC_FOLDER).join(&module_file);
-    crate_.source_files.get(&absolute).copied()
+    let absolute = crate_.path.join(SRC_FOLDER).join(name).with_extension("an");
+    crate_.source_files().get(&absolute).copied().map(ModuleFile::Unique)
 }

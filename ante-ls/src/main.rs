@@ -14,6 +14,8 @@ mod definition;
 mod diagnostics;
 mod exports;
 mod hover;
+#[cfg(test)]
+mod module_case_tests;
 mod rename;
 mod util;
 

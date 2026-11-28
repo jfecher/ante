@@ -220,7 +220,7 @@ fn import_target_file(
 ) -> Option<SourceFileId> {
     let module_file = module_path.with_extension("an");
     let (_, crate_) = crates.iter().find(|(_, crate_)| crate_.name == crate_name)?;
-    crate_.source_files.get(&module_file).copied()
+    crate_.module(&module_file)?.unique()
 }
 
 /// Every exported definition of `file_id` with the given name. Same-named variants
@@ -291,7 +291,7 @@ pub fn collect_reference_locations(compiler: &Db, target: &RenameTarget) -> Vec<
 
     let crates = GetCrateGraph.get(compiler);
     let Some(local) = crates.get(&CrateId::LOCAL) else { return locations };
-    for file_id in local.source_files.values() {
+    for file_id in local.source_files().values() {
         let parse = Parse(*file_id).get(compiler);
         for item in &parse.cst.top_level_items {
             let resolve = Resolve(item.id).get(compiler);
@@ -396,7 +396,7 @@ pub fn collect_rename_locations(compiler: &Db, target: &RenameTarget, old_name: 
 
     let crates = GetCrateGraph.get(compiler);
     let Some(local) = crates.get(&CrateId::LOCAL) else { return locations };
-    for file_id in local.source_files.values() {
+    for file_id in local.source_files().values() {
         let parse = Parse(*file_id).get(compiler);
         for import in &parse.cst.imports {
             if import_target_file(&crates, &import.crate_name, &import.module_path) != Some(defining_file) {

@@ -38,7 +38,7 @@ pub fn set_file_content(db: &mut Db, roots: &CrateRoots, path: &Path, rope: &Rop
     let (crate_id, relative_path, canonical_path) = roots.find_owning_crate(path);
     let file_id = SourceFileId::new(crate_id, &relative_path);
     let key = Arc::new(relative_path);
-    let registered = GetCrateGraph.get(db).get(&crate_id).is_some_and(|c| c.source_files.contains_key(&key));
+    let registered = GetCrateGraph.get(db).get(&crate_id).is_some_and(|c| c.source_files().contains_key(&key));
 
     // Store the canonical path, matching the initial scan in `find_files`, so the same
     // file always maps to a single URI regardless of how the editor spelled the path.
@@ -60,7 +60,7 @@ pub fn set_file_content(db: &mut Db, roots: &CrateRoots, path: &Path, rope: &Rop
     GetCrateGraph.set(db, Arc::new(CrateGraph::new()));
     let graph = Arc::make_mut(&mut graph_arc);
     if let Some(crate_) = graph.get_mut(&crate_id) {
-        crate_.source_files.insert(key, file_id);
+        crate_.insert_source_file(key, file_id);
     }
     GetCrateGraph.set(db, graph_arc);
 }
@@ -323,7 +323,7 @@ mod tests {
         assert_eq!(stdlib_id.get(&db).contents, new_content);
 
         let graph = GetCrateGraph.get(&db);
-        let local_has_clone = graph[&CrateId::LOCAL].source_files.keys().any(|key| key.ends_with("Seq.an"));
+        let local_has_clone = graph[&CrateId::LOCAL].source_files().keys().any(|key| key.ends_with("Seq.an"));
         assert!(!local_has_clone, "stdlib file must not be registered as a local-crate clone");
     }
 }

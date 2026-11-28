@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -8,7 +8,7 @@ use crate::{
     diagnostics::{Diagnostic, Location},
     incremental::{
         self, AllDefinitions, AllTypes, DbHandle, Definitions, ExportedDefinitions, ExportedTypes, GetCrateGraph,
-        GetImports, IsImplicitItem, Parse, Submodules, TypeDefinitions, TypeMembers, ValidateExports,
+        GetImports, IsImplicitItem, ModuleFile, Parse, Submodules, TypeDefinitions, TypeMembers, ValidateExports,
         VisibleDefinitions, VisibleDefinitionsResult, VisibleTypes,
     },
     name_resolution::namespace::SourceFileId,
@@ -38,10 +38,17 @@ pub fn visible_definitions_impl(context: &VisibleDefinitions, db: &DbHandle) -> 
     for import in &ast.cst.imports {
         // Ignore errors from imported files. We want to only collect errors
         // from this file. Otherwise we'll duplicate errors.
-        let Some(import_file_id) = get_file_id(&import.crate_name, &import.module_path, db) else {
-            // The final segment may name a submodule rather than an item, e.g. `import Std.Collections.Vec`
-            resolve_submodule_imports(import, &mut visible, db);
-            continue;
+        let import_file_id = match get_module(&import.crate_name, &import.module_path, db) {
+            Some(ModuleFile::Unique(id)) => id,
+            Some(ModuleFile::Ambiguous(files)) => {
+                push_ambiguous_module_error(import, &import.module_path, files, import.location.clone(), db);
+                continue;
+            },
+            None => {
+                // The final segment may name a submodule rather than an item, e.g. `import Std.Collections.Vec`
+                resolve_submodule_imports(import, &mut visible, db);
+                continue;
+            },
         };
         let exported = ExportedDefinitions(import_file_id).get(db);
         let exported_types = ExportedTypes(import_file_id).get(db);
@@ -110,9 +117,17 @@ pub fn visible_definitions_impl(context: &VisibleDefinitions, db: &DbHandle) -> 
 
             if !found {
                 // `import Std.IO.File` may name the `IO/File.an` submodule of the `IO.an` file module
-                if let Some(&submodule) = Submodules(import_file_id).get(db).get(name.as_str()) {
-                    visible.imported_modules.insert(name.clone(), submodule);
-                    continue;
+                match Submodules(import_file_id).get(db).get(name.as_str()) {
+                    Some(ModuleFile::Unique(submodule)) => {
+                        visible.imported_modules.insert(name.clone(), *submodule);
+                        continue;
+                    },
+                    Some(ModuleFile::Ambiguous(files)) => {
+                        let module = import.module_path.join(name.as_str());
+                        push_ambiguous_module_error(import, &module, files.clone(), item_location.clone(), db);
+                        continue;
+                    },
+                    None => (),
                 }
 
                 // Check if the name exists but isn't exported
@@ -172,17 +187,23 @@ fn push_no_such_file_error(import: &Import, location: Location, db: &DbHandle) {
     db.accumulate(Diagnostic::UnknownImportFile { crate_name, module_name, location })
 }
 
-fn get_file_id(target_crate_name: &String, module_path: &PathBuf, db: &DbHandle) -> Option<SourceFileId> {
+fn push_ambiguous_module_error(
+    import: &Import, module_path: &Path, files: Vec<Arc<PathBuf>>, location: Location, db: &DbHandle,
+) {
+    let module = crate::paths::dotted_module_path(&import.crate_name, module_path);
+    db.accumulate(Diagnostic::AmbiguousModule { module, files, location })
+}
+
+/// Find the file module at `module_path` in the given crate
+fn get_module(target_crate_name: &str, module_path: &Path, db: &DbHandle) -> Option<ModuleFile> {
     let crates = GetCrateGraph.get(db);
-    let module_file = module_path.with_extension("an");
+    let crate_ = crates.values().find(|crate_| crate_.name == target_crate_name)?;
+    crate_.module(&module_path.with_extension("an"))
+}
 
-    for (_, crate_) in crates.iter() {
-        if crate_.name == *target_crate_name {
-            return crate_.source_files.get(&module_file).copied();
-        }
-    }
-
-    None
+/// Find the file module at `module_path` in the given crate, if it is not ambiguous
+fn get_file_id(target_crate_name: &str, module_path: &Path, db: &DbHandle) -> Option<SourceFileId> {
+    get_module(target_crate_name, module_path, db)?.unique()
 }
 
 /// When an import's module path is not a file, try resolving each imported item as a submodule
@@ -201,9 +222,12 @@ fn resolve_submodule_imports(import: &Import, visible: &mut VisibleDefinitionsRe
 
     // `module` may still name a directory
     if let Some(location) = import.module_item() {
-        match (crate_.source_files.get(&*import.module_path), import.module_name()) {
-            (Some(&file_id), Some(name)) => {
+        match (crate_.module(&import.module_path), import.module_name()) {
+            (Some(ModuleFile::Unique(file_id)), Some(name)) => {
                 visible.imported_modules.insert(Arc::new(name.to_owned()), file_id);
+            },
+            (Some(ModuleFile::Ambiguous(files)), _) => {
+                push_ambiguous_module_error(import, &import.module_path, files, location.clone(), db)
             },
             _ => push_no_such_file_error(import, location.clone(), db),
         }
@@ -211,12 +235,14 @@ fn resolve_submodule_imports(import: &Import, visible: &mut VisibleDefinitionsRe
 
     for (item_name, item_location) in import.names() {
         let child = import.module_path.join(item_name.as_str());
-        let as_file = child.with_extension("an");
-        let submodule = crate_.source_files.get(&as_file).or_else(|| crate_.source_files.get(&child));
-        if let Some(&file_id) = submodule {
-            visible.imported_modules.insert(item_name.clone(), file_id);
-        } else {
-            push_no_such_file_error(import, item_location.clone(), db);
+        match crate_.file_or_directory_module(&child) {
+            Some(ModuleFile::Unique(file_id)) => {
+                visible.imported_modules.insert(item_name.clone(), file_id);
+            },
+            Some(ModuleFile::Ambiguous(files)) => {
+                push_ambiguous_module_error(import, &child, files, item_location.clone(), db)
+            },
+            None => push_no_such_file_error(import, item_location.clone(), db),
         }
     }
 }

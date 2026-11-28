@@ -101,6 +101,7 @@ dependencies = [
  "env_logger",
  "futures",
  "ropey",
+ "tempfile",
  "tokio",
  "tower-lsp",
 ]
