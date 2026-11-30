@@ -119,13 +119,13 @@ impl Mir {
     }
 
     /// The body lambdas of optimized Handles are unused unless another Handle uses them too.
-    /// Nothing would lower their `Capability`s so remove them. Without a `main` to find unused
+    /// Nothing would lower their `Capability`s so remove them. Without an entry point to find unused
     /// definitions from they are neutralized instead, as [super::tail_resume_optimization] does.
     fn remove_unused_bodies(self, bodies: &FxHashSet<DefinitionId>) -> Self {
         if bodies.is_empty() {
             return self;
         }
-        if self.has_main() {
+        if self.has_entry_point() {
             return self.remove_unreachable_functions();
         }
         let used: FxHashSet<DefinitionId> = self

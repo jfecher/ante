@@ -35,7 +35,7 @@ impl OverflowingIntOp {
 
 /// Resolve which MIR definition is the binary's entry-point
 pub(crate) fn resolve_main_id(selected_main: Option<TopLevelName>) -> Option<mir::DefinitionId> {
-    selected_main.and_then(|name| mir::builder::lookup_definition_id(&name))
+    selected_main.and_then(|name| mir::builder::lookup_entry_point_id(&name))
 }
 
 /// Native libraries and search paths to link a binary against.

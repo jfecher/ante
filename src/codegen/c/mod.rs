@@ -154,26 +154,29 @@ pub(crate) fn build_c_file(mir: &mir::Mir, ptr_size: u32, selected_main: Option<
     }
 
     // Emit `main` that captures argc/argv, runs the startup initializer, then calls the program's
-    // `main` function which will be mangled, and returns 0. Skipped for libraries.
+    // entry point which will be mangled, and returns 0. Skipped for libraries.
     if let Some(id) = super::resolve_main_id(selected_main) {
         let init_call = if has_initializers { "__ante_init_globals();" } else { "" };
         let accessors = "static int32_t ante_argc = 0;\nstatic void* ante_argv = 0;\n\
             int32_t ante_get_argc(Unit _0) { return ante_argc; }\n\
             void* ante_get_argv(Unit _0) { return ante_argv; }\n";
-        // Pass a zeroed value for each of `main`'s parameters
-        let mut arguments = Builder { tuples: tuples.clone(), ..Default::default() };
-        let parameters = mir.definitions.get(&id).map_or(&[][..], |main| &main.entry_block().parameter_types[..]);
-        let arguments = arguments.capture(|this| {
+
+        // Pass a zeroed value for each of the entry point's parameters
+        let mut call = Builder { tuples: tuples.clone(), ..Default::default() };
+        let parameters = mir.definitions.get(&id).map_or(&[][..], |entry| &entry.entry_block().parameter_types[..]);
+        let call = call.capture(|this| {
+            this.write_mangled_name(crate::mir::builder::ENTRY_POINT_NAME, id);
+            this.write("(");
             for (i, parameter) in parameters.iter().enumerate() {
                 if i != 0 {
                     this.write(", ");
                 }
                 this.write_zeroed(parameter);
             }
+            this.write(")");
         });
         let wrapper = format!(
-            "int main(int argc, char** argv) {{ ante_argc = argc; ante_argv = (void*)argv; {init_call} main_{}({arguments}); return 0; }}",
-            id.0
+            "int main(int argc, char** argv) {{ ante_argc = argc; ante_argv = (void*)argv; {init_call} {call}; return 0; }}"
         );
         file.add_function_definition(accessors);
         file.add_function_definition(&wrapper);

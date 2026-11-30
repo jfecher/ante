@@ -105,6 +105,9 @@ pub struct ExtendedTopLevelContext {
     builtin_dictionaries: FxHashMap<ExprId, BuiltinDictionary>,
 
     drops: Drops,
+
+    /// The call `run_main main` for the program's entry point to run, if this item defines `main`
+    entry_point: Option<ExprId>,
 }
 
 /// A trait dictionary the compiler provides for a type that no impl can be written for. The
@@ -247,6 +250,7 @@ impl ExtendedTopLevelContext {
             dictionary_coercions: Default::default(),
             builtin_dictionaries: Default::default(),
             drops: Default::default(),
+            entry_point: None,
         }
     }
 
@@ -533,6 +537,14 @@ impl ExtendedTopLevelContext {
 
     pub fn is_move_closure(&self, expr: ExprId) -> bool {
         self.move_closures.contains(&expr)
+    }
+
+    pub(crate) fn set_entry_point(&mut self, call: ExprId) {
+        self.entry_point = Some(call);
+    }
+
+    pub fn entry_point(&self) -> Option<ExprId> {
+        self.entry_point
     }
 
     pub fn drops(&self) -> &Drops {

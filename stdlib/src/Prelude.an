@@ -109,9 +109,9 @@ effect Fs =
 /// Any action connecting to a network
 effect Net =
 
-/// A convenience alias for the set of all primitive effects.
+/// A convenience alias for the set of all effects `main` may use.
 /// This may expand over time.
-effect IO = Fs, Net
+effect IO = Fs, Net, Print, Panic
 
 /// Mutating a place `'p`, which invalidates any reference to an unstable place within it like `'p!`.
 /// This is performed by assigning through a `mut 'p` reference and cannot be handled.
@@ -263,3 +263,10 @@ abort_on_panic (f: a can Panic, e): a can e =
         deref_ptr (null ())
 
 ignore (_x: a) {Drop a e}: Unit can e = ()
+
+/// Hack: run the `main` function with these default handlers.
+/// This function is referred to by name internally in the compiler.
+run_main (main: Unit can IO): Unit can Fs, Net =
+    abort_on_panic do
+    print_to_stdout do
+    main ()
