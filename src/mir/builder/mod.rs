@@ -46,7 +46,13 @@ pub(crate) enum DefinitionKey {
     /// The method at the given field index of the given impl's dictionary. These are referred to
     /// outside of the impl when adapting a dictionary to wider effects.
     ImplMethod(TopLevelName, u32),
+
+    /// The entry point of the program. Usually `Std.Prelude.run_main`.
+    EntryPoint(TopLevelName),
 }
+
+/// The name of each program entry point
+pub(crate) const ENTRY_POINT_NAME: &str = "$pre_main";
 
 /// Maps each [DefinitionKey] to a unique DefinitionId
 pub(crate) type SharedIdsMap = DashMap<DefinitionKey, DefinitionId>;
@@ -54,9 +60,9 @@ pub(crate) type SharedIdsMap = DashMap<DefinitionKey, DefinitionId>;
 /// Shared between concurrent calls of [build_initial_mir].
 static NAME_IDS: LazyLock<SharedIdsMap> = LazyLock::new(DashMap::new);
 
-/// Look up a MIR function by a [TopLevelName]
-pub(crate) fn lookup_definition_id(name: &TopLevelName) -> Option<DefinitionId> {
-    NAME_IDS.get(&DefinitionKey::Name(*name)).map(|entry| *entry.value())
+/// Look up the MIR function for the entry point of the program whose `main` function is `main`
+pub(crate) fn lookup_entry_point_id(main: &TopLevelName) -> Option<DefinitionId> {
+    NAME_IDS.get(&DefinitionKey::EntryPoint(*main)).map(|entry| *entry.value())
 }
 
 /// Builds the MIR with the default shared global [SharedIdsMap].
@@ -88,6 +94,9 @@ where
                 Some(impl_info) => context.impl_definition(definition, impl_info),
                 None => {
                     context.definition(definition, true);
+                    if let Some(call) = context.context().entry_point() {
+                        context.entry_point(definition, call);
+                    }
                 },
             }
             Some(context.finish())
@@ -1527,6 +1536,26 @@ where
                 self.collect_pattern_names(*inner, out);
             },
         }
+    }
+
+    /// Builds the entry point of the program which calls `main`.
+    fn entry_point(&mut self, main: &cst::Definition, call: ExprId) {
+        let (_, main) = self.try_find_name(main.pattern).expect("main is a variable");
+        let id = self.definition_id(DefinitionKey::EntryPoint(TopLevelName::new(self.top_level_id, main)));
+
+        let evidence_type = self.convert_context().evidence_type(&TCType::pure());
+        let function_type = FunctionType {
+            parameters: vec![evidence_type.clone()],
+            environment: Type::NO_CLOSURE_ENV,
+            return_type: Type::UNIT,
+        };
+        let typ = Type::Function(Arc::new(function_type));
+
+        self.new_isolated_definition(id, Arc::new(ENTRY_POINT_NAME.to_string()), 0, typ, |this| {
+            this.bind_own_evidence(evidence_type);
+            this.expression(call);
+            this.terminate_block(TerminatorInstruction::Return(Value::Unit));
+        });
     }
 
     /// Save the current function state, create the new function `id`,

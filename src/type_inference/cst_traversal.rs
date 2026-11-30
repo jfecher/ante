@@ -88,7 +88,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             }
         }
 
-        self.check_for_main(definition.pattern, &expected_type);
+        self.check_for_main(definition.pattern, &expected_type, is_top_level);
     }
 
     fn expected_type_for_definition(&mut self, definition: &Definition, is_top_level: bool) -> Type {

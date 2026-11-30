@@ -23,7 +23,7 @@ does_use (x: I32): Unit can Use I32 =
 pure_fn (): Unit is pure =
     log "foo"
 
-// main must always handle all non-primitive effects
+// main must always handle all effects not in IO
 main () =
     log "foo"
 
@@ -63,8 +63,8 @@ main () =
 //    |     ^^^
 // 
 // examples/typechecking/effects.an:27:1
-// 26 | // main must always handle all non-primitive effects
-// 27 | main () =	// error: main here uses Log but it should only use Fs, Net
+// 26 | // main must always handle all effects not in IO
+// 27 | main () =	// error: main here uses Log but it should only use Print, Fs, Net, Panic
 //    | ^^^^
 // 28 |     log "foo"
 // 

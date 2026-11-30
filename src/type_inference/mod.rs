@@ -14,8 +14,8 @@ use smallbitvec::SmallBitVec;
 use crate::{
     diagnostics::Diagnostic,
     incremental::{
-        self, DbHandle, ExportedDefinitions, ExportedTypes, GetItem, Resolve, TargetPointerSize, TypeCheck,
-        TypeCheckSCC,
+        self, AllDefinitions, DbHandle, Definitions, ExportedDefinitions, ExportedTypes, GetItem, Resolve,
+        TargetPointerSize, TypeCheck, TypeCheckSCC,
     },
     iterator_extensions::{map_btree, mapvec},
     lexer::token::{Integer, IntegerKind},
@@ -610,12 +610,23 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
     /// Returns the origin of the definition `name` exported by the stdlib `module`, caching it.
     fn std_definition_origin(&mut self, module: SourceFileId, name: &'static str) -> Origin {
+        let exported = ExportedDefinitions(module).get(self.compiler);
+        self.cached_std_origin(module, name, &exported.definitions)
+    }
+
+    /// Returns the origin of the possibly private Prelude definition `name`
+    fn private_prelude_definition_origin(&mut self, name: &'static str) -> Origin {
+        let module = SourceFileId::prelude();
+        let all = AllDefinitions(module).get(self.compiler);
+        self.cached_std_origin(module, name, &all.definitions)
+    }
+
+    /// Returns the origin of `name`, one of the `definitions` of the stdlib `module`, caching it.
+    fn cached_std_origin(&mut self, module: SourceFileId, name: &'static str, definitions: &Definitions) -> Origin {
         if let Some(origin) = self.std_origins.get(&(module, name)) {
             return *origin;
         }
-        let exported = ExportedDefinitions(module).get(self.compiler);
-        let top_level_name = *exported
-            .definitions
+        let top_level_name = *definitions
             .get(&Arc::new(name.to_string()))
             .unwrap_or_else(|| panic!("`{name}` not found in its stdlib module"));
         let (item, _) = GetItem(top_level_name.top_level_item).get(self.compiler);
@@ -2188,8 +2199,9 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         substitutions
     }
 
-    /// If the current item is the main function, ensure it has the expected signature `fn Unit -> Unit pure`
-    fn check_for_main(&mut self, pattern: PatternId, typ: &Type) {
+    /// If the current item is the main function, ensure it has the expected signature
+    /// `fn Unit -> Unit can IO` and create the entry point which calls it
+    fn check_for_main(&mut self, pattern: PatternId, typ: &Type, is_top_level: bool) {
         let Some(item) = self.current_item else { return };
 
         if item.source_file.crate_id != CrateId::LOCAL {
@@ -2216,10 +2228,36 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         // TODO: Apply this type (and the following effect type) to main beforehand so
         // that errors can be in the main body where the incorrect effect is used rather
         // than on main after the inferred type is closed.
-        self.unify(typ, &expected, TypeErrorKind::MainFn, pattern);
+        let is_function = self.unify(typ, &expected, TypeErrorKind::MainFn, pattern);
 
         let io = self.get_io_effects();
-        self.unify(&main_effects, &io, TypeErrorKind::MainEffects, pattern);
+        let effects_allowed = self.unify(&main_effects, &io, TypeErrorKind::MainEffects, pattern);
+
+        if is_function && effects_allowed && is_top_level {
+            self.create_entry_point(TopLevelName::new(item, name), pattern);
+        }
+    }
+
+    /// Create the call `Std.Prelude.run_main main` for the program's entry point to run.
+    /// This expression is grabbed later and used in Mir when creating the true entry
+    /// point which calls main via this expression.
+    fn create_entry_point(&mut self, main: TopLevelName, pattern: PatternId) {
+        let location = self.current_extended_context().pattern_location(pattern);
+        let run_main = self.private_prelude_definition_origin("run_main");
+        let run_main = self.variable_of_origin("run_main", run_main, Type::ERROR, location.clone());
+        let main = self.variable_of_origin("main", Origin::TopLevelDefinition(main), Type::ERROR, location.clone());
+        let call = cst::Call { function: run_main, arguments: vec![cst::Argument::explicit(main)] };
+        let call = self.push_expr(cst::Expr::Call(call), Type::ERROR, location);
+
+        // The entry point is its own function, its effects aren't those of the definition of `main`
+        let entry_point_effects = self.fresh_effect_row();
+        let old_effect_row = std::mem::replace(&mut self.current_effect_row, entry_point_effects);
+        let old_deferred_effects = std::mem::take(&mut self.deferred_effects);
+        self.check_expr(call, &Type::UNIT, TypeErrorKind::MainFn);
+        self.current_effect_row = old_effect_row;
+        self.deferred_effects = old_deferred_effects;
+
+        self.current_extended_context_mut().set_entry_point(call);
     }
 }
 
