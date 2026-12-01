@@ -1,5 +1,4 @@
 main () =
-    print_to_stdout do
     for i in 0..3 do
         println i
 

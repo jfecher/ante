@@ -27,7 +27,6 @@ loops (): Unit can Print =
         show tag
 
 main () =
-    print_to_stdout do
     _a = Tag 1
     _b = Tag 2
     if true then

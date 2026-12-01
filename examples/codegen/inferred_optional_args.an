@@ -9,8 +9,6 @@ build (): HashMap U8 I32 can Panic =
     map
 
 main () =
-    print_to_stdout do
-    abort_on_panic do
     map = build ()
     println map.len
 

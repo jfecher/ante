@@ -2,7 +2,6 @@ import Std.Collections.HashMap.HashMap, drop_hashmap
 import Std.Collections.HashMap
 
 main () =
-    print_to_stdout do
     map: HashMap U8 I32 = HashMap.empty ()
     // Error here should suggest importing `eq_hashmap`
     println (map == map)
@@ -10,12 +9,12 @@ main () =
 // args: --no-color
 // expected exit status: 1
 // expected stderr:
-// examples/typechecking/missing_implicit_import.an:8:18
-//  7 |     // Error here should suggest importing `eq_hashmap`
-//    |     // error: No implicit found for type Eq (HashMap U8 I32 hash_u8) pure required by ==
-//  8 |     println (map == map)
-//    |                  ^^
-//    = note: did you mean to import Std.Collections.HashMap.eq_hashmap?
+// examples/typechecking/missing_implicit_import.an:7:18
+// 6 |     // Error here should suggest importing `eq_hashmap`
+//   |     // error: No implicit found for type Eq (HashMap U8 I32 hash_u8) pure required by ==
+// 7 |     println (map == map)
+//   |                  ^^
+//   = note: did you mean to import Std.Collections.HashMap.eq_hashmap?
 // 
 // Found 1 error and 0 warnings
 

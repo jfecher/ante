@@ -25,7 +25,6 @@ catch (action: once fn Unit => Unit can Stop, e): Unit can e =
     | stop () -> ()
 
 main () =
-    print_to_stdout do
     println (sum fn () -> catch fn () -> gen 4)
 
 // args: -O2 --delete-binary --no-color

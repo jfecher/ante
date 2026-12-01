@@ -12,8 +12,6 @@ type Holder 'p = value: ref 'p I32
 holder (h: Holder 'q!): ref 'q! I32 = h.value
 
 main () =
-    print_to_stdout do
-    abort_on_panic do
     v = Vec.of [1, 2, 3]
     println (get v 1).*
     vv = Vec.of [Vec.of [4, 5], Vec.of [6]]

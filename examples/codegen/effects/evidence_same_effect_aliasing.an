@@ -49,7 +49,6 @@ tail_resumes (x: a) (y: b) (n: I32) {Copy a} {Copy b}: Unit can Print =
             resume ()
 
 main () =
-    print_to_stdout do
     inlined 1u8 2i32 0
     inlined 1u8 2u8 0
     not_inlined 1u8 2i32 0

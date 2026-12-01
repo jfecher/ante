@@ -35,7 +35,6 @@ impl show_bool {s: Show U8}: Show Bool with
     name = "bool"
 
 main () =
-    print_to_stdout do
     println (Show.show 1i32)
     println (Show.show 2i32)
     println (Show.show 3u8)

@@ -20,7 +20,6 @@ foo (x: S) (y: S) =
     println x
 
 main () =
-    print_to_stdout do
     var x = S "original x string"
     foo x x
 

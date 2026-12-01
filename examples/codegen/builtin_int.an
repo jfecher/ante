@@ -10,7 +10,6 @@ test_int (x: t) {Add t} {Sub t} {Wrapping t} {Mul t} {Div t} {Mod t} {Display t 
     println (x % x)
 
 main () =
-    print_to_stdout do
     test_int 3_i8
     test_int 3_u8
 

@@ -33,7 +33,6 @@ watch_with_extra (f: once fn Unit => Unit can Give, Print): Unit can Print =
         | _ -> resume ()
 
 main () =
-    print_to_stdout do
     watch giver
     println "--"
     watch_with_extra giver

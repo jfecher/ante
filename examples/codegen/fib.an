@@ -3,7 +3,6 @@ fib n =
     else fib (n - 2) + fib (n - 1)
 
 main () =
-    print_to_stdout do
     println (fib 10)
 
 // args: --delete-binary --no-color

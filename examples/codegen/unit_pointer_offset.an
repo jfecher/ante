@@ -14,8 +14,6 @@ print_mytype (res: ref MyType) =
     println res.aboolean
 
 main () =
-    print_to_stdout do
-    abort_on_panic do
     x = Vec.of [MyType 1 () true true, MyType 2 () false false]
     iter (ref x) print_mytype
 

@@ -3,8 +3,6 @@ import Std.Collections.HashMap.print_hashmap, drop_hashmap
 import Std.Hash.hash_u8
 
 main () =
-    print_to_stdout do
-    abort_on_panic do
     var map = HashMap.empty ()
     insert map 1u8 3u16
 

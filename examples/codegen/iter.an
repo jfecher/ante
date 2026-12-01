@@ -16,7 +16,6 @@ my_iter iterable (f: fn _ [env] -> Unit can e) {Drop env e} =
         my_iter rest f
 
 main () =
-    print_to_stdout do
     my_iter 10 println
 
 // args: --delete-binary --no-color

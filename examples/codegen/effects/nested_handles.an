@@ -28,7 +28,6 @@ pong (f: once fn Unit => a can Ping, Pong) =
         r
 
 main () =
-    print_to_stdout do
     a, b = ping fn () ->
         pong fn () ->
             foo ()

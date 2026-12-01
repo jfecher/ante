@@ -6,7 +6,6 @@ fail_int (): I32 can Fail = fail ()
 ok_int (): I32 can Fail = 7
 
 main () =
-    print_to_stdout do
     abort_on_fail do
 
     // try:

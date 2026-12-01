@@ -19,7 +19,6 @@ choose (ready: Bool) (id: I32): I32 can Print =
     if find id is Some loud and ready then id_of loud else 0 - 1
 
 main () =
-    print_to_stdout do
     check false 1
     check true 0
     check true 2

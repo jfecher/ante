@@ -18,7 +18,7 @@ run (x: t) {Label t} {Copy t}: Unit can Print =
         if false then "x" else label go
     println (go ())
 
-main () = print_to_stdout do
+main () =
     run 3i32
 
 // args: --delete-binary --no-color

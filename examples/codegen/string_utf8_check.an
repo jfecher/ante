@@ -4,8 +4,6 @@ import Std.String.is_valid_utf8
 import Std.Mem.transmute, array_insert
 
 main () =
-    abort_on_panic do
-    print_to_stdout do
 
     println (is_valid_utf8 "你好")
     println (is_valid_utf8 "Hello")

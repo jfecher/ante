@@ -18,7 +18,7 @@ after_panic (): I32 can Print, Panic =
     println "unreachable"
     0
 
-main () = print_to_stdout do
+main () =
     println (after_return true)
     println (after_return false)
 

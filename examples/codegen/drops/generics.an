@@ -22,8 +22,6 @@ first_of (first: t) (_second: t) {Drop t e}: t can e = first
 leak (value: t): Unit = forget value
 
 main () =
-    print_to_stdout do
-    abort_on_panic do
     discard (Tag 1)
     discard (Box (Box (Tag 2)))
     kept = first_of (Tag 3) (Tag 4)

@@ -3,7 +3,6 @@ import Std.Fail.assert, abort_on_fail
 import Std.Rc
 
 main () =
-    print_to_stdout do
     abort_on_fail do
 
     // Basic construction + as_ref + ref_count

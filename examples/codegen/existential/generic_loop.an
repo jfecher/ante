@@ -14,7 +14,6 @@ run (x: a) (iterations: U64): (a, U64) =
     state
 
 main () =
-    print_to_stdout do
     (s, n) = run "value" 200000
     println "${s} ${n}"
     (c, n) = run 'c' 10

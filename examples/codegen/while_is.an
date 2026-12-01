@@ -1,8 +1,6 @@
 import Std.Collections.Vec
 
 main () =
-    print_to_stdout do
-    abort_on_panic do
     var v = Vec.of [1, 2, 3, 4, 5, 6]
 
     while pop v is Some x do

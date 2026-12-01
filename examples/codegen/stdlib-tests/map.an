@@ -6,8 +6,6 @@ import Std.Hash.type, hash_u8
 import Std.Fail.try, panic_on_fail, assert, abort_on_fail
 
 main () =
-    print_to_stdout do
-    abort_on_panic do
     abort_on_fail do
 
     var map = HashMap.empty ()

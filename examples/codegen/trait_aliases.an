@@ -15,7 +15,6 @@ impl named_pair {Named a} {Drop a pure} (suffix: Char): Named (a, a) with
     name p = name p.first ++ cast suffix
 
 main () =
-    print_to_stdout do
     println (name 3i32)
     println (name (1i32, 2i32) {named_pair '!'})
 

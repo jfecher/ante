@@ -8,7 +8,6 @@ classify (c: Char): I32 =
     | _ -> 0
 
 main () =
-    print_to_stdout do
     chars "#. \nx" |> map classify |> iter println
 
     c = 'v'

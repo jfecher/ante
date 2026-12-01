@@ -9,7 +9,6 @@ typed (a: t): t = a
 named_place (x: ref 'x I32): Unit = ()
 
 main () =
-    print_to_stdout do
     unused = 1
 
     used = 2
@@ -35,13 +34,12 @@ main () =
 // 
 // // id = c1m723_1944
 // main_c1m723_1944_0 () =
-//     print_to_stdout_c0m21_1603_0 (fn __4 ->
-//         unused_1 = 1
-//         used_2 = 2
-//         print_c0m21_3948_3 used_2
-//         match Maybe.Some_c0m703_5164_3 used_2
-//         | Some_td bound_3 -> ()
-//         | None_td -> ())
+//     unused_1 = 1
+//     used_2 = 2
+//     print_c0m21_3948_3 used_2
+//     match Maybe.Some_c0m703_5164_3 used_2
+//     | Some_td bound_3 -> ()
+//     | None_td -> ()
 
 // expected stderr:
 // examples/nameresolution/unused_local.an:2:14
@@ -59,20 +57,20 @@ main () =
 //  9 | named_place (x: ref 'x I32): Unit = ()
 //    |              ^
 // 
-// examples/nameresolution/unused_local.an:13:5
-// 12 |     print_to_stdout do
+// examples/nameresolution/unused_local.an:12:5
+// 11 | main () =
 //    |     // warning: `unused` is never used
 //    |     // note: Prefix the name with `_` to silence this warning
-// 13 |     unused = 1
+// 12 |     unused = 1
 //    |     ^^^^^^
 // 
-// examples/nameresolution/unused_local.an:19:12
-// 18 |     match Maybe.Some used
+// examples/nameresolution/unused_local.an:18:12
+// 17 |     match Maybe.Some used
 //    |     // warning: `bound` is never used
 //    |     // note: Prefix the name with `_` to silence this warning
-// 19 |     | Some bound -> ()
+// 18 |     | Some bound -> ()
 //    |            ^^^^^
-// 20 |     | None -> ()
+// 19 |     | None -> ()
 // 
 // Compiled with 4 warnings
 

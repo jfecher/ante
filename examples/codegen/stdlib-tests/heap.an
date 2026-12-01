@@ -2,8 +2,6 @@ import Std.Collections.Heap.MaxHeap, MinHeap, empty_maxheap, empty_minheap, maxh
 import Std.Fail.try, assert, abort_on_fail
 
 main () =
-    print_to_stdout do
-    abort_on_panic do
     abort_on_fail do
 
     var max = maxheap_of [5, 1, 8, 3, 9, 2]

@@ -3,7 +3,6 @@ outer_fn (f: once fn Unit => Unit can e): Unit can Emit I32, e =
     f ()
 
 main () =
-    print_to_stdout do
     handle
         thunk = fn () -> emit 2
         handle outer_fn thunk

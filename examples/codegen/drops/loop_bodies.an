@@ -46,7 +46,6 @@ named_jumps (): Unit can Print =
         println j
 
 main () =
-    print_to_stdout do
     effectful_drops ()
     jumps_in_handle ()
     named_jumps ()

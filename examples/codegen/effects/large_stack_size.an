@@ -34,7 +34,6 @@ nested (): I32 can Print =
         r - 1
 
 main () =
-    print_to_stdout do
     println (logged 0)
     println (logged 100)
     println (nested ())

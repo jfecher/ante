@@ -5,8 +5,6 @@ import Std.Stream.iota, enumerate, map, filter, iter, all, any, foldl, foldr,
 import Std.Fail.try, assert, abort_on_fail
 
 main () =
-    print_to_stdout do
-    abort_on_panic do
     abort_on_fail do
 
     iota 10

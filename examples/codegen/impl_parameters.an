@@ -39,7 +39,6 @@ impl counter (var n: I32): Count I32 with
         n
 
 main () =
-    print_to_stdout do
     nested = ((1i32, false), 2i32)
     println (describe_all (ref nested))
     implicit g = gen_i32 10

@@ -27,7 +27,6 @@ other_order (): Unit can Give U8, Give I32 =
     give 2i32
 
 main () =
-    print_to_stdout do
     swapped 1u8 2i32
     swapped 1u8 2u8
 

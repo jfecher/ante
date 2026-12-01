@@ -11,8 +11,6 @@ import Std.Fail.try, panic_on_fail, assert, abort_on_fail
 import Std.String
 
 main () =
-    print_to_stdout do
-    abort_on_panic do
     panic_on_fail do
     abort_on_fail do
 

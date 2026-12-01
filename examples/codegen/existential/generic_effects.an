@@ -30,7 +30,6 @@ tag_each (tag: b) (f: once fn Unit => Unit can Emit a, Emit (b, a), e) {Copy b}:
         resume ()
 
 main () =
-    print_to_stdout do
     (n, last) = collect (fn () -> emit_n 3 (1u8, 2i16, 3u32))
     match last
     | Some (a, b, c) -> println "${n} ${a} ${b} ${c}"
