@@ -5,6 +5,7 @@
 //! Items are currently addressed by (module index, item index). The central object is a [Session] which
 //! is the state of a project and is immutable once created.
 use std::{
+    collections::BTreeMap,
     ffi::{CStr, CString, c_char},
     panic::catch_unwind,
     path::Path,
@@ -13,7 +14,7 @@ use std::{
 
 use ante::{
     diagnostics::Location,
-    find_files,
+    find_files::{self, CrateGraph},
     incremental::{
         Db, ExportedDefinitions, ExportedTypes, GetCrateGraph, GetItem, Parse, TargetPointerSize, TypeCheck,
     },
@@ -40,11 +41,12 @@ struct Module {
 struct Item {
     kind: ItemKind,
     line: u32,
-    exported: bool,
     name: CString,
     signature: CString,
-    /// `None` if the item has no doc comment
-    doc: Option<CString>,
+    /// Empty if the item has no doc comment
+    doc: CString,
+    /// The full name of the module defining this item. Empty if the item is not a re-export
+    origin: CString,
 }
 
 #[repr(u32)]
@@ -87,25 +89,52 @@ fn exported_items(db: &Db, file: SourceFileId) -> Vec<TopLevelId> {
     definitions.definitions.values().chain(members).chain(types.values()).map(|name| name.top_level_item).collect()
 }
 
-fn load_module(db: &Db, crate_name: &str, path: &Path, file: SourceFileId) -> Module {
-    let parse = Parse(file).get(db);
+fn load_module(db: &Db, graph: &CrateGraph, crate_name: &str, path: &Path, file: SourceFileId) -> Module {
     let exported = exported_items(db, file);
 
-    let items = parse.cst.top_level_items.iter().filter_map(|item| {
-        let context = parse.top_level_data.get(&item.id)?;
-        Some(Item {
-            kind: kind_of(&item.kind),
-            line: name_location(item.kind.name(), context).span.start.line_number,
-            exported: exported.contains(&item.id),
-            name: c_string(item.kind.name().to_string(context.as_ref())),
-            signature: c_string(signature(db, item, context)),
-            doc: (!item.comments.is_empty()).then(|| c_string(item.comments.join("\n"))),
-        })
-    });
-    let items = items.collect();
+    let mut items = load_items(db, file, &exported, "");
+    for (module, origin) in reexport_origins(graph, file, &exported) {
+        items.extend(load_items(db, origin, &exported, &module));
+    }
 
-    let path_bytes = path.as_os_str().as_encoded_bytes().to_vec();
-    Module { name: c_string(module_name(crate_name, path)), path: c_string_from_bytes(path_bytes), items }
+    Module { name: c_string(module_name(crate_name, path)), path: path_c_string(path), items }
+}
+
+/// The items of `file` in `exported`, in the order they are defined in.
+/// `origin` is the name of the module `file` defines if these are re-exports, and empty otherwise.
+fn load_items(db: &Db, file: SourceFileId, exported: &[TopLevelId], origin: &str) -> Vec<Item> {
+    let parse = Parse(file).get(db);
+    let items = parse.cst.top_level_items.iter().filter(|item| exported.contains(&item.id));
+    items
+        .filter_map(|item| {
+            let context: &TopLevelContext = parse.top_level_data.get(&item.id)?;
+            Some(Item {
+                kind: kind_of(&item.kind),
+                line: name_location(item.kind.name(), context).span.start.line_number,
+                name: c_string(item.kind.name().to_string(context)),
+                signature: c_string(signature(db, item, context)),
+                doc: c_string(item.comments.join("\n")),
+                origin: c_string(origin.to_string()),
+            })
+        })
+        .collect()
+}
+
+/// The other modules defining items in `exported`, which `file` re-exports. Ordered by module name.
+fn reexport_origins(graph: &CrateGraph, file: SourceFileId, exported: &[TopLevelId]) -> BTreeMap<String, SourceFileId> {
+    let origins = exported.iter().map(|id| id.source_file).filter(|origin| *origin != file);
+    origins.filter_map(|origin| Some((origin_of(graph, origin)?, origin))).collect()
+}
+
+/// The name of the module the given file defines
+fn origin_of(graph: &CrateGraph, file: SourceFileId) -> Option<String> {
+    let crate_ = graph.get(&file.crate_id)?;
+    let (path, _) = crate_.source_files().iter().find(|(_, id)| **id == file)?;
+    Some(module_name(&crate_.name, path))
+}
+
+fn path_c_string(path: &Path) -> CString {
+    c_string_from_bytes(path.as_os_str().as_encoded_bytes().to_vec())
 }
 
 /// `Std` and `Foo/Bar.an` give `Std.Foo.Bar`
@@ -163,7 +192,7 @@ fn load_session(root: &Path) -> Option<Session> {
     let graph = GetCrateGraph.get(&db);
     let crate_ = graph.get(&crate_id)?;
     let modules =
-        crate_.source_files().iter().map(|(path, file)| load_module(&db, &crate_.name, path, *file)).collect();
+        crate_.source_files().iter().map(|(path, file)| load_module(&db, &graph, &crate_.name, path, *file)).collect();
     Some(Session { crate_name: c_string(crate_.name.clone()), modules })
 }
 
@@ -251,7 +280,7 @@ pub unsafe extern "C" fn ante_module_path(s: *const Session, m: usize) -> *const
     as_ptr(unsafe { module(s, m) }.map(|module| module.path.as_c_str()))
 }
 
-/// The number of top-level items in the given module
+/// The number of items the given module exports
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ante_item_count(s: *const Session, m: usize) -> usize {
     unsafe { module(s, m) }.map_or(0, |module| module.items.len())
@@ -280,7 +309,7 @@ pub unsafe extern "C" fn ante_item_name(s: *const Session, m: usize, i: usize) -
 /// The item's `///` doc comment lines joined by newlines, or an empty string
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ante_item_doc(s: *const Session, m: usize, i: usize) -> *const c_char {
-    as_ptr(unsafe { item(s, m, i) }.map(|item| item.doc.as_deref().unwrap_or(c"")))
+    as_ptr(unsafe { item(s, m, i) }.map(|item| item.doc.as_c_str()))
 }
 
 /// The item's signature mostly as written in source. If the item's type was inferred, it will
@@ -296,14 +325,9 @@ pub unsafe extern "C" fn ante_item_line(s: *const Session, m: usize, i: usize) -
     unsafe { item(s, m, i) }.map_or(0, |item| item.line)
 }
 
-/// True if the given item is publically exported
+/// The full name of the module defining the item, e.g. `Std.String`, if the item is re-exported
+/// by the m'th module instead of being defined in it. Otherwise this is an empty string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ante_item_exported(s: *const Session, m: usize, i: usize) -> bool {
-    unsafe { item(s, m, i) }.is_some_and(|item| item.exported)
-}
-
-/// Always an empty string since Ante no longer has methods. Kept so existing callers still link.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ante_item_object_type(s: *const Session, m: usize, i: usize) -> *const c_char {
-    as_ptr(unsafe { item(s, m, i) }.map(|_| c""))
+pub unsafe extern "C" fn ante_item_origin_module(s: *const Session, m: usize, i: usize) -> *const c_char {
+    as_ptr(unsafe { item(s, m, i) }.map(|item| item.origin.as_c_str()))
 }
