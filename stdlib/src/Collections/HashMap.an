@@ -2,7 +2,7 @@ import Std.C.calloc, free
 import Std.Hash.type
 import Std.Mem.Type, null, ref_to_ptr, forget
 
-export HashMap, Entry, Hash, empty, of, clear, resize, should_resize,
+export HashMap, Entry, empty, of, clear, resize, should_resize,
     insert, get_entry, get, contains, remove, len,
     is_empty, keys, values, get_or_insert, get_or_insert_with, retain,
     merge, extend, print_hashmap, stream_map, stream_ref_map, eq_hashmap, clone_hashmap, drop_hashmap, drop_entry, extract_hashmap, insert_hashmap

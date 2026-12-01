@@ -1,7 +1,7 @@
 import Std.Hash.type
 import Std.Collections.HashMap.module, type, Entry, clone_hashmap, stream_map, drop_hashmap
 
-export HashSet, Hash, len, is_empty, empty, of,
+export HashSet, len, is_empty, empty, of,
     clear, contains, insert, remove, extend,
     retain, merge, keys, stream_set, stream_ref_hashset,
     print_hashset, clone_hashset, drop_hashset
