@@ -217,7 +217,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                     self.unify(&typ, expected, TypeErrorKind::General, id);
                     typ
                 },
-                None => expected.clone(),
+                None => Type::ERROR,
             },
             Expr::Extern(_) => self.next_type_variable(),
             Expr::InterpolatedString(_) => {
@@ -578,7 +578,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             // Callees are resolved by `try_resolve_by_first_argument`, so this path is not a callee
             Some(Origin::ArgumentResolution) => self.issue_name_not_in_scope_error(path),
             Some(Origin::Builtin(builtin)) => self.check_builtin(builtin, path),
-            None => expected.clone(),
+            // Name resolution has already issued an error for this path
+            None => Type::ERROR,
         };
         self.path_types.insert(path, actual.clone());
         actual
@@ -746,7 +747,11 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             },
         };
 
-        let actual_return_type = self.next_type_variable();
+        // Calling an erroneous callee is itself an error so that no further errors are issued for its result
+        let actual_return_type = match self.follow_type(&actual_function_type).is_error() {
+            true => Type::ERROR,
+            false => self.next_type_variable(),
+        };
         Shared::make_mut(&mut expected_function_type).return_type = actual_return_type.clone();
 
         // This coerce covers inserting any necessary implicit arguments to this function call
@@ -872,11 +877,17 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let location = self.current_context().path_location(path).clone();
 
         let Some(id) = self.find_in_declaring_module(&first_type, &name) else {
-            let diagnostic = if !self.is_concrete_type_or_numeric_typevar(&first_type) {
-                Diagnostic::ArgumentTypeMustBeKnown { name, location }
-            } else {
-                let typ = self.type_to_string(&first_type);
-                Diagnostic::NameNotInArgumentModule { name, typ, location }
+            let diagnostic = match self.follow_type(&first_type) {
+                // Numeric literals and errors have no declaring module to mention
+                Type::Variable(_) if self.is_concrete_type_or_numeric_typevar(&first_type) => {
+                    Diagnostic::NameNotInScope { name, location }
+                },
+                typ if typ.is_error() => Diagnostic::NameNotInScope { name, location },
+                Type::Variable(_) => Diagnostic::ArgumentTypeMustBeKnown { name, location },
+                _ => {
+                    let typ = self.type_to_string(&first_type);
+                    Diagnostic::NameNotInArgumentModule { name, typ, location }
+                },
             };
             self.compiler.accumulate(diagnostic);
             self.current_extended_context_mut().insert_expr(call.function, Expr::Error);
