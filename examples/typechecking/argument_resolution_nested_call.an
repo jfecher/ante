@@ -1,0 +1,9 @@
+import Std.Collections.SeqMap.module, impl
+
+// Regression: inferring the source module of a call used to re-type check the
+// call which also re-added duplicate implicits to the call.
+main () =
+    m = SeqMap.empty () |> insert 5 1 |> insert_with 7 1 (_ + 1) |> insert_with 7 1 (_ + 1)
+    assert (len m == 2) ~> panic_on_fail
+
+// args: --check

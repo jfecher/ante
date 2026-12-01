@@ -486,11 +486,17 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         }
 
         // Phase 2: retry phase 1 failures now that ints & floats are defaulted
-        let mut closures = closures;
-        for (implicit, original_error) in failed_implicits {
-            if self.find_implicit_value(implicit, &implicits_in_scope).is_ok() {
-                continue;
+        let mut pending = failed_implicits;
+        loop {
+            let before = pending.len();
+            pending.retain(|(implicit, _)| self.find_implicit_value(*implicit, &implicits_in_scope).is_err());
+            if pending.is_empty() || pending.len() == before {
+                break;
             }
+        }
+
+        let mut closures = closures;
+        for (implicit, original_error) in pending {
             // Impls for closures, such as `Copy` or `Drop`, depend on the closure's environment.
             // If the environment isn't decided yet we wait until it is to resolve this implicit.
             let dependent =

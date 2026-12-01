@@ -3,20 +3,44 @@ import Std.C
 import Std.Mem.null
 import Std.String
 
-export File, open, close, drop_file, eof, write, next_char, next_line, stream_file, print_to_file
+export File, FileMode, copy_filemode, open, close, drop_file, eof, write, next_char, next_line, stream_file, stream_file_mut, print_to_file
 
 type File = c_file: C.File
 
-/// Open the file at `path` with the given `fopen` mode.
+type FileMode =
+   | Read
+   | Write
+   | Append
+   | ReadWrite
+   | ReadBinary
+   | WriteBinary
+   | AppendBinary
+   | ReadWriteBinary
+
+impl copy_filemode: Copy FileMode with (.*) = deref
+
+mode_to_c_mode (mode: FileMode): C.String =
+    s = match mode
+        | Read -> "r"
+        | Write -> "w+"
+        | FileMode.Append -> "a+"
+        | ReadWrite -> "r+"
+        | ReadBinary -> "rb"
+        | WriteBinary -> "wb+"
+        | AppendBinary -> "ab+"
+        | ReadWriteBinary -> "rb+"
+
+    C.String s.data
+
+/// Open the file at `path` with the given `FileMode`.
 /// Fails if it cannot be opened.
 ///
-/// This function is temporary, mode will eventually become a union, and `path` a proper path type.
-open (path: String) (mode: String): File can Fs, Fail =
+/// `path` will eventually become a proper path type.
+open (path: String) (mode: FileMode): File can Fs, Fail =
     c_path = C.from_string path
-    c_mode = C.from_string mode
+    c_mode = mode_to_c_mode mode
     c_file = fopen c_path c_mode
     free c_path.ptr
-    free c_mode.ptr
     fail_if (c_file.f == null ())
     File c_file
 
@@ -71,8 +95,12 @@ next_line (f: mut File): String can Fs =
     array_insert cstr len '\0'
     String.from_parts cstr (U32 len)
 
+/// Consumes the file, emitting each line. The file is closed when the stream ends.
+impl stream_file: Stream File String Fs with
+    stream (var file) = iter (mut file) emit
+
 /// Streaming a File emits each line
-impl stream_file: Stream (mut File) String Fs with
+impl stream_file_mut: Stream (mut File) String Fs with
     stream file =
         while not (eof file) do
             emit (next_line file)

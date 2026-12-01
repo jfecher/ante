@@ -54,6 +54,7 @@ main () =
     test_fork ()
     test_collapse ()
     test_overwrite ()
+    test_insert_with ()
 
 test_growth () =
     var map = SeqMap.empty ()
@@ -176,6 +177,13 @@ test_overwrite () =
     assert <| get counts 2 is Some 998
     println "end of overwrite"
 
+test_insert_with () =
+    var m = SeqMap.empty ()
+    m := insert_with m 1u8 10u16 (do 0)
+    m := insert_with m 1 99 (_ + 1)
+    assert <| get m 1 is Some 11
+    println "insert_with ok"
+
 // args: --delete-binary --no-color
 // expected stdout:
 // 3 = 9
@@ -236,3 +244,4 @@ test_overwrite () =
 // drop 51
 // drop 56
 // drop 58
+// insert_with ok

@@ -3,8 +3,8 @@ import Std.Hash.type
 import Std.Mem.Type, null, ref_to_ptr, forget
 
 export HashMap, Entry, empty, of, clear, resize, should_resize,
-    insert, get_entry, get, contains, remove, len,
-    is_empty, keys, values, get_or_insert, get_or_insert_with, retain,
+    insert, insert_with, get_entry, get, contains, remove, len,
+    is_empty, keys, values, key_copies, value_copies, get_or_insert, get_or_insert_with, retain,
     merge, extend, print_hashmap, stream_map, stream_ref_map, eq_hashmap, clone_hashmap, drop_hashmap, drop_entry, extract_hashmap, insert_hashmap
 
 /// A linear-scan mutable HashMap using a resize factor of 2.0
@@ -107,7 +107,7 @@ slot_for (map: ref HashMap k v) (key: ref k) {Eq k e}: (Usz, Bool) can Panic, e 
     | Some tombstone -> (tombstone, false)
     | None -> panic "Failed to insert entry into map"
 
-entry_for (map: mut HashMap k v) (key: ref k) {Eq k e}: (Ptr (Entry k v), Bool) can Panic, e, Mutate 'map =
+entry_for (map: mut HashMap k v) (key: ref k) {Eq k e}: Ptr (Entry k v), Bool can Panic, e, Mutate 'map =
     if should_resize map then
         resize map ((map.capacity + 1) * 2)
 
@@ -128,6 +128,20 @@ insert (map: mut HashMap k v) (key: k) (value: v) {Eq k e} {Drop k d}: Maybe v c
         ptr_store entry_ptr (Entry key value true false)
         map.len := map.len + 1usz
         None
+
+/// If the given key is not in the map, insert `key, value`.
+/// Otherwise, update the old value with the given function.
+///
+/// Runs in O(1) amortized time.
+insert_with (map: mut HashMap k v) (key: k) (value: v) (update: once fn v -> v can e) {Eq k e} {Drop k d} {Drop v d}: Unit can Panic, e, d, Mutate 'map =
+    entry_ptr, found = entry_for map key
+    entry = ptr_to_ref entry_ptr
+    if found then
+        new_value = update (deref entry.value)
+        entry.value := new_value
+    else
+        entry := Entry key value true false
+        map.len := map.len + 1usz
 
 get_entry (map: ref 'm HashMap k v h) (key: ref k) {eq: Eq k e}: Maybe (ref 'm! (Entry k v)) can e =
     if map.capacity == 0 then return None
@@ -217,6 +231,10 @@ keys (m: ref 'm HashMap k v) = move fn () can Emit (ref 'm k) ->
             key: ref 'm k = entry.key
             emit key
 
+/// Emit a copy of each key in the map
+key_copies (m: ref HashMap k v) {Copy k} =
+    keys m |> map copy
+
 /// Emit a reference to each value
 values (m: ref 'm HashMap k v) = move fn () can Emit (ref 'm v) ->
     for i in 0 .. m.capacity do
@@ -224,6 +242,10 @@ values (m: ref 'm HashMap k v) = move fn () can Emit (ref 'm v) ->
         if entry.occupied then
             value: ref 'm v = entry.value
             emit value
+
+/// Emit a copy of each value in the map
+value_copies (m: ref HashMap k v) {Copy v} =
+    values m |> map copy
 
 /// Return the existing value at `key`, or insert `default` and return it.
 get_or_insert (m: mut 'm HashMap k v) (key: k) (default: v) {Eq k e} {Drop k d} {Drop v d}: ref 'm! v can Panic, e, d, Mutate 'm =

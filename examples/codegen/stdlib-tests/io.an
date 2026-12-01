@@ -6,7 +6,7 @@ import Std.C.system
 import Std.Fail.type, try, abort_on_fail, assert
 
 write_test_file (path: String): Unit can Fs, Fail =
-    var f = File.open path "w"
+    var f = File.open path Write
     write f "line1\nline2\nline3\n"
     close f
 
@@ -19,18 +19,18 @@ main () =
     write_test_file (clone path)
 
     // Test next_char reads the first character
-    f1 = File.open (clone path) "r"
+    f1 = File.open (clone path) Read
     assert <| next_char f1 == 'l'
     assert <| next_char f1 == 'i'
     close f1
 
-    assert (try (do File.open "/nonexistent_ante_dir/missing.txt" "r") is None)
+    assert (try (do File.open "/nonexistent_ante_dir/missing.txt" Read) is None)
 
     // Test next_line reads complete lines
-    var f2 = File.open (clone path) "r"
+    var f2 = File.open (clone path) Read
     assert <| next_line f2 == "line1"
     assert <| next_line f2 == "line2"
-    assert <| not (eof f2)
+    assert <| not eof f2
     assert <| next_line f2 == "line3"
 
     // Iterating past the end should yield an empty string
@@ -44,18 +44,17 @@ main () =
     close f2
 
     // Test iterating over file lines using the File Stream impl
-    var f3 = File.open (clone path) "r"
-    iter (mut f3) println  // line1\nline2\nline3
-    close f3
+    f3 = File.open (clone path) Read
+    iter f3 println  // line1\nline2\nline3
 
     // Test print_to_file
-    var f4 = File.open (clone path) "w"
+    var f4 = File.open (clone path) Write
     print_to_file f4 do
         print "printed "
         println 42
     close f4
 
-    var f5 = File.open (clone path) "r"
+    var f5 = File.open (clone path) Read
     assert <| next_line f5 == "printed 42"
     close f5
 
