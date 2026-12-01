@@ -1,4 +1,4 @@
-import Std.Collections.HashMap.clear, insert, remove, get, drop_hashmap,
+import Std.Collections.HashMap.clear, insert, insert_with, remove, get, drop_hashmap,
     get_entry, stream_map, eq_hashmap
 import Std.Collections.HashMap
 import Std.Stream.iter, map
@@ -30,6 +30,7 @@ main () =
     test_get_or_insert_contains_and_merge ()
     test_insert_duplicate ()
     test_collision_management ()
+    test_insert_with ()
 
 test_iter_and_clear () =
     var single = HashMap.of [(42u8, 100u16)]
@@ -98,6 +99,14 @@ test_collision_management () =
     assert <| insert m second 3 is Some 2
     assert <| (get m second ~> panic_on_fail) is 3
     assert <| len m is 1
+
+test_insert_with () =
+    var m = HashMap.of [(1u8, 10u16), (2, 20)]
+    insert_with m 1 99 (_ + 1)
+    insert_with m 3 30 (_ + 1)
+    assert <| (get m 1 ~> try) is Some 11
+    assert <| (get m 2 ~> try) is Some 20
+    assert <| (get m 3 ~> try) is Some 30
 
 // args: --delete-binary --no-color
 // expected stdout: 42, 100

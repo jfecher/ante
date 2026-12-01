@@ -1255,11 +1255,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         }
     }
 
-    /// Infer `expr` against `expected`, then coerce.
+    /// Coerce `expr`of type `actual` to `expected`.
     /// If `allow_deref` is set, this will try to auto-deref `expr` if it is a reference to a Copy type,
     /// regardless of the `expected` type (ie. even if `expected` is a type variable).
-    fn infer_and_coerce(&mut self, expr: ExprId, expected: &Type, kind: TypeErrorKind, allow_deref: bool) -> Type {
-        let actual = self.infer_expr(expr, expected);
+    fn coerce_argument(
+        &mut self, expr: ExprId, actual: Type, expected: &Type, kind: TypeErrorKind, allow_deref: bool,
+    ) -> Type {
         if allow_deref
             && let Some((_, inner)) = actual.reference_element(&self.bindings)
             && self.type_is_copy(&inner, expr.locate(self))

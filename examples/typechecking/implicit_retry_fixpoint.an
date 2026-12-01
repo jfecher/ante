@@ -1,0 +1,14 @@
+import Std.Collections.Heap.impl, maxheap_of
+import Std.Collections.SeqMap.module, type, impl
+
+// The Cmp implicit of `maxheap_of` is requested before the Stream implicit of `map`, but its
+// element type is only known once Stream is found, which needs the literal 1 defaulted
+// first for `Copy v`. We need to retry failed implicits in each round for this to work.
+main () =
+    counts = foldl [5, 7, 7] (SeqMap.empty ()) fn map number ->
+        insert_with map number 1 (_ + 1)
+
+    var heap = maxheap_of (map counts fn (a, b) -> (b, a))
+    print (pop heap |> unwrap)
+
+// args: --check

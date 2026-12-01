@@ -1,12 +1,12 @@
 import Std.C.malloc, calloc, realloc, free
 import Std.Hash.type, fibonacci_multiplier
-import Std.Mem.Type, null
+import Std.Mem.Type, null, ref_to_ptr
 import Std.Bitwise.type, band, bor, shr, bitwise_u32, bitwise_u64
 import Std.Num.wrapping_mul, wrapping_u64
 import Std.Stream.enumerate, all
 
-export SeqMap, empty, of, insert, remove, get, contains, len, is_empty, keys, values,
-    clone_seqmap, drop_seqmap, stream_seqmap, eq_seqmap, print_seqmap, extract_seqmap
+export SeqMap, empty, of, insert, insert_with, remove, get, contains, len, is_empty, keys, values, key_copies, value_copies,
+    clone_seqmap, drop_seqmap, stream_seqmap, stream_seqmap_copy, eq_seqmap, print_seqmap, extract_seqmap
 
 /// A persistent hash map based on Seq.
 /// Performance is meant to be comparable to a mutable HashMap.
@@ -369,9 +369,15 @@ advance (var map: SeqMap k v h) (pos: U32): SeqMap k v h =
 /// Runs in roughly O(1) amortized time, though can be O(N) over the shared chain with
 /// worst-case sharing patterns.
 insert (map: SeqMap k v h) (key: k) (value: v) {Eq k e} {Drop k d} {Drop v d}: SeqMap k v h can e, d =
+    map, pos, previous = find_insert_pos map key
+    insert_at map pos previous key value
+
+/// Find the slot for the key, updating the map's counts assuming it will be inserted.
+/// The caller must store an entry at the returned position afterward.
+find_insert_pos (map: SeqMap k v h) (key: ref k) {Eq k e} {Drop k d} {Drop v d}: SeqMap k v h, U32, U32 can e, d =
     var map = prepare map
     d = ptr_to_ref map.data
-    pos = find_slot d map.hasher (ref key)
+    pos = find_slot d map.hasher key
     s = slot d.index pos
     var previous = no_previous
     if s == empty_slot then
@@ -382,15 +388,42 @@ insert (map: SeqMap k v h) (key: k) (value: v) {Eq k e} {Drop k d} {Drop v d}: S
         newest = entry_at d.entries previous
         if is_tombstone newest then
             map.count += 1
+
+    map, pos, previous
+
+/// Store the entry as the newest version at `pos`, replacing `previous` in place
+/// if it is private, or just superseding it otherwise.
+insert_at (var map: SeqMap k v h) (pos: U32) (previous: U32) (key: k) (value: v) {Drop k d} {Drop v d}: SeqMap k v h can d =
+    d = ptr_to_ref map.data
+    if previous != no_previous then
+        newest = entry_at d.entries previous
         if is_private d previous then
             link = previous_version newest
             drop_entry d.entries previous
             store_entry d.entries previous (Entry key value link no_entry)
             return map
         newest.superseded_at := map.log_len
-
     store_entry d.entries map.log_len (Entry key value previous no_entry)
     advance map pos
+
+/// If the given key isn't already in the map, insert it with the given value.
+/// Otherwise, if the key is in the map, update the previous value to a new one with the given function.
+///
+/// Runs in roughly O(1) amortized time, though can be O(N) over the shared chain with
+/// worst-case sharing patterns.
+insert_with (map: SeqMap k v h) (key: k) (value: v) (update: once fn v -> v can e) {Eq k e} {Drop k d} {Drop v d}: SeqMap k v h can e, d =
+    var map, pos, previous = find_insert_pos map key
+    if previous != no_previous then
+        d = ptr_to_ref map.data
+        newest = entry_at d.entries previous
+        if not is_tombstone newest then
+            new_value = update (deref newest.value)
+            drop value
+            if is_private d previous then
+                ptr_store (ref_to_ptr newest.value) new_value
+                return map
+            return insert_at map pos previous key new_value
+    insert_at map pos previous key value
 
 /// Removes the entry with the given key from the map, if it exists. This will drop the
 /// removed entry only if no other shared map is still holding onto it.
@@ -464,9 +497,17 @@ live_entries (m: ref 'm SeqMap k v) =
 keys (m: ref 'm SeqMap k v) =
     live_entries m |> map (fn entry -> entry.key)
 
+/// Stream copies to each key in this map
+key_copies (m: ref SeqMap k v) {Copy k} =
+    keys m |> map copy
+
 /// Stream references to the values of this map
 values (m: ref 'm SeqMap k v) =
     live_entries m |> map (fn entry -> entry.value)
+
+/// Stream copies to each value in this map
+value_copies (m: ref SeqMap k v) {Copy v} =
+    values m |> map copy
 
 impl stream_seqmap: Stream (ref 'm SeqMap k v) (ref 'm! k, ref 'm! v) pure with
     stream map =
@@ -474,6 +515,11 @@ impl stream_seqmap: Stream (ref 'm SeqMap k v) (ref 'm! k, ref 'm! v) pure with
             key: ref 'm! k = entry.key
             value: ref 'm! v = entry.value
             emit (key, value)
+
+impl stream_seqmap_copy {Copy k} {Copy v}: Stream (SeqMap k v) (k, v) pure with
+    stream map =
+        for k, v in ref map do
+            emit (copy k, copy v)
 
 impl print_seqmap {Display k e} {Display v e}: Display (SeqMap k v) e with
     print map =

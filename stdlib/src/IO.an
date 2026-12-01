@@ -26,7 +26,7 @@ read_line (): String can Fs =
     String.from_parts buffer (U32 len)
 
 read_file_bytes (path: String): Vec U8 can Fs, Fail =
-    file = File.open path "rb"
+    file = File.open path ReadBinary
     var capacity = 4096usz
     var data: Ptr U8 = malloc capacity
     var len = 0usz

@@ -710,16 +710,13 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     }
 
     fn infer_call(&mut self, call: &cst::Call, expected: &Type, call_expr: ExprId, position: ExprPosition) -> Type {
-        // E.g. `push v 3` where `push` is only defined in the module declaring `v`'s type
-        if let Some(new_expr) = self.try_resolve_by_first_argument(call, call_expr) {
-            return self.infer_expr(new_expr, expected);
-        }
-
-        // Taken before rewriting a trait method callee so its dictionary counts as one of this call's implicits
         let implicits_before_call = self.implicits_mark();
-        let index_method = self.index_method(call.function);
-
         let mut call = Cow::Borrowed(call);
+
+        // E.g. `push v 3` where `push` is only defined in the module declaring `v`'s type
+        let first_argument = self.try_resolve_by_first_argument(&mut call, call_expr);
+
+        let index_method = self.index_method(call.function);
         let method_type = self.rewrite_trait_method_callee(call.function, &call.arguments);
 
         let index_method = index_method.filter(|_| matches!(method_type, Some((_, None))));
@@ -783,9 +780,21 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             if index > 0 && matches!(self.follow_type(&expected_arg_type.typ), Type::Function(_)) {
                 self.resolve_call_implicits_early(implicits_before_call);
             }
+            let actual = match &first_argument {
+                // Already inferred to resolve the callee, inferring it again would repeat its side effects
+                Some((first, typ)) if *first == arg.expr => typ.clone(),
+                // TODO: Remove hack for Extract/Insert
+                _ if index_method.is_some() && index == 0 => {
+                    let hint = self.next_type_variable();
+                    self.infer_expr(arg.expr, &hint)
+                },
+                _ => self.infer_expr(arg.expr, &expected_arg_type.typ),
+            };
             let actual = match index_method {
-                Some(method) if index == 0 => self.check_index_collection(arg.expr, method, &expected_arg_type.typ),
-                _ => self.infer_and_coerce(arg.expr, &expected_arg_type.typ, kind, deref_operands),
+                Some(method) if index == 0 => {
+                    self.check_index_collection(arg.expr, actual, method, &expected_arg_type.typ)
+                },
+                _ => self.coerce_argument(arg.expr, actual, &expected_arg_type.typ, kind, deref_operands),
             };
             if arg.is_implicit {
                 explicit_implicits.push((expected_arg_type.typ, actual));
@@ -820,14 +829,14 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         (name == self.extract_name || name == self.insert_name).then_some(member)
     }
 
-    /// Check the collection of an index call.
+    /// Check the collection of an index call, already inferred to have type `actual`.
     /// An unknown collection type is assumed to be borrowed since most impls are.
     /// TODO: This hack is currently only needed because in other calls we only auto-ref
     /// on trait methods that always need refs, regardless of impls.
-    fn check_index_collection(&mut self, collection: ExprId, method: TraitMember, expected: &Type) -> Type {
+    fn check_index_collection(
+        &mut self, collection: ExprId, actual: Type, method: TraitMember, expected: &Type,
+    ) -> Type {
         let kind = TypeErrorKind::CallArgument { index: 0 };
-        let hint = self.next_type_variable();
-        let actual = self.infer_expr(collection, &hint);
 
         if let Some((_, element)) = actual.reference_element(&self.bindings) {
             if !self.index_impl_exists(method, &actual) && self.index_impl_exists(method, &element) {
@@ -859,10 +868,13 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         self.implicit_candidate_exists(&trait_type)
     }
 
-    /// If `call`'s callee was not found by name, look it up in the module declaring the type of the
-    /// call's first explicit argument, then rewrite the callee to refer to what was found. Argument
-    /// coercions auto-ref the first argument when the function expects a reference.
-    fn try_resolve_by_first_argument(&mut self, call: &cst::Call, call_expr: ExprId) -> Option<ExprId> {
+    /// If a call's function was not found by name, look it up in the module declaring the type of the
+    /// first explicit argument, then rewrite the callee to refer to what was found.
+    ///
+    /// Returns the first argument and its type if it was inferred.
+    fn try_resolve_by_first_argument(
+        &mut self, call: &mut Cow<cst::Call>, call_expr: ExprId,
+    ) -> Option<(ExprId, Type)> {
         let Expr::Variable(path) = self.resolved_expr(call.function).into_owned() else { return None };
         if self.current_resolve().path_origins.get(&path) != Some(&Origin::ArgumentResolution) {
             return None;
@@ -891,7 +903,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             };
             self.compiler.accumulate(diagnostic);
             self.current_extended_context_mut().insert_expr(call.function, Expr::Error);
-            return None;
+            return Some((first, first_type));
         };
 
         let (item, _) = GetItem(id.top_level_item).get(self.compiler);
@@ -906,9 +918,9 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         context.insert_path_origin(path, origin);
         let callee = self.push_expr(Expr::Variable(callee_path), callee_type, location);
 
-        let new_call = Expr::Call(cst::Call { function: callee, arguments: call.arguments.clone() });
-        self.current_extended_context_mut().insert_expr(call_expr, new_call);
-        Some(call_expr)
+        call.to_mut().function = callee;
+        self.current_extended_context_mut().insert_expr(call_expr, Expr::Call((**call).clone()));
+        Some((first, first_type))
     }
 
     /// Look up `name` in the module declaring `typ`, looking through references. Names in the
