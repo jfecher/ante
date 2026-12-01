@@ -1,0 +1,12 @@
+main () =
+    println undefined_value
+
+// args: --check
+// expected exit status: 1
+// expected stderr:
+// examples/nameresolution/use_before_definition.an:2:13
+// 1 | main () =
+// 2 |     println undefined_value	// error: `undefined_value` not found in scope
+// 
+// Found 1 error and 0 warnings
+

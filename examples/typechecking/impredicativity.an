@@ -32,7 +32,7 @@ a7 = choose id auto
 // expected stdout:
 // (id: fn _ -> _ is pure) (x: _) = (x: _)
 // 
-// (ids: _) = (error)
+// (ids: (error)) = (error)
 // 
 // (auto: fn (fn a -> a can _) -> a can _) (x: fn a -> a can _) = (x: fn a -> a can _) (error)
 // 
@@ -43,9 +43,9 @@ a7 = choose id auto
 // (poly: fn (fn a -> a can _) -> a, a can _) (f: fn a -> a can _) =
 //     (f: fn a -> a can _) 42 (,: fn a a -> a, a is pure) (f: fn a -> a can _) true
 // 
-// (f9: _) =
-//     (f: fn (fn (fn _ -> _ is pure) -> _, _ is pure) -> _ can _) = (error) (error)
-//     (f: fn (fn (fn _ -> _ is pure) -> _, _ is pure) -> _ can _) (poly: fn (fn _ -> _ is pure) -> _, _ is pure)
+// (f9: (error)) =
+//     (f: (error)) = (error) (error)
+//     (f: (error)) (poly: fn (fn _ -> _ is pure) -> _, _ is pure)
 // 
 // (choose: fn a a -> a is pure) (x: a) (y: a) =
 //     (Std.Mem.forget: fn a -> Unit is pure) (y: a)
@@ -55,7 +55,7 @@ a7 = choose id auto
 // 
 // (a6: fn (fn _ -> _ is pure) -> _ is pure) = (id: fn (fn (fn _ -> _ is pure) -> _ is pure) -> (fn (fn _ -> _ is pure) -> _ is pure) is pure) (auto_prime: fn (fn _ -> _ is pure) -> _ is pure)
 // 
-// (a6_: _) = (id: fn _ -> _ is pure) (error)
+// (a6_: (error)) = (id: fn (error) -> (error) is pure) (error)
 // 
 // (a7: fn _ -> _ is pure) = (choose: fn (fn _ -> _ is pure) (fn _ -> _ is pure) -> (fn _ -> _ is pure) is pure) (id: fn _ -> _ is pure) (auto: fn (fn _ -> _ is pure) -> _ is pure)
 
@@ -90,9 +90,7 @@ a7 = choose id auto
 // 
 // examples/typechecking/impredicativity.an:19:9
 // 18 | f9 =
-//    |     // error: revapp not found in scope
-//    |     // note: The first argument's type is unknown so its source module was not searched
-// 19 |     f = revapp (freeze id)
+// 19 |     f = revapp (freeze id)	// error: `revapp` not found in scope
 //    |         ^^^^^^
 // 20 |     f poly
 // 
