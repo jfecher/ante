@@ -94,7 +94,7 @@ If your distro does not ship LLVM 21.1, build it from source via [CMake](#CMake)
 
 ##### Nix
 
-Ante is available in the unstable branch of the [nixpkgs repository](https://search.nixos.org/packages?channel=unstable&show=ante&type=packages&query=ante).
+Ante is available in the [nixpkgs repository](https://search.nixos.org/packages?show=ante&type=packages&query=ante).
 
 The project itself provides build instructions for the [Nix package manager](https://nixos.org/).
 Those can be used for the most recent version of the compiler, or for working on it.
