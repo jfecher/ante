@@ -10,7 +10,7 @@ show (r: ref R) = println "show ${r.x}"
 
 take (r: R) = println "take ${r.x}"
 
-main () = print_to_stdout do
+main () =
     a = R 1
     b = R 2
     f = fn () ->

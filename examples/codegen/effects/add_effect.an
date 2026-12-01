@@ -24,7 +24,6 @@ sum_all () =
 
 // 10
 main () =
-    print_to_stdout do
     sum_all () |> println
 
 // args: --delete-binary --no-color

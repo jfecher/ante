@@ -39,7 +39,6 @@ payloads (value: Maybe Tag) (flag: Bool): Unit can Print =
     println "after match"
 
 main () =
-    print_to_stdout do
     if_else true
     if_else false
     if_only true

@@ -18,7 +18,6 @@ foldr (gen: once fn Unit => Unit can Emit a, e) (initial: b) (f: fn a b [env] ->
         f value rest
 
 main () =
-    print_to_stdout do
     gen = do
         result = try do
             gen2 = do

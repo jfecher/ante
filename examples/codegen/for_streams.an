@@ -2,7 +2,6 @@ import Std.Collections.Vec
 import Std.Stream.enumerate
 
 main () =
-    abort_on_panic do
     abort_on_fail do
 
     // A range is a value

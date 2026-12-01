@@ -28,7 +28,6 @@ impl iter_take_while {Iterator i a e} {Copy a} {Copy i}: Iterator (TakeWhile i a
         | None -> None
 
 main () =
-    print_to_stdout do
     i = TakeWhile 8 (_ >= 5)
     iterate i println
 

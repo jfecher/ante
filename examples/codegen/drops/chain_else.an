@@ -16,7 +16,6 @@ pick (first: Bool) (a: Loud) (b: Loud): Unit can Print =
     println "end ${b.id}"
 
 main () =
-    print_to_stdout do
     pick false (Loud 1) (Loud 2)
     pick true (Loud 3) (Loud 4)
     pick true (Loud (0 - 5)) (Loud 6)

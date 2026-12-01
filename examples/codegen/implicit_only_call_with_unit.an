@@ -10,7 +10,6 @@ bar {Copy I32} =
     foo2 ()
 
 main () =
-    print_to_stdout do
     bar ()
 
 // args: --delete-binary --no-color

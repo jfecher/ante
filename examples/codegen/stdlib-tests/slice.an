@@ -11,8 +11,6 @@ swap_first_two (s: MutSlice 'a I32): Unit can Panic, Mutate 'a =
     s.[1] := tmp
 
 main () =
-    print_to_stdout do
-    abort_on_panic do
     abort_on_fail do
 
     arr = [1, 2, 3]

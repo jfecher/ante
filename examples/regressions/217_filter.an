@@ -20,7 +20,6 @@ for_ (stream: once fn Unit => Unit can Emit a) (f: fn a -> Unit) =
         resume ()
 
 main () =
-    print_to_stdout do
     for_ (do filter (do iota 10) (_ %% 2))
         println
 

@@ -9,7 +9,7 @@ call_once (f: once fn Unit => Unit can e): Unit can e = f ()
 
 make (r: R) = move fn () -> println "show ${r.x}"
 
-main () = print_to_stdout do
+main () =
     call_once (make (R 1))
     println "end"
 

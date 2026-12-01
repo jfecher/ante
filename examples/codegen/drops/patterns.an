@@ -40,7 +40,7 @@ type Outer = p: Pair, c: R
 impl drop_outer: Drop Outer Print with
     drop (_: Outer) = println "drop outer"
 
-main () = print_to_stdout do
+main () =
     either (A (R 1))
     either (B (R 2))
     either C

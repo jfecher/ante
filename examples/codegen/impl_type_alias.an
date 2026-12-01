@@ -12,7 +12,6 @@ make () {cmp: Cmp t c}: Sorter t c = Sorter cmp
 less (s: ref Sorter t) (a: ref t) (b: ref t): Bool = s.cmp.(<) a b
 
 main () =
-    print_to_stdout do
     normal: Sorter I32 = make ()
     reversed: Reversed I32 = make ()
     println (less normal 1 2)

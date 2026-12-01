@@ -19,7 +19,6 @@ consume (source: s) {Stream s U32 e}: Unit can Observe, e =
     iter source observe
 
 main () =
-    print_to_stdout do
     handle
         handle consume (Counter 3)
         | observe x ->

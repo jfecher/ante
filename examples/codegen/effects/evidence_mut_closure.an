@@ -1,5 +1,4 @@
 main () =
-    print_to_stdout do
     var k = fn () -> emit 10
     handle k ()
     | emit x ->

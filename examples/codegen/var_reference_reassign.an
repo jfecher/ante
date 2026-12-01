@@ -4,7 +4,6 @@ maybe_next (t: mut Thing): Maybe (mut Thing) =
     if t.x == 1 then None else Some t
 
 main () =
-    print_to_stdout do
     var first = mut Thing 1
     second = mut Thing 2
 
@@ -43,24 +42,24 @@ impl drop_thing: Drop Thing pure with
 // args: --check --no-color
 // expected exit status: 1
 // expected stderr:
-// examples/codegen/var_reference_reassign.an:12:13
-// 11 |     var temp = mut first
-//    |     // error: Cannot assign a value of type mut '_10 Thing to a target of type mut 'first (mut '_5 Thing)
-// 12 |     temp := second
+// examples/codegen/var_reference_reassign.an:11:13
+// 10 |     var temp = mut first
+//    |     // error: Cannot assign a value of type mut '_9 Thing to a target of type mut 'first (mut '_4 Thing)
+// 11 |     temp := second
 //    |             ^^^^^^
-// 13 |     println temp.x
+// 12 |     println temp.x
 // 
-// examples/codegen/var_reference_reassign.an:24:23
-// 23 |     while i < 3 do
-//    |         // error: Argument 1 has type mut 'first (mut '(_5, _32) Thing) but mut Thing was expected
-// 24 |         if maybe_next current is Some next then
+// examples/codegen/var_reference_reassign.an:23:23
+// 22 |     while i < 3 do
+//    |         // error: Argument 1 has type mut 'first (mut '(_4, _31) Thing) but mut Thing was expected
+// 23 |         if maybe_next current is Some next then
 //    |                       ^^^^^^^
-// 25 |             current := next
+// 24 |             current := next
 // 
-// examples/codegen/var_reference_reassign.an:25:24
-// 24 |         if maybe_next current is Some next then
-//    |             // error: Cannot assign a value of type mut Thing to a target of type mut 'first (mut '(_5, _32) Thing)
-// 25 |             current := next
+// examples/codegen/var_reference_reassign.an:24:24
+// 23 |         if maybe_next current is Some next then
+//    |             // error: Cannot assign a value of type mut Thing to a target of type mut 'first (mut '(_4, _31) Thing)
+// 24 |             current := next
 //    |                        ^^^^
 // 
 // Found 3 errors and 0 warnings

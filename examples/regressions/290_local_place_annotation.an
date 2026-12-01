@@ -5,7 +5,6 @@ bump (m: mut 'm I32) (x: mut I32): Unit can Mutate 'm, Mutate 'x =
     g ()
 
 main () =
-    print_to_stdout do
     var x = 0
     ((fn () -> x := 1): fn Unit => Unit can Mutate 'x) ()
     println x

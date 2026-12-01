@@ -1,6 +1,6 @@
 // A `move` closure holds its own copy of a `var` it captures. Assigning to it within the
 // closure leaves the variable outside unchanged, and each call starts from the captured value.
-main () = print_to_stdout do
+main () =
     var n = 0u32
     bump = move fn () ->
         n += 1

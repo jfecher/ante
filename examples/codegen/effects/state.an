@@ -17,8 +17,6 @@ state (f: once fn Unit => a can Use s, Print, e) (initial: s) {Copy s}: a can Pr
         resume ()
 
 main () =
-    print_to_stdout do
-    abort_on_panic do
     state (do use_state 10) 1
     state (do use_state 20) 2
 

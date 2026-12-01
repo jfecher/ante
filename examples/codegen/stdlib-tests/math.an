@@ -11,7 +11,6 @@ import Std.Fail.try, assert, abort_on_fail
 
 
 main () =
-    print_to_stdout do
     abort_on_fail do
 
     assert <| sqrt 16.0 == 4.0

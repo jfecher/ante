@@ -35,7 +35,6 @@ keep (tag: Tag): Unit can Print =
     println tag.id
 
 main () =
-    print_to_stdout do
     _whole = Two (Tag 1) (Tag 2)
     partial = Two (Tag 3) (Tag 4)
     keep partial.first

@@ -6,7 +6,6 @@ impl my_rev {cmp: Cmp t c}: Cmp t with
 ge (a: ref t) (b: ref t) {Cmp t} = not (a < b)
 
 main () =
-    print_to_stdout do
     println (ge (ref 1i32) (ref 2i32) {cmp_i32})
 
 // args: --check --no-color

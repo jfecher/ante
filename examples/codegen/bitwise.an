@@ -1,6 +1,5 @@
 import Std.Bitwise.type, bitwise_i32, bitwise_u64
 main () =
-    print_to_stdout do
     x = 3
     y = 5
 

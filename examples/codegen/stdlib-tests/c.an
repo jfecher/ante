@@ -19,8 +19,6 @@ make_temp_dir (): String can Fs, Panic =
 
 main () =
     // puts writes a line and appends a newline
-    print_to_stdout do
-    abort_on_panic do
     abort_on_fail do
 
     _ = puts (C.String "hello\0".data)

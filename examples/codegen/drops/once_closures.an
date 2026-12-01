@@ -19,7 +19,7 @@ call_twice (f: fn Unit [env] -> Unit can e) {Drop env e}: Unit can e =
 call_if (run: Bool) (f: once fn Unit [env] -> Unit can e) {Drop env e}: Unit can e =
     if run then f ()
 
-main () = print_to_stdout do
+main () =
     a = R 1
     takes = move fn () -> take a
     takes ()

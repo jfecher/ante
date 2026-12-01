@@ -18,8 +18,6 @@ global_fn (x: I32): I32 = x + 1
 call_global (f: ref (fn I32 -> I32)) (x: I32): I32 = f x
 
 main () =
-    print_to_stdout do
-    abort_on_panic do
     v = Vec.of [1i32, 2, 3]
     println (run (move fn x -> x + 1 + (if is_empty v then 0 else 3)))
     println (run (fn x -> x * 2))

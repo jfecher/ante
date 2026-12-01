@@ -6,7 +6,6 @@ greeting: Maybe String = Maybe.Some "hi"
 nothing: Maybe I64 = Maybe.None
 
 main () =
-    print_to_stdout do
     match wrapped.inner
     | Some x -> println x
     | None -> println "none"

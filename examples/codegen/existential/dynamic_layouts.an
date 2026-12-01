@@ -38,7 +38,6 @@ set_second (p: mut Pair a b) (value: b) {Drop b d}: Unit can d, Mutate 'p =
     p.second := value
 
 main () =
-    print_to_stdout do
     show_i = fn (x: I64) -> "${x}"
     show_s = fn (s: String) -> s
     println (describe (choose true 12i64 "right") show_i show_s)

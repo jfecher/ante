@@ -18,7 +18,6 @@ type BoxAlias a = Box a
 type BoxI32 = Box I32
 
 main () =
-    print_to_stdout do
     println pair.a
     println pair.b
     println boxed.value

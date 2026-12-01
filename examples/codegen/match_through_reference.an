@@ -54,7 +54,6 @@ param_pattern ((a, b): mut (I32, I32)) =
     b := 20
 
 main () =
-    print_to_stdout do
     var m = Maybe.Some "orig"
     set_some (mut m)
     if m is Some s then println s

@@ -13,7 +13,6 @@ each (stream: s) {Stream s a e} (f: fn a -> Unit can Print, e): Unit can Print, 
         resume ()
 
 main () =
-    print_to_stdout do
     handle each (Pair 1 2) println
     | emit (x: I32) ->
         print "outer "

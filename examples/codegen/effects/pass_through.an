@@ -10,7 +10,6 @@ use_it (g: once fn Unit => Unit can Print): Unit can Emit I32, Print =
     h ()
 
 main () =
-    print_to_stdout do
     x = 111
     handle use_it do println x
     | emit _v ->

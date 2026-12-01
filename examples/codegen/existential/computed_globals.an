@@ -10,7 +10,6 @@ some_fn = fn (x: I32) -> x + 1
 pair_fn = (some_fn, 7i32)
 
 main () =
-    print_to_stdout do
     match nothing
     | Some x -> println x
     | None -> println "none"

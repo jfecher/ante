@@ -3,7 +3,6 @@ foo (a, (b: t), (_rest: r)) {Display t e} {Drop t pure} {Drop r pure} =
     println b
 
 main () =
-    print_to_stdout do
     foo ("test", 2, 'c')
     foo ("hi", 7, 2.0, 3, 4, 5)
 

@@ -3,7 +3,6 @@ import Std.Stream.iota
 
 main () =
     // Early return out of a stream consumer
-    print_to_stdout do
     abort_on_fail do
 
     assert <| 4 == with_early_return do

@@ -23,7 +23,6 @@ sum_squares (x: t) (y: t) {n: Num t} {Copy t}: t =
     n.zero + x * x + y * y
 
 main () =
-    print_to_stdout do
     println (use_name {named_i32} 1i32)
     pair = named_pair '!'
     println (pair.name (2i32, 3i32))

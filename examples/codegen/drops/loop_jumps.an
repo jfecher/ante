@@ -7,7 +7,7 @@ impl drop_r: Drop R Print with
 
 take (r: R) = println "take ${r.x}"
 
-main () = print_to_stdout do
+main () =
     var i = 0
     while i < 5 do
         r = R i

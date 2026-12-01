@@ -16,7 +16,6 @@ handle_count (f: once fn Unit => Unit can Count) =
         1 + resume ()
 
 main () =
-    print_to_stdout do
     handle_count foo |> println
 
 // args: --delete-binary --no-color

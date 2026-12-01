@@ -21,7 +21,6 @@ wrapped: Wrap = Wrap "hello"
 inner_data: Usz = transmute wrapped.inner.data
 
 main () =
-    print_to_stdout do
     match x
     | A _ _ _ _ -> println "A"
     | B f -> println (f ())

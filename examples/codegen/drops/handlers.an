@@ -18,7 +18,6 @@ fails (): Tag can Fail, Print =
     fail ()
 
 main () =
-    print_to_stdout do
     succeeded = or_default (Tag 2) (fn () -> Tag 3)
     println "succeeded"
     failed = or_default (Tag 4) fails

@@ -4,8 +4,6 @@ import Std.Stream.iter
 import Std.Fail.abort_on_fail, assert
 
 main () =
-    print_to_stdout do
-    abort_on_panic do
     abort_on_fail do
 
     test_basics ()

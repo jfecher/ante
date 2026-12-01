@@ -17,7 +17,6 @@ deref_pong (x: ref (ref I32)) n =
     if n > 0 then deref_ping x (n - 1) else x.*.*
 
 main () =
-    print_to_stdout do
     println (ping (fn x -> x + 1) 4)
     y = 3i32
     r = ref y

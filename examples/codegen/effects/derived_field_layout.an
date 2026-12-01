@@ -20,7 +20,6 @@ call_match (h: Holder Log): Unit can Fail, Log =
     | Holder f -> f ()
 
 main () =
-    print_to_stdout do
     handle
         handle
             call_field (make ())

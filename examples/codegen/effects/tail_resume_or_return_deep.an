@@ -22,7 +22,6 @@ ticks_below (stop: Usz) (f: once fn Unit => Unit can Tick): Usz =
     seen
 
 main () =
-    print_to_stdout do
     println (ticks_below 2000000 fn () -> count_to 1000000)
     println (ticks_below 700000 fn () -> count_to 1000000)
 

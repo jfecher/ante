@@ -18,7 +18,6 @@ id (x: a): a = x
 twice_id (x: a): a = twice id x
 
 main () =
-    print_to_stdout do
     p = pair_with "hi"
     (s, n) = p 3u8
     println "${s} ${n}"

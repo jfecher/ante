@@ -22,7 +22,6 @@ keep (tag: Tag): Unit can Print =
     println tag.id
 
 main () =
-    print_to_stdout do
     // A statement whose value is unused
     make 1
     println "after statement"

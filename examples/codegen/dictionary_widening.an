@@ -105,7 +105,6 @@ b n {s: Show I32} =
     if n > 0 then a (n - 1) {s} else ()
 
 main () =
-    print_to_stdout do
     d = get_pair ()
     r = get_run_with ()
     handle

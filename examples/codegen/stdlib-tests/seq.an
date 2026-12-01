@@ -9,7 +9,6 @@ impl drop_tag: Drop Tag Print with
         println t.id
 
 main () =
-    print_to_stdout do
     abort_on_fail do
 
     var seq = Seq.empty ()

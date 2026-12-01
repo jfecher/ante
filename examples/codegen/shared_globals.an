@@ -12,7 +12,6 @@ first = pair.cell
 first_addr: Usz = transmute pair.cell
 
 main () =
-    print_to_stdout do
     here: Usz = transmute Unit0.U0
     println (here == u0_addr)
     a: Usz = transmute pair.cell
