@@ -21,7 +21,7 @@ from_string (s: Std.Prelude.String): String can Fail =
     content_length = if has_null_terminator then length - 1 else length
     assert (all (0..content_length) fn i -> s.data.[i] != '\0')
         
-    buffer: Ptr Char = malloc (if has_null_terminator then length else length + 1)
+    buffer: Ptr Char = malloc (content_length + 1)
     memcpy buffer s.data length
     if not has_null_terminator then
         ptr_store (offset buffer length) '\0'
