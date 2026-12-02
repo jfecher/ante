@@ -8,6 +8,7 @@ type ArcInner t =
     count: Atomic U32
     value: t
 
+/// A thread-safe version of the `Rc` reference counted pointer. 
 type Arc t = ptr: Ptr (ArcInner t)
 
 of (value: t): Arc t =

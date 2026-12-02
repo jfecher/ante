@@ -75,8 +75,7 @@ is_valid_utf8_bytes (data: Ptr U8) (len: Usz): Bool =
             // below can never go out of bounds because:
             //  - `b` is a U8, so `table[b]` indexes at most 255
             //  - Every byte-class entry is <= 0xb, so `utf8_type` < 16
-            //  - Every transition entry is in 0..=8, and `state` starts at
-            //    accept=0, so `state` is always in 0..=8
+            //  - Every transition entry is in 0..=8, and `state` starts at accept=0, so `state` is always in 0..=8
             //  - The largest index is therefore 256 + 8 * 16 + 11 = 395 < 400
             utf8_type = Usz (array_get_unchecked table (Usz b) |> deref)
             state := Usz (array_get_unchecked table (256 + state * 16 + utf8_type) |> deref)

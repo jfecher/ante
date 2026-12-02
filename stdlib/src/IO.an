@@ -25,6 +25,7 @@ read_line (): String can Fs =
     array_insert buffer len '\0'
     String.from_parts buffer (U32 len)
 
+/// Read a line from stdin and gives a vector of bytes.
 read_file_bytes (path: String): Vec U8 can Fs, Fail =
     file = File.open path ReadBinary
     var capacity = 4096usz
@@ -42,6 +43,7 @@ read_file_bytes (path: String): Vec U8 can Fs, Fail =
     fail_if read_error
     Vec data len capacity
 
+/// Read the file with the path `path` and gives an owned String.
 read_file (path: String): String can Fs, Fail =
     bytes = read_file_bytes path
     fail_if (bytes.len > 0xFFFF_FFFF)

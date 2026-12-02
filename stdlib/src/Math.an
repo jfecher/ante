@@ -51,6 +51,11 @@ abs (x: t) {n: Num t} {Copy t}: t =
     (-) = n.sub.(-)
     if x < n.zero then n.zero - x else x
 
+/// Finds the largest positive integer that divides two or more integers without a remainder (Greatest Common Divisor)
+/// For example: take the 2 numbers 8 and 12. When you divide them, they can both be divided by 1 (which is excluded, as every integer can be divided by 1), 2, and 4.
+///
+/// The number 8 cannot be divided by 3 (like 12) and 12 cannot be divided by 8 (like 8), but they can both be divided by 4, and that's the biggest number they can both be divided by and be given an integer.
+/// Therefore; the GCD (Greatest Common Divisor) is 4.
 gcd (a: t) (b: t) {n: Num t} {Mod t} {Copy t}: t =
     (==) = n.eq.(==)
     var x = abs a
@@ -61,6 +66,10 @@ gcd (a: t) (b: t) {n: Num t} {Mod t} {Copy t}: t =
         y := remainder
     x
 
+/// Finds the LCM (Least Common Multiple), meaning the smallest number that is divisible by each of the two given numbers. This is the inverse of `gcd` (Greatest Common Divisor)
+/// For example: take the 2 numbers 4 and 6, the smallest number that is dividable by 4 is 4, but 6 cannot divide by 4 (and be an integer), the second smallest number dividable by 4 is 8, but 6 also cannot divide by 8.
+///
+/// The third smallest number dividable by 4 is 12, which can be divided by 12 (resulting in 2). Therefore, 12 is the LCM (Least Common Multiple) of the 2 numbers.
 lcm (a: t) (b: t) {n: Num t} {Mod t} {Copy t}: t =
     (==) = n.eq.(==)
     (/) = n.div.(/)
