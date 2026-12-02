@@ -12,6 +12,11 @@ pthread_mutex_destroy: fn VoidPtr -> I32 = extern "pthread_mutex_destroy"
 // TODO: Remove hard-coded sizes
 mutex_buf_size: Usz = 64
 
+/// A mutual exclusion primitive that is useful for protecting data shared between threads. Can be created using `Mutex.of`.
+///
+/// When locked (e.g. via `with_lock`) other threads trying to acquire the lock will block until the lock has been released by the original thread.
+///
+/// If the thread that locked this mutex has aborted without releasing the lock, it may leave the mutex locked, potentially continuing to block other threads forever.
 type Mutex t =
     // Actually a pthread_mutex_t
     raw: VoidPtr
