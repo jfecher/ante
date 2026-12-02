@@ -12,7 +12,8 @@ type String = ptr: Ptr Char
 impl copy_cstring: Copy String with (.*) = deref
 
 /// Copy a prelude string, append a '\0', and return it as a new C.String
-///
+/// This always allocates, even if the original string already has a null terminator.
+/// This is so the returned C.String can always be freed separately regardless of how it was created.
 /// This will Fail if the string already contains any '\0' bytes.
 from_string (s: Std.Prelude.String): String can Fail =
     length = Usz s.length
