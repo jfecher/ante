@@ -17,7 +17,7 @@ mutex_buf_size: Usz = 64
 /// When locked using `with_lock` and then other threads try to acquire the lock, the other threads will block until the acquired lock has been released by the thread.
 ///
 /// # Poisoning
-/// Until further notice, the `Mutex` type has no logic for poisoning. Meaning if the thread that holds this lock has failed in any way where the thread cannot continue, the protected data may be partially written to.
+/// Until further notice, the `Mutex` type has no logic for poisoning. Meaning if the thread that holds this lock has failed in any way where the thread cannot continue, the protected data may be in a partially written state and therefore be logically corrupt.
 type Mutex t =
     // Actually a pthread_mutex_t
     raw: VoidPtr
