@@ -1,4 +1,5 @@
 import Std.Mem.transmute, deref_ptr
+import Std.Stream.all
 export String, copy_cstring, from_string, puts, putchar, getchar, exit, system, strlen,
     malloc, calloc, realloc, free, memcpy, memcmp,
     File, copy_file, fopen, fclose, fputs, fputc, fwrite,
@@ -11,9 +12,12 @@ type String = ptr: Ptr Char
 impl copy_cstring: Copy String with (.*) = deref
 
 /// Copy a prelude string, append a '\0', and return it as a new C.String
-// TODO: Fail if the string already contains any '\0' bytes
-from_string (s: Std.Prelude.String): String =
+///
+/// This will Fail if the string already contains any '\0' bytes.
+from_string (s: Std.Prelude.String): String can Fail =
     length = Usz s.length
+    assert (all (chars (clone s)) (_ != '\0'))
+        
     buffer: Ptr Char = malloc (length + 1)
     memcpy buffer s.data length
     ptr_store (offset buffer length) '\0'
