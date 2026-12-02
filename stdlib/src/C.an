@@ -16,11 +16,18 @@ impl copy_cstring: Copy String with (.*) = deref
 /// This will Fail if the string already contains any '\0' bytes.
 from_string (s: Std.Prelude.String): String can Fail =
     length = Usz s.length
-    assert (all (chars (clone s)) (_ != '\0'))
+
+    has_null_terminator = length > 0 and s.data.[length - 1] == '\0'
+    content_length = if has_null_terminator then length - 1 else length
+    
+    for i in 0 .. content_length do
+        assert (s.data.[i] != '\0')
         
-    buffer: Ptr Char = malloc (length + 1)
+    buffer: Ptr Char = malloc (if has_null_terminator then length else length + 1)
     memcpy buffer s.data length
-    ptr_store (offset buffer length) '\0'
+    if not has_null_terminator then
+        ptr_store (offset buffer length) '\0'
+        
     String buffer
 
 /// A convenience type for translating C APIs
