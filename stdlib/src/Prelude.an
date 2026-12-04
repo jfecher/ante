@@ -282,6 +282,11 @@ assert (cond: Bool): Unit can Panic =
 assert_eq (a: ref t) (b: ref t) {Display t e1} {Eq t e2}: Unit can Panic, e1, e2 =
     if a != b then
         panic "assert_eq failed:\n  ${a} != ${b}"
+        
+/// Panics if `a == b`
+assert_ne (a: ref t) (b: ref t) {Display t e1} {Eq t e2}: Unit can Panic, e1, e2 =
+    if a == b then
+        panic "assert_ne failed:\n  ${a} == ${b}"
 
 /// Format the argument into a String
 display (x: ref t) {Display t e}: String can e =
