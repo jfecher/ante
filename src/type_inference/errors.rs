@@ -56,8 +56,6 @@ pub enum TypeErrorKind {
     Assignment,
     /// A returned value (actual) does not match the enclosing function's return type (expected)
     Return,
-    /// A loop body (actual) is not Unit-typed (expected)
-    LoopBody,
     /// An array literal element (actual) does not match the array's element type (expected)
     ArrayElement,
     /// A call performs an effect (actual) not permitted by the enclosing function's effects clause (expected)
@@ -149,9 +147,6 @@ impl TypeErrorKind {
             },
             TypeErrorKind::Return => {
                 format!("This returns a value of type {actual} but the enclosing function returns {expected}")
-            },
-            TypeErrorKind::LoopBody => {
-                format!("Loop bodies must have type {expected} but this body has type {actual}")
             },
             TypeErrorKind::ArrayElement => {
                 format!("This array element has type {actual} but {expected} was expected")

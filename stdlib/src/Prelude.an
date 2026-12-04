@@ -4,7 +4,7 @@
     into every Ante source file.
 */
 import Std.C.exit
-import Std.Fail.type, fail, try, on_fail, assert, fail_if, or_panic, panic_on_fail, abort_on_fail
+import Std.Fail.type, fail, try, on_fail, fail_if, or_panic, panic_on_fail, abort_on_fail
 import Std.Stream.type, impl, stream, Emit, emit, iter, map, filter, foldl, (for), (while), Loop, (break), (continue)
 import Std.Collections.Vec.type, impl
 import Std.String.type, append_string, clone_string, drop_string, eq_string, cmp_string
@@ -65,8 +65,8 @@ export String, Maybe, Maybe.None, Maybe.Some, iff, unwrap, unwrap_or_else, Resul
     Copy, (.*), copy, copy_i8, copy_i16, copy_i32, copy_i64, copy_isz, copy_u8, copy_u16, copy_u32, copy_u64, copy_usz, copy_f32, copy_f64, copy_unit, copy_bool, copy_char, copy_ptr, copy_ref, clone_string, copy_pair, copy_maybe,
     Print, write, write_char, write_u64, write_i64, write_f64,
     print_to_sink, print_to_stdout, print_to_stderr, dbg, Display, print, println, print_u8, print_u16, print_u32, print_u64, print_usz, print_i8, print_i16, print_i32, print_i64, print_isz, print_char, print_f64, print_f32, print_pair, print_string, print_maybe, print_bool, print_ref, print_array,
-    Panic, Panic.panic, panic, abort_on_panic, ignore,
-    Fail, fail, try, on_fail, assert, fail_if, or_panic, panic_on_fail, abort_on_fail,
+    Panic, Panic.panic, panic, abort_on_panic, ignore, assert, assert_eq, display,
+    Fail, fail, try, on_fail, fail_if, or_panic, panic_on_fail, abort_on_fail,
     Stream, stream, Emit, emit, iter, stream_fn, stream_once_fn, stream_array, map, filter, foldl,
     (for), (while), Loop, (break), (continue), Range, (..),
     stream_range,
@@ -262,6 +262,8 @@ abort_on_panic (f: a can Panic, e): a can e =
         // Unreachable, return any type
         deref_ptr (null ())
 
+/// Explicitly ignore the argument.
+/// This is the same as calling `drop` on it but communicates intent better.
 ignore (_x: a) {Drop a e}: Unit can e = ()
 
 /// Hack: run the `main` function with these default handlers.
@@ -270,3 +272,24 @@ run_main (main: Unit can IO): Unit can Fs, Net =
     abort_on_panic do
     print_to_stdout do
     main ()
+
+/// Panics if `cond` is false
+assert (cond: Bool): Unit can Panic =
+    // TODO: Line numbers here from the caller would be nice
+    if not cond then panic "Assertion failed"
+
+/// Panics if `a != b`
+assert_eq (a: ref t) (b: ref t) {Display t e1} {Eq t e2}: Unit can Panic, e1, e2 =
+    if a != b then
+        panic "assert_eq failed:\n  ${a} != ${b}"
+
+/// Format the argument into a String
+display (x: ref t) {Display t e}: String can e =
+    var result = ""
+    handle print x
+    | write s -> result := result ++ clone s; resume ()
+    | write_char c -> result := result ++ cast c; resume ()
+    | write_u64 n -> result := result ++ cast n; resume ()
+    | write_i64 n -> result := result ++ cast n; resume ()
+    | write_f64 n -> result := result ++ cast n; resume ()
+    result

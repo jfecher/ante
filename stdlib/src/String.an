@@ -184,7 +184,7 @@ substr (var s: String) (begin: Usz) (end: Usz): String =
 /// This fails if all bytes are not valid UTF-8
 string_of (stream: s) {Stream s Char e}: String can Panic, Fail, e =
     var chars = Vec.of stream
-    assert <| is_valid_utf8_bytes (transmute chars.data) (Usz chars.len)
+    fail_if <| not is_valid_utf8_bytes (transmute chars.data) (Usz chars.len)
 
     result = from_parts (chars.data) (U32 chars.len)
 
@@ -500,7 +500,7 @@ impl try_cast_string_f64: TryCast String F64 pure with
 /// Fails if the C string contains invalid UTF-8.
 from_c_string (cstr: C.String): String can Fail =
     len = strlen cstr
-    assert <| is_valid_utf8_bytes (transmute cstr.ptr) len
+    fail_if <| not is_valid_utf8_bytes (transmute cstr.ptr) len
 
     buf = malloc len
     memcpy buf cstr.ptr len
