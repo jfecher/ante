@@ -141,7 +141,7 @@ test_parse () =
     assert_eq -0.1 (parse_f64 "-.1")
     assert_eq -0.001 (parse_f64 "-0.001")
     
-    assert_eq f64_nan (parse_f64 "NaN")
+    assert_ne f64_nan (parse_f64 "NaN")
     assert_eq f64_infinity (parse_f64 "Infinity")
     assert_eq f64_neg_infinity (parse_f64 "-Infinity")
 

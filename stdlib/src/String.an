@@ -4,6 +4,7 @@ import Std.C.malloc, memcpy, memcmp, copy_cstring, free
 import Std.Math.CheckedNum, checked_add, checked_sub, checked_mul, f64_neg_infinity, f64_infinity
 import Std.Math.checked_num_i8, checked_num_i16, checked_num_i32, checked_num_i64, checked_num_isz
 import Std.Math.checked_num_u8, checked_num_u16, checked_num_u32, checked_num_u64, checked_num_usz
+import Std.Bitwise.bxor
 import Std.Math.f64_nan
 import Std.Mem.transmute, null, forget
 import Std.Bitwise.band, bitwise_u64
@@ -366,14 +367,24 @@ parse_f64 (s: String): F64 can Fail =
 
     if i < len and U8 s.data.[i].* == U8 '.' then
         i += 1
-
-        var scale: F64 = 0.1
+    
+        var fraction: U64 = 0
+        var fractional_digits: Usz = 0
+    
         while i < len and s.data.[i] >= '0' and s.data.[i] <= '9' do
-            value += (F64 (U8 s.data.[i].* - U8 '0')) * scale
-            scale *= 0.1
-
+            fraction := fraction * 10 + U64 (U8 s.data.[i].* - U8 '0')
+            fractional_digits += 1
+    
             found_digit := true
             i += 1
+    
+        if fractional_digits > 0 then
+            var divisor: F64 = 1.0
+
+            for _ in 0 .. fractional_digits do
+                divisor *= 10.0
+
+            value += F64 fraction / divisor
 
     fail_if (not found_digit)
 
@@ -394,27 +405,24 @@ parse_f64 (s: String): F64 can Fail =
         var found_exponent_digit: Bool = false
 
         while i < len and s.data.[i] >= '0' and s.data.[i] <= '9' do
-            exponent := exponent * 10 + (Usz (U8 s.data.[i].* - U8 '0'))
-
+            digit = Usz (U8 s.data.[i].* - U8 '0')
+        
+            if exponent < 400 then
+                exponent := min 400 (exponent * 10 + digit)
+        
             found_exponent_digit := true
             i += 1
 
-            if exponent > 400 then exponent := 400
-
-        if not found_exponent_digit then
-            fail ()
+        fail_if (not found_exponent_digit)
 
         var scale = 1.0
-        if exponent_negative then
-            for _ in 0 .. exponent do
-                scale *= 0.1
-        else
-            for _ in 0 .. exponent do
-                scale *= 10.0
+        scale_factor = if exponent_negative then 0.1 else 10.0
+        for _ in 0 .. exponent do scale *= scale_factor
             
         value *= scale
 
     fail_if (not found_digit)
+    fail_if (i != len)
 
     if negative then
         value := 0.0 - value
