@@ -94,6 +94,10 @@ is_valid_utf8 (s: String): Bool =
         (transmute s.data : Ptr U8)
         (Usz s.length)
 
+/// Number of characters in this string.
+len (s: ref String): Usz =
+    Usz s.length
+
 impl eq_string: Eq String pure with
     (==) l r =
         l.length == r.length and

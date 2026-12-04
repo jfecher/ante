@@ -105,6 +105,10 @@ with_capacity (capacity: Usz): Seq t =
         buffer_ref.parent := null ()
         Seq 0 buffer
 
+/// Number of elements in this sequence.
+len (seq: ref Seq t): Usz =
+    Usz seq.len
+
 /// Push an element to this sequence, returning a new sequence.
 push (var seq: Seq t) (elem: t) {Drop t e}: Seq t can e =
     if seq.data == null () then

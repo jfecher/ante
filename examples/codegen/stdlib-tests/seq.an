@@ -28,6 +28,7 @@ main () =
     // TODO: This type annotation shouldn't be necessary, but is
     built: Seq Usz = Seq.of (iota 5)
     assert <| built == Seq.of [0, 1, 2, 3, 4]
+    assert <| len built == 5
 
     // pop:
     popped_seq, popped = pop (clone built)

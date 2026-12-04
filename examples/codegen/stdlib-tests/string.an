@@ -17,6 +17,10 @@ main () =
     // string_of:
     assert <| string_of (chars "hi") == "hi"
 
+    // len:
+    var counted = "abc"
+    assert <| len counted == 3
+
     // reverse:
     assert <| reverse "hello" == "olleh"
     fresh = string_of (chars "world")
