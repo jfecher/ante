@@ -1,7 +1,7 @@
 export sqrt, sqrtf, cbrt, pow, powf, exp, log, log2, log10,
     sin, cos, tan, asin, acos, atan, atan2,
     floor, ceil, round, trunc, fmod, hypot,
-    pi, tau, e, abs, gcd, lcm,
+    pi, tau, e, f64_infinity, f64_neg_infinity, f64_nan, abs, gcd, lcm,
     CheckedNum, checked_add, checked_sub, checked_mul,
     checked_num_i8, checked_num_i16, checked_num_i32, checked_num_i64, checked_num_isz,
     checked_num_u8, checked_num_u16, checked_num_u32, checked_num_u64, checked_num_usz,
@@ -39,6 +39,11 @@ round = extern "round": fn F64 -> F64
 trunc = extern "trunc": fn F64 -> F64
 fmod = extern "fmod": fn F64 F64 -> F64
 hypot = extern "hypot": fn F64 F64 -> F64
+
+
+f64_nan: F64 = 0.0 / 0.0
+f64_infinity: F64 = 1.0 / 0.0
+f64_neg_infinity: F64 = -1.0 / 0.0
 
 pi: F64 = 3.141592653589793
 tau: F64 = 6.283185307179586

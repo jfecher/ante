@@ -1,17 +1,18 @@
 import Std.Collections.Vec
 import Std.C
 import Std.C.malloc, memcpy, memcmp, copy_cstring, free
-import Std.Math.CheckedNum, checked_add, checked_sub, checked_mul
+import Std.Math.CheckedNum, checked_add, checked_sub, checked_mul, f64_neg_infinity, f64_infinity
 import Std.Math.checked_num_i8, checked_num_i16, checked_num_i32, checked_num_i64, checked_num_isz
 import Std.Math.checked_num_u8, checked_num_u16, checked_num_u32, checked_num_u64, checked_num_usz
+import Std.Math.f64_nan
 import Std.Mem.transmute, null, forget
 import Std.Bitwise.band, bitwise_u64
 
 export String, from_parts, append_string, clone_string, drop_string, is_valid_utf8, is_valid_utf8_bytes, eq_string, cmp_string, reverse, split, split_str, lines, substr, string_of,
     join, bytes, chars, starts_with, ends_with, contains, trim_start, trim_end, trim,
-    parse_i8, parse_i16, parse_i32, parse_i64, parse_isz, parse_u8, parse_u16, parse_u32, parse_u64, parse_usz,
+    parse_i8, parse_i16, parse_i32, parse_i64, parse_isz, parse_u8, parse_u16, parse_u32, parse_u64, parse_usz, parse_f64,
     parse_signed_int, parse_unsigned_int,
-    try_cast_string_i8, try_cast_string_i16, try_cast_string_i32, try_cast_string_i64, try_cast_string_isz, try_cast_string_u8, try_cast_string_u16, try_cast_string_u32, try_cast_string_u64, try_cast_string_usz,
+    try_cast_string_i8, try_cast_string_i16, try_cast_string_i32, try_cast_string_i64, try_cast_string_isz, try_cast_string_u8, try_cast_string_u16, try_cast_string_u32, try_cast_string_u64, try_cast_string_f64, try_cast_string_usz,
     from_c_string, to_ascii_lowercase, to_ascii_uppercase
 
 type String =
@@ -26,6 +27,8 @@ from_parts (pointer: Ptr Char) (length: U32): String =
     rc: Ptr U32 = malloc 4
     ptr_store rc 1
     String pointer rc length 0
+
+len (s: ref String): U32 = s.length
 
 // First 256 entries (byte classification)
 utf8d: Array 400 U8 = [
@@ -323,6 +326,113 @@ parse_signed_int (s: String) {n: Num t} {CheckedNum t} {Cast I32 t e} {Copy t}: 
 
     result
 
+zero                    = U8 '0'
+nine                    = U8 '9'
+exponent_symbol         = U8 'e'
+capital_exponent_symbol = U8 'E'
+minus_symbol            = U8 '-'
+plus_symbol             = U8 '+'
+dot_symbol              = U8 '+'
+
+parse_f32 (s: String): F32 can Fail =
+    F32 (parse_f64 s)
+
+/// Parse a String to an F64. Will fail if the string is empty or an invalid number.
+///
+/// Supports exponentials and negatives such as -3.2e7, and conversions from `NaN`, `Infinity` and `-Infinity` (case-sensitive)
+parse_f64 (s: String): F64 can Fail =
+    len = Usz s.length
+    fail_if (len == 0)
+
+    if s == "NaN" then
+        return f64_nan
+
+    if s == "Infinity" then
+        return f64_infinity
+
+    if s == "-Infinity" then
+        return f64_neg_infinity
+
+    var i = 0usz
+    var negative = false
+
+    first: Char = s.data.[0]
+    if first == '-' then
+        negative := true
+        i += 1
+    else if first == '+' then
+        i += 1
+
+    var value: F64 = 0.0
+    var found_digit = false
+
+    while ( i < len and (U8 (deref s.data.[i])) >= zero and (U8 (deref s.data.[i])) <= nine) do
+        computation = (U8 (deref s.data.[i])) - zero
+        value := value * 10.0 + (F64 computation)
+        found_digit := true
+        i += 1
+
+    if i < len and (U8 (deref s.data.[i])) == dot_symbol then
+        i += 1
+
+        var scale: F64 = 0.1
+        while ( i < len and (U8 (deref s.data.[i])) >= zero and (U8 (deref s.data.[i])) <= nine) do
+            value += (F64 ((U8 (deref s.data.[i])) - zero)) * scale
+            scale *= 0.1
+
+            found_digit := true
+            i += 1
+
+    if not found_digit then
+        fail ()
+
+    if i < len and ((U8 (deref s.data.[i])) == exponent_symbol or (U8 (deref s.data.[i])) == capital_exponent_symbol) then
+        i += 1
+
+        var exponent_negative: Bool = false
+
+        if i < len and (U8 (deref s.data.[i])) == minus_symbol then
+            exponent_negative := true
+            i += 1
+        else if i < len and (U8 (deref s.data.[i])) == plus_symbol then
+            i += 1
+
+        if i >= len then
+            fail ()
+
+        var exponent: Usz = 0
+        var found_exponent_digit: Bool = false
+
+        while i < len and (U8 (deref s.data.[i])) >= zero and (U8 (deref s.data.[i])) <= nine do
+            exponent := exponent * 10 + (Usz ((U8 (deref s.data.[i])) - zero))
+
+            found_exponent_digit := true
+            i += 1
+
+            if exponent > 400 then
+                exponent := 400
+
+        if not found_exponent_digit then
+            fail ()
+
+        var scale = 1.0
+        if exponent_negative then
+            for _ in 0 .. exponent do
+                scale *= 0.1
+        else
+            for _ in 0 .. exponent do
+                scale *= 10.0
+            
+        value *= scale
+
+    if i != len then
+        fail ()
+
+    if negative then
+        value := 0.0 - value
+
+    value
+
 parse_unsigned_int (s: String) {n: Num t} {CheckedNum t} {Cast U8 t e} {Copy t}: t can Fail, e =
     len = Usz s.length
     fail_if (len == 0)
@@ -378,6 +488,12 @@ impl try_cast_string_u64: TryCast String U64 pure with
 
 impl try_cast_string_usz: TryCast String Usz pure with
     try_cast s = parse_usz s
+
+impl try_cast_string_f32: TryCast String F32 pure with
+    try_cast s = parse_f32 s
+
+impl try_cast_string_f64: TryCast String F64 pure with
+    try_cast s = parse_f64 s
 
 /// Copy a null-terminated C string into a new string.
 ///
