@@ -65,6 +65,29 @@ impl MoveScope {
         self.entries.insert(path, MoveState::Moved(location));
     }
 
+    /// Record a move of the given path in this scope
+    pub(super) fn insert_moved_path(&mut self, path: Place, location: Location) {
+        self.insert_moved(path, location);
+    }
+
+    /// Record each move in the other scope as a move in this scope as well
+    pub(super) fn merge_moves(&mut self, other: &MoveScope) {
+        for (path, location) in other.moved_paths() {
+            self.insert_moved(path.clone(), location.clone());
+        }
+    }
+
+    /// Apply what a scope entered after this one moved and reassigned on top of this one
+    pub(super) fn overlay(&mut self, later: &MoveScope) {
+        for (path, entry) in &later.entries {
+            match entry {
+                MoveState::Moved(location) => self.insert_moved(path.clone(), location.clone()),
+                MoveState::Cleared(tick) => self.insert_cleared(path.clone(), *tick),
+            }
+        }
+        self.mutations.extend(later.mutations.iter().cloned());
+    }
+
     /// Record that `path` was reassigned at `tick`: drop any finer-grained entries this scope had
     /// for a descendant of `path` (now stale) and mark `path` itself `Cleared`.
     fn insert_cleared(&mut self, path: Place, tick: u32) {
@@ -119,11 +142,18 @@ pub(super) struct MoveTracker {
     pub(super) errored: FxHashSet<Place>,
     /// The tick of the latest mutation
     clock: u32,
+    /// Every place mutated so far in the order they were mutated, whichever scope that was in
+    mutation_log: Vec<PlaceEntry>,
 }
 
 impl Default for MoveTracker {
     fn default() -> Self {
-        MoveTracker { scopes: vec![MoveScope::default()], errored: FxHashSet::default(), clock: 0 }
+        MoveTracker {
+            scopes: vec![MoveScope::default()],
+            errored: FxHashSet::default(),
+            clock: 0,
+            mutation_log: Vec::new(),
+        }
     }
 }
 
@@ -137,6 +167,17 @@ impl MoveTracker {
     /// moved, reassigned, or mutated in them. This is the state a jump out of those scopes
     /// leaves them in.
     pub(super) fn state_since(&self, base: usize) -> MoveScope {
+        let mut state = self.moves_since(base);
+        for scope in &self.scopes[base..] {
+            state.mutations.extend(scope.mutations.iter().cloned());
+        }
+        state
+    }
+
+    /// Like [Self::state_since] but without the mutations, for a state which is only queried for
+    /// moves. Copying every mutation would make each such state cost as much as all the code before
+    /// it.
+    pub(super) fn moves_since(&self, base: usize) -> MoveScope {
         let mut state = MoveScope::default();
         for scope in &self.scopes[base..] {
             for (path, entry) in &scope.entries {
@@ -145,7 +186,6 @@ impl MoveTracker {
                     MoveState::Cleared(tick) => state.insert_cleared(path.clone(), *tick),
                 }
             }
-            state.mutations.extend(scope.mutations.iter().cloned());
         }
         state
     }
@@ -176,8 +216,20 @@ impl MoveTracker {
     pub(super) fn record_mutation(&mut self, places: Vec<PlaceEntry>, location: Location) {
         self.clock += 1;
         let tick = self.clock;
+        self.mutation_log.extend(places.iter().cloned());
         let mutations = places.into_iter().map(|place| Mutation { place, location: location.clone(), tick });
         self.scopes.last_mut().unwrap().mutations.extend(mutations);
+    }
+
+    /// The number of mutations recorded so far
+    pub(super) fn mutation_count(&self) -> usize {
+        self.mutation_log.len()
+    }
+
+    /// Each place mutated since [Self::mutation_count] returned the given count, including on paths
+    /// which jumped away
+    pub(super) fn mutations_since(&self, count: usize) -> Vec<PlaceEntry> {
+        self.mutation_log[count..].to_vec()
     }
 
     /// Move a finished body's mutations into the current scope, since the body ran in place
@@ -328,13 +380,14 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         match typ.follow(&self.bindings) {
             // TODO: Remove once traits are no longer passed by value
             typ if typ.impl_data_name(&self.bindings).is_some() => true,
+            typ if typ.is_resume_env(&self.bindings) => false,
             Type::Primitive(_) => true,
             // A function is copied by copying what it captured
             Type::Function(function) => self.is_trivially_copy_environment(&function.environment),
             Type::Application(constructor, _) if constructor.is_reference_constructor(&self.bindings) => true,
             // TODO: Actually require abilities only capture `Copy` types
             typ if self.is_trait_or_effect(typ) => true,
-            // `shared` types are pointer-wrapped in MIR and are always Copy.
+            // Shared types are pointer-wrapped in Mir and are always Copy.
             typ => self.is_shared_user_defined(typ),
         }
     }

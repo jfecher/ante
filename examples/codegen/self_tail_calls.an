@@ -1,5 +1,21 @@
 // A function calling itself in tail position runs in constant stack space.
 // Each of these would overflow the stack otherwise.
+import Std.Mem.ref_to_ptr, null
+
+type Node = val: I64, next: Ptr Node
+
+impl copy_node: Copy Node with (.*) = deref
+
+total (node: Ptr Node): I64 =
+    if node == null () then 0 else
+        n = deref_ptr node
+        n.val + total n.next
+
+// Each call links to the `node` of the call before it, through a call returning the pointer. As
+// a loop every iteration would share one `node`, so this stays a real call.
+chain (n: I64) (prev: Ptr Node): I64 =
+    node = Node n prev
+    if n == 0 then total (ref_to_ptr (ref node)) else chain (n - 1) (ref_to_ptr (ref node))
 
 count_down (n: I64) (acc: I64): I64 =
     if n == 0 then acc else count_down (n - 1) (acc + n)
@@ -26,5 +42,6 @@ main () =
     while i < 5000000 do
         i += 1
     assert (i == 5000000)
+    assert (chain 3 (null ()) == 6)
 
 // args: --delete-binary --no-color

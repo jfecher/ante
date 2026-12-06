@@ -7,6 +7,9 @@ foo _ =
     _a = 5
     ()
 
+id x = x
+id x = 0
+
 // args: -e ast-r --no-color
 // expected stdout:
 // // id = c1m779_7365
@@ -23,7 +26,12 @@ foo _ =
 //     _a_2 = 4
 //     _a_3 = 5
 //     ()
-
+// 
+// // id = c1m779_1637
+// id_c1m779_1637_0 x_1 = x_1
+// 
+// // id = c1m779_973
+// id_c1m779_1637_0 x_1 = 0
 
 // expected stderr:
 // examples/nameresolution/redeclare.an:2:1
@@ -37,5 +45,17 @@ foo _ =
 // 3 | a = 3	// warning: `a` was already defined
 //   | ^
 // 
-// Compiled with 2 warnings
+// examples/nameresolution/redeclare.an:11:1
+// 10 | id x = x
+// 11 | id x = 0	// warning: `id` was already defined
+//    | ^^
+// 
+// examples/nameresolution/redeclare.an:11:4
+// 10 | id x = x
+//    | // warning: `x` is never used
+//    | // note: Prefix the name with `_` to silence this warning
+// 11 | id x = 0
+//    |    ^
+// 
+// Compiled with 4 warnings
 

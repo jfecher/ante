@@ -45,10 +45,23 @@ named_jumps (): Unit can Print =
         if j == 2 then (break) ()
         println j
 
+// `+=` resolves its implicits late, which discharges the loop body's row a second time. The row
+// must still be open for the drop's `Print` afterward, even though neither the body nor the
+// handler body it is in names `Print`.
+delayed_effects () =
+    var total = 0
+    for i in 0 .. 2 do
+        _a = R (10 + i)
+        total += 1
+    while total < 4 do
+        _b = R 20
+        total += 1
+
 main () =
     effectful_drops ()
     jumps_in_handle ()
     named_jumps ()
+    delayed_effects ()
 
 // args: --delete-binary --no-color
 // expected stdout:
@@ -68,3 +81,8 @@ main () =
 // 1
 // drop 61
 // drop 62
+// drop 10
+// drop 11
+// drop 20
+// drop 20
+

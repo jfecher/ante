@@ -18,17 +18,18 @@
 //! - Definition Collection `src/definition_collection/mod.rs`
 //! - Name Resolution `src/name_resolution/mod.rs`
 //! - Type Inference `src/type_inference/cst_traversal.rs`
-//! - MIR Translation `src/mir/builder.rs`
-//!   There are a number of passes on MIR, some necessary, some merely optimizations:
-//!   - Tail-resume Optimization `src/mir/effects/tail_resume_optimization.rs`
-//!   - Abort-handler Optimization `src/mir/effects/abort_handler_optimization.rs`
-//!   - Effect Lowering `src/mir/effects/effect_lowering.rs`
-//!   - Closure Lowering `src/mir/lower_closures.an`
-//!   - Remove Unreachable `src/mir/remove_unreachable.an`
-//!   - Monomorphization `src/mir/monomorphization/mod.rs`
+//! - Mir Translation `src/mir/builder/mod.rs`
+//!   There are a number of passes on Mir, some necessary, some merely optimizations. They are
+//!   listed in order in `src/mir/pipeline.rs`:
+//!   - Inlining `src/mir/inline.rs` and `src/mir/local_handlers.rs`
+//!   - Handler Lowering `src/mir/handlers.rs`, `src/mir/frames.rs` and `src/mir/coroutine.rs`
+//!   - Unwind Lowering `src/mir/unwind.rs`
+//!   - Monomorphization `src/mir/monomorphize.rs`
 //!   - Existentialization `src/mir/existentialization/mod.rs`, used instead of monomorphization in
 //!     unoptimized builds
-//!   - Select Largest Variant `src/mir/select_largest_variant.rs`
+//!   - Evidence Lowering `src/mir/lower_evidence.rs`
+//!   - Select Largest Variant `src/mir/variants.rs`
+//!   - Closure Lowering `src/mir/closures.rs`
 //! - Backend Codegen - choose your backend:
 //!   - LLVM `src/codegen/llvm/mod.rs`
 //!   - C `src/codegen/c/mod.rs`
@@ -61,7 +62,7 @@ use crate::{
     diagnostics::{DiagnosticKind, collect_all_diagnostics},
     files::{make_compiler, write_metadata},
     incremental::{OverflowChecks, TargetPointerSize, TypeCheck, ValidateExports},
-    mir::collect_all_items,
+    mir::pipeline::collect_all_items,
     paths::binary_name,
 };
 
@@ -200,8 +201,8 @@ fn compile(request: CompileRequest) {
         Some(EmitTarget::Ast) => display_parse_tree(&mut compiler, request.emit_all),
         Some(EmitTarget::AstR) => display_name_resolution(&mut compiler, request.emit_all),
         Some(EmitTarget::AstT) => display_type_checking(&mut compiler, true, request.emit_all),
-        Some(EmitTarget::Mir) => display_mir(&mut compiler, request.emit_all, false),
-        Some(EmitTarget::MirTail) => display_mir(&mut compiler, request.emit_all, true),
+        Some(EmitTarget::Mir) => display_mir(&mut compiler, request.emit_all),
+        Some(EmitTarget::MirOpt) => display_optimized_mir(&mut compiler),
         Some(EmitTarget::MirMono) => display_lowered_mir(&mut compiler, GenericsStrategy::Mono),
         Some(EmitTarget::MirExist) => display_lowered_mir(&mut compiler, GenericsStrategy::Existential),
         Some(EmitTarget::Ir) => {
@@ -430,7 +431,7 @@ fn display_type_checking(compiler: &mut Db, show_types: bool, emit_all: bool) ->
     })
 }
 
-fn display_mir(compiler: &mut Db, emit_all: bool, optimize_tail_calls: bool) -> BTreeSet<Diagnostic> {
+fn display_mir(compiler: &mut Db, emit_all: bool) -> BTreeSet<Diagnostic> {
     for_each_emitted_file(compiler, emit_all, |compiler, file| {
         let parse = Parse(file).get(compiler);
         let mut diagnostics = BTreeSet::new();
@@ -443,23 +444,29 @@ fn display_mir(compiler: &mut Db, emit_all: bool, optimize_tail_calls: bool) -> 
                 continue;
             }
 
-            if let Some(mut mir) = mir::builder::build_initial_mir_with_shared_map(compiler, item.id) {
-                if optimize_tail_calls {
-                    mir = mir.optimize_and_lower_effects(false);
-                }
-                print!("{mir}");
+            if let Some(program) = mir::builder::build_item(compiler, item.id) {
+                print!("{program}");
             }
         }
         diagnostics
     })
 }
 
+fn display_optimized_mir(compiler: &mut Db) -> BTreeSet<Diagnostic> {
+    let diagnostics = collect_all_diagnostics(compiler);
+    let (errors, _) = classify_diagnostics(&diagnostics);
+    if errors == 0 {
+        println!("{}", mir::pipeline::build_optimized(compiler, false).0);
+    }
+    diagnostics
+}
+
 fn display_lowered_mir(compiler: &mut Db, generics: GenericsStrategy) -> BTreeSet<Diagnostic> {
     let diagnostics = collect_all_diagnostics(compiler);
     let (errors, _) = classify_diagnostics(&diagnostics);
     if errors == 0 {
-        let mir = mir::lower_generics(compiler, generics);
-        println!("{mir}");
+        let program = mir::pipeline::lower_generics(compiler, generics, false);
+        println!("{program}");
     }
     diagnostics
 }
@@ -476,8 +483,8 @@ fn display_ir(
                 codegen_llvm(compiler, show_time, opt_level, generics, true, None);
             },
             cli::Backend::C => {
-                let mir = mir::lower_generics(compiler, generics);
-                print!("{}", codegen::c::build_c_file(&mir, TargetPointerSize.get(compiler), None));
+                let program = mir::pipeline::lower_generics(compiler, generics, false);
+                print!("{}", codegen::c::build_c_file(&program, TargetPointerSize.get(compiler), None));
             },
             _ => unreachable!("resolve_backend only returns backends this compiler can run"),
         }
@@ -525,10 +532,12 @@ fn codegen_all(
             codegen::llvm::link(modules, runtime_linked, program_name, show_time, opt_level, link_options)
         },
         cli::Backend::C => {
-            let mir = time_phase("Lowering generics", show_time, || mir::lower_generics(compiler, generics));
+            let program = time_phase("Lowering generics", show_time, || {
+                mir::pipeline::lower_generics(compiler, generics, show_time)
+            });
             let ptr_size = TargetPointerSize.get(compiler);
             let main = Some(selected_main);
-            codegen::c::codegen_c_for_mir(&mir, ptr_size, program_name, opt_level, main, link_options, show_time)
+            codegen::c::codegen_c(&program, ptr_size, program_name, opt_level, main, link_options, show_time)
         },
         _ => unreachable!("resolve_backend only returns backends this compiler can run"),
     };

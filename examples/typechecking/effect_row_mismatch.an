@@ -1,0 +1,126 @@
+
+// Effects are only subtyped in positions where ante can coerce a widened function
+// taking an additional argument per extra effect (functions and trait values). Effects
+// in other positions are invariant.
+type Boxed (e: effect) = f: fn Unit -> Unit can e
+
+needs_fail (_: Boxed Fail): Unit = ()
+
+nested_row () =
+    pure_box: Boxed pure = Boxed (do ())
+    needs_fail pure_box
+
+effect Log =
+    log: fn Unit -> Unit
+
+mk (f: fn Unit -> Unit can Fail, e): Maybe (fn Unit -> Unit can Fail, e) = Some f
+
+use_it (_m: Maybe (fn Unit -> Unit can Log)): Unit = ()
+
+// An open row that still has an unmatched effect cannot unify with a closed row lacking it
+foo c = use_it (mk c)
+
+bar (_m: Maybe (fn Unit -> Unit can Fail, e)): Unit = ()
+
+baz (m: Maybe (fn Unit -> Unit can Log)): Unit = bar m
+
+h (k: fn Unit -> Unit is pure): Unit = k ()
+
+// `f` shares `g`'s implicit effects, so passing it to `h` must be rejected
+g (f: fn Unit => Unit): Unit =
+    h f
+
+call_g () =
+    handle
+        g do emit 3
+        ()
+    | emit _x -> resume ()
+
+four (): I32 = 4
+
+// A free function has no environment, so any effects must match exactly
+annotated_let () =
+    x: fn Unit -> I32 can Emit I32 = four
+    handle println (x ())
+    | emit z ->
+        println z
+        resume ()
+
+// Function types distinguish repeats of an effect by position, so they only match if their effects match slot for slot
+effect Ask =
+    ask: fn Unit -> I32
+
+effect Give a =
+    give: fn a -> Unit
+
+seven (): I32 can Ask = ask ()
+
+twice (g: fn Unit -> I32 can e) = move fn () -> ask () + g ()
+once_ (g: fn Unit -> I32 can e) = move fn () -> g ()
+
+first (x: I32) = move fn () -> (give 1u8; give x)
+second (x: I32) = move fn () -> (give x; give 2u8)
+
+run () =
+    _a = if true then twice seven else once_ seven
+    _b = if true then first 3 else second 4
+
+main () = ()
+
+impl drop_boxed: Drop (Boxed e) pure with
+    drop _ = ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/effect_row_mismatch.an:11:16
+// 10 |     pure_box: Boxed pure = Boxed (do ())
+//    |     // error: Argument 1 has type Boxed pure but Boxed Fail was expected
+// 11 |     needs_fail pure_box
+//    |                ^^^^^^^^
+// 
+// examples/typechecking/effect_row_mismatch.an:21:17
+// 20 | // An open row that still has an unmatched effect cannot unify with a closed row lacking it
+//    | // error: Argument 1 has type Maybe (fn Unit -> Unit can Fail, _) but Maybe (fn Unit -> Unit can Log) was expected
+// 21 | foo c = use_it (mk c)
+//    |                 ^^^^
+// 
+// examples/typechecking/effect_row_mismatch.an:21:17
+// 20 | // An open row that still has an unmatched effect cannot unify with a closed row lacking it
+//    | // error: This function call returns Maybe (fn Unit -> Unit can Fail, _) but Maybe (fn Unit -> Unit can Log) was expected
+// 21 | foo c = use_it (mk c)
+//    |                 ^^^^
+// 
+// examples/typechecking/effect_row_mismatch.an:25:54
+//    | // error: Argument 1 has type Maybe (fn Unit -> Unit can Log) but Maybe (fn Unit -> Unit can Fail, _) was expected
+// 25 | baz (m: Maybe (fn Unit -> Unit can Log)): Unit = bar m
+//    |                                                      ^
+// 
+// examples/typechecking/effect_row_mismatch.an:31:7
+// 30 | g (f: fn Unit => Unit): Unit =
+//    |     // error: Argument 1 has type fn Unit => Unit can _ but fn Unit -> Unit is pure was expected
+// 31 |     h f
+//    |       ^
+// 
+// examples/typechecking/effect_row_mismatch.an:43:38
+// 42 | annotated_let () =
+//    |     // error: Type annotation fn Unit -> I32 can Emit I32 does not match the inferred type fn Unit -> I32 is pure
+// 43 |     x: fn Unit -> I32 can Emit I32 = four
+//    |                                      ^^^^
+// 44 |     handle println (x ())
+// 
+// examples/typechecking/effect_row_mismatch.an:65:40
+// 64 | run () =
+//    |     // error: Then branch's type of fn Unit => I32 can Ask, Ask does not match the else branch's type fn Unit => I32 can Ask
+// 65 |     _a = if true then twice seven else once_ seven
+//    |                                        ^^^^^^^^^^^
+// 66 |     _b = if true then first 3 else second 4
+// 
+// examples/typechecking/effect_row_mismatch.an:66:36
+// 65 |     _a = if true then twice seven else once_ seven
+//    |     // error: Then branch's type of fn Unit => Unit can Give U8, Give I32 does not match the else branch's type fn Unit => Unit can Give I32, Give U8
+// 66 |     _b = if true then first 3 else second 4
+//    |                                    ^^^^^^^^
+// 
+// Found 8 errors and 0 warnings
+

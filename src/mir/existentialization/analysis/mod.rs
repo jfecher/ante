@@ -1,13 +1,15 @@
-//! This module gathers the whole-program facts each definition's rewrite relies on, see [analyze].
+//! This module gathers the whole-program facts each definition's rewrite relies on.
 //!
 //! Each definition's own [facts::Facts] are collected in parallel, then propagated through the
 //! references between definitions until nothing changes.
 
+use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::mir::{
-    DefinitionId, Mir, Type, Value,
+    DefinitionId, Program, Type, Var,
     existentialization::{convention::arity, types::for_each_generic},
+    resolve::LetsCache,
 };
 
 mod facts;
@@ -31,15 +33,15 @@ pub(super) struct Info {
     /// The generics this definition takes a type info for, in ascending order
     pub(super) needed: Vec<u32>,
 
-    /// See [facts::materialized_values]
-    pub(super) materialized: FxHashSet<Value>,
+    /// The variables which must exist at runtime rather than only being called
+    pub(super) materialized: FxHashSet<Var>,
 
     /// Whether this function is only ever used as a function value, so it can take the uniform
     /// calling convention itself rather than needing a value thunk
     pub(super) uniform: bool,
 
     /// The dynamic tuples, unions, arrays, and function values whose layouts direct callers pass
-    /// precomputed in the type info table. See [super::convention::TypeInfoTable]
+    /// precomputed in the type info table
     pub(super) keys: Vec<Type>,
 
     /// Whether the type ids in this definition's type info table are ever read, by it or anything it passes
@@ -54,16 +56,14 @@ pub(super) struct Analysis {
     pub(super) reserved: FxHashMap<usize, usize>,
 }
 
-pub(super) fn analyze(mir: &Mir) -> Analysis {
-    let kinds: FxHashMap<DefinitionId, Kind> = mir
-        .definitions
-        .iter()
-        .map(|(id, definition)| (*id, facts::kind_of(definition)))
-        .chain(mir.externals.keys().map(|id| (*id, Kind::Extern)))
-        .collect();
+pub(super) fn analyze(lets: &LetsCache) -> Analysis {
+    let program = lets.program;
+    let mut kinds: FxHashMap<DefinitionId, Kind> =
+        program.definitions.par_iter().map(|(id, definition)| (*id, facts::kind_of(definition, lets))).collect();
+    kinds.extend(program.externals.keys().map(|id| (*id, Kind::Extern)));
 
-    let mut facts = facts::collect(mir, &|id| kinds.get(&id).copied().unwrap_or(Kind::Extern));
-    let mut needed = propagate_needed(mir, &facts);
+    let mut facts = facts::collect(lets, &|id| kinds.get(&id).copied().unwrap_or(Kind::Extern));
+    let mut needed = propagate_needed(program, &facts);
     let computed = computed_globals(&facts, &kinds, &needed);
     let uses_ids = propagate_uses_ids(&facts);
 
@@ -93,7 +93,7 @@ pub(super) fn analyze(mir: &Mir) -> Analysis {
 
     let mut reserved = FxHashMap::default();
     for function in facts.values().flat_map(|facts| &facts.function_values) {
-        let count = reserved.entry(arity(&mir.definitions[function].typ)).or_insert(0);
+        let count = reserved.entry(arity(&program.definitions[function].typ)).or_insert(0);
         *count = info[function].needed.len().max(*count);
     }
 
@@ -102,16 +102,18 @@ pub(super) fn analyze(mir: &Mir) -> Analysis {
 
 /// The generics each definition needs a type info for: those of its own layouts, and those its
 /// references need of the types it instantiates them with
-fn propagate_needed(mir: &Mir, facts: &FxHashMap<DefinitionId, Facts>) -> FxHashMap<DefinitionId, FxHashSet<u32>> {
+fn propagate_needed(
+    program: &Program, facts: &FxHashMap<DefinitionId, Facts>,
+) -> FxHashMap<DefinitionId, FxHashSet<u32>> {
     let mut needed: FxHashMap<DefinitionId, FxHashSet<u32>> =
         facts.iter().map(|(id, facts)| (*id, facts.layout_generics.clone())).collect();
     while {
         let mut changed = false;
-        for (id, definition) in &mir.definitions {
+        for (id, definition) in &program.definitions {
             let mut new = Vec::new();
             for (callee, bindings) in &facts[id].references {
                 for generic in needed.get(callee).into_iter().flatten() {
-                    for_each_generic(&bindings.get(*generic), false, &mut |generic| new.push(generic));
+                    for_each_generic(&program.types, &bindings.get(*generic), false, &mut |generic| new.push(generic));
                 }
             }
             let own = needed.get_mut(id).unwrap();

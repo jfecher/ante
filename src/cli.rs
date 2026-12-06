@@ -248,11 +248,13 @@ pub enum EmitTarget {
     /// The parse tree annotated with the type of all names
     AstT,
 
-    /// A representation of the program with simpler control-flow created after type checking
+    /// A representation of the program in continuation-passing style, with simpler control-flow,
+    /// created after type checking
     Mir,
 
-    /// Mir after tail-resume calls have been optimized out
-    MirTail,
+    /// Mir of the whole program after its optimizations and handler lowering, before unwinding
+    /// and generics are lowered
+    MirOpt,
 
     /// Monomorphized Mir
     MirMono,

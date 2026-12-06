@@ -1,0 +1,21 @@
+import Std.EarlyReturn.with_early_return, early_return, EarlyReturn
+
+// The `return` in this loop returns from `search`, while `early_return` passes through to the
+// enclosing `with_early_return`
+search (n: I32): I32 can EarlyReturn I32 =
+    for i in 0 .. 5 do
+        if i == n then early_return 100
+        if i == 3 then return 7
+    0
+
+first_or_stop (n: I32): I32 =
+    with_early_return fn () -> search n + 1000
+
+main () =
+    println "${first_or_stop 2}"
+    println "${first_or_stop 9}"
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 100
+// 1007

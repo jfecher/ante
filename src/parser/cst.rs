@@ -295,7 +295,7 @@ impl std::fmt::Display for Segments<'_> {
 pub enum ReferenceKind {
     Ref,
     Mut,
-    Read,
+    Imm,
 }
 
 impl ReferenceKind {
@@ -305,7 +305,7 @@ impl ReferenceKind {
         match operator {
             Token::Ref => Self::Ref,
             Token::Mut => Self::Mut,
-            Token::Read => Self::Read,
+            Token::Imm => Self::Imm,
             other => panic!("Non-reference token given: {other}"),
         }
     }
@@ -470,6 +470,8 @@ pub enum Expr {
     Fallthrough,
     Quoted(Quoted),
     Return(Return),
+    /// Only created by desugaring
+    ReturnPoint(ReturnPoint),
     Assignment(Assignment),
     Extern(Extern),
     InterpolatedString(InterpolatedString),
@@ -736,6 +738,7 @@ impl Expr {
             Expr::TypeAnnotation(annotation) => vec![annotation.lhs],
             Expr::Constructor(constructor) => constructor.fields.iter().map(|(_, field)| *field).collect(),
             Expr::Return(ret) => vec![ret.expression],
+            Expr::ReturnPoint(point) => vec![point.body],
             Expr::Assignment(assignment) => {
                 [assignment.lhs, assignment.rhs].into_iter().chain(assignment.op.map(|(_, op_expr)| op_expr)).collect()
             },
@@ -766,8 +769,8 @@ impl Lambda {
         matches!(self.kind, LambdaKind::ForBody | LambdaKind::WhileCondition | LambdaKind::WhileBody)
     }
 
-    /// True if a `return` written in this lambda should return from an enclosing function instead
-    /// of the lambda itself. This is done by performing an effect, see `desugar_loop_call`.
+    /// True if a return written in this lambda should return from an enclosing function instead
+    /// of the lambda itself, in which case it returns to a [ReturnPoint].
     pub fn returns_from_enclosing_function(&self) -> bool {
         self.kind != LambdaKind::Function
     }
@@ -786,8 +789,9 @@ pub enum LambdaKind {
     WhileCondition,
     /// The body of a desugared `while` loop
     WhileBody,
-    /// The body of the `handle` which wraps a desugared loop containing a `return`
-    LoopReturnHandler,
+    /// The body or a branch of a handle expression. These run in place, so a return within one
+    /// returns from the enclosing function.
+    Handle,
 }
 
 #[derive(Copy, Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -842,7 +846,7 @@ pub struct Match {
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Hash, Clone)]
 pub struct Handle {
     /// Holdover from when `handler` expressions created named handlers
-    /// There's no name in the source now but some type checking/mir code uses the
+    /// There's no name in the source now but some type checking/Mir builder code uses the
     /// effect type which is bound to this name.
     pub handler_name: NameId,
     pub expression: ExprId,
@@ -876,7 +880,7 @@ pub struct Do {
     pub body: ExprId,
 }
 
-/// `ref rhs`, `mut rhs`, `read rhs`
+/// `ref rhs`, `mut rhs`, `imm rhs`
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Hash, Clone)]
 pub struct Reference {
     pub kind: ReferenceKind,
@@ -896,6 +900,27 @@ pub struct Constructor {
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Hash, Clone)]
 pub struct Return {
     pub expression: ExprId,
+
+    /// True if this return is within the condition or body of a loop, or the body or a branch
+    /// of a handle expression. These are lambdas, so the return can't simply return from the
+    /// lambda it is in. It returns to the innermost [ReturnPoint] around it instead. This is set
+    /// while desugaring.
+    pub non_local: bool,
+}
+
+/// Evaluates its body in place, which is a desugared loop or a handle expression. Each return
+/// within the lambdas of the body is [Return::non_local] and returns to this point.
+///
+/// Its value is the value of the body. When a return returns to it, it drops what it still owns
+/// and returns that value from the enclosing function. A non-local point is itself within such
+/// a lambda and returns to the point around it instead.
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Hash, Clone)]
+pub struct ReturnPoint {
+    /// The value returned to this point, which has the return type of the enclosing function
+    pub returned: NameId,
+
+    pub body: ExprId,
+    pub non_local: bool,
 }
 
 /// The binary operator in a compound assignment (e.g. `+` in `+=`).
@@ -995,6 +1020,19 @@ pub struct Quoted {
 pub struct Declaration {
     pub name: NameId,
     pub typ: Type,
+    /// Only meaningful for an operation of an effect
+    pub resume: ResumeKind,
+}
+
+/// What a handler of an effect operation may do with the resume it is given. This is declared
+/// on the operation, as in `once yield: fn a -> Unit`, so that code performing the operation can
+/// be checked and compiled without knowing its handler.
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Hash, Clone, Copy)]
+pub enum ResumeKind {
+    /// The handler may only call resume, at most once and directly in its branch
+    Scoped,
+    /// The resume is a value which may be stored or captured, and is called at most once
+    Once,
 }
 
 pub type Generics = Vec<GenericParam>;

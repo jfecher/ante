@@ -1,0 +1,51 @@
+// A type may hold itself through a function, since a function value is a pointer
+
+type Counter = next: (fn I32 -> Counter), value: I32
+
+counter (value: I32): Counter = Counter counter value
+
+type Countdown = | Done | More I32 (fn I32 -> Countdown)
+
+count_down (n: I32): Countdown =
+    if n == 0 then Countdown.Done
+    else Countdown.More n count_down
+
+sum (countdown: Countdown): I32 =
+    match countdown
+    | Done -> 0
+    | More n rest -> n + sum (rest (n - 1))
+
+type Ping = pong: (fn I32 -> Pong), count: I32
+type Pong = ping: (fn I32 -> Ping), count: I32
+
+ping (count: I32): Ping = Ping pong count
+pong (count: I32): Pong = Pong ping count
+
+main () =
+    c = counter 1
+    c2 = c.next (c.value + 2)
+    println (c2.next (c2.value + 3)).value
+
+    println (sum (count_down 4))
+
+    p = ping 1
+    q = p.pong (p.count + 1)
+    println (q.ping (q.count + 1)).count
+
+impl copy_counter: Copy Counter with
+    (.*) = deref
+
+impl copy_ping: Copy Ping with
+    (.*) = deref
+
+impl copy_pong: Copy Pong with
+    (.*) = deref
+
+impl drop_countdown: Drop Countdown pure with
+    drop _ = ()
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 6
+// 10
+// 3

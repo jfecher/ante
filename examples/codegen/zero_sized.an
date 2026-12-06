@@ -1,0 +1,142 @@
+import Std.Collections.Vec
+import Std.Collections.Deque.module, impl
+import Std.Collections.HashMap.Entry
+import Std.Mem.Type, forget
+
+type Empty = | MkEmpty
+
+impl copy_empty: Copy Empty with (.*) = deref
+
+type Wrap =
+    before: U8
+    nothing: Unit
+    empty: Empty
+    after: I32
+
+type MyType =
+    key: U8
+    idk: Unit
+    aboolean: Bool
+    tombstone: Bool
+
+print_mytype (res: ref MyType) =
+    print res.key
+    print ", "
+    println res.aboolean
+
+type Light = | Red | Yellow | Green
+
+impl copy_light: Copy Light with (.*) = deref
+
+type Shape = | Dot | Circle F64
+
+ignore (_: Unit) (n: I32): I32 = n + 1
+
+nothing (): Unit = ()
+
+same (x: ref a): ref a = x
+
+apply (f: fn Unit -> I32): I32 = f ()
+
+describe (light: Light): String =
+    match light
+    | Red -> "red"
+    | Yellow -> "yellow"
+    | Green -> "green"
+
+area (shape: Shape): F64 =
+    match shape
+    | Dot -> 0.0
+    | Circle r -> 3.0 * r * r
+
+unwrap (empty: Empty): I32 =
+    match empty
+    | MkEmpty -> 3
+
+pick (light: Light) (empty: Empty): I32 =
+    match (light, empty)
+    | (Red, MkEmpty) -> 1
+    | (_, MkEmpty) -> 2
+
+none: Array 0 I32 = []
+units: Array 3 Unit = [(), (), ()]
+
+main () =
+    println (size_of (MkType: Type Unit))
+    println (size_of (MkType: Type Empty))
+    println (size_of (MkType: Type Wrap))
+    println (size_of (MkType: Type Light))
+    println (size_of (MkType: Type Shape))
+    println (size_of (MkType: Type (Entry U8 Unit)))
+
+    w = Wrap 1 () MkEmpty 2
+    println (w.before + 1)
+    println (w.after + 1)
+    forget w
+
+    nothing ()
+    u = ()
+    same (ref u)
+    println (ignore u 41)
+    println (apply fn () -> 7)
+
+    println (describe Yellow)
+    println (area Dot)
+    println (area (Circle 2.0))
+    println (unwrap MkEmpty)
+    println (pick Red MkEmpty)
+    println (pick Green MkEmpty)
+
+    println (Std.Array.array_len (ref none))
+    println (Std.Array.array_len (ref units))
+
+    var vec = Vec.empty ()
+    for _ in 0 .. 5 do
+        push vec ()
+    pop vec
+    sort_by vec fn _ _ -> false
+    copy = clone vec
+    println (len vec)
+    println (len copy)
+
+    var deque = Deque.empty ()
+    for _ in 0 .. 6 do
+        push_back deque ()
+        push_front deque ()
+    pop_front deque
+    println (Deque.len deque)
+
+    structs = Vec.of [MyType 1 () true true, MyType 2 () false false]
+    iter (ref structs) print_mytype
+    println (size_of (MkType: Type MyType))
+
+impl drop_mytype: Drop MyType pure with
+    drop _ = ()
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 0
+// 0
+// 8
+// 1
+// 16
+// 3
+// 2
+// 3
+// 42
+// 7
+// yellow
+// 0.0
+// 12.0
+// 3
+// 1
+// 2
+// 0
+// 3
+// 4
+// 4
+// 11
+// 1, true
+// 2, false
+// 3
+

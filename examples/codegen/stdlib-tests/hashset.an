@@ -1,7 +1,4 @@
 import Std.Collections.HashSet.module, type, impl
-import Std.Hash.hash_u8
-import Std.Stream.iter
-import Std.Fail.abort_on_fail, assert
 
 main () =
     abort_on_fail do

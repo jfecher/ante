@@ -1,30 +1,18 @@
-import U.u
+import Local.Examples.Nameresolution.U.u
 
 // Recursive module imports are allowed!
 t x = u x
 
 // args: -e ast-r examples/nameresolution/U.an --no-color
-// expected exit status: 1
 // expected stdout:
-// import U.u
+// import Local.Examples.Nameresolution.U.u
 // 
 // // id = c1m885_9396
-// t_c1m885_9396_0 x_1 = u_ad x_1
+// t_c1m885_9396_0 x_1 = u_c1m690_3723_0 x_1
 // 
 // 
-// import T.t
+// import Local.Examples.Nameresolution.T.t
 // 
 // // id = c1m690_3723
-// u_c1m690_3723_0 x_1 = t_ad x_1
-
-// expected stderr:
-// examples/nameresolution/U.an:1:8
-// 1 | import T.t	// error: Could not find crate `T`
-//   |        ^^^
-// 
-// examples/nameresolution/T.an:1:8
-// 1 | import U.u	// error: Could not find crate `U`
-//   |        ^^^
-// 
-// Found 2 errors and 0 warnings
+// u_c1m690_3723_0 x_1 = t_c1m885_9396_0 x_1
 

@@ -1,0 +1,80 @@
+import Std.Collections.Seq.module, type, impl
+import Std.Collections.SeqMap.module, type, impl
+
+set (x: mut I32): Unit can Mutate 'x = x := 5
+
+// `ref (imm 'p) t` is `imm 'p t`
+same (x: ref (imm 'p) I32): imm 'p I32 = x
+
+// An immutable place stays immutable
+to_mut (x: ref (imm 'p) I32): mut 'p I32 = x
+
+// Indexing a Seq lends an immutable element whatever the receiver's mutability
+first (seq: ref 's Seq I32): ref (imm 's!) I32 can Panic = seq.[0]
+
+first_mut (seq: mut 's Seq I32): mut 's! I32 can Panic = seq.[0]
+
+callers (): Unit can Panic =
+    var seq = Seq.of [1, 2, 3]
+    set seq.[1]
+    set (mut seq).[1]
+
+    var map: SeqMap I32 I32 = SeqMap.empty ()
+    key = 1
+    set map.[key]
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/imm_places.an:10:44
+//  9 | // An immutable place stays immutable
+//    | // error: The body of this function has type imm 'p I32 but it is expected to return mut 'p I32
+// 10 | to_mut (x: ref (imm 'p) I32): mut 'p I32 = x
+//    |                                            ^
+// 
+// examples/typechecking/imm_places.an:15:61
+//    | // error: The body of this function has type imm 's! I32 but it is expected to return mut 's! I32
+// 15 | first_mut (seq: mut 's Seq I32): mut 's! I32 can Panic = seq.[0]
+//    |                                                             ^^^^
+// 
+// examples/typechecking/imm_places.an:15:61
+//    | // error: This function call returns imm 's! I32 but mut 's! I32 was expected
+// 15 | first_mut (seq: mut 's Seq I32): mut 's! I32 can Panic = seq.[0]
+//    |                                                             ^^^^
+// 
+// examples/typechecking/imm_places.an:19:12
+// 18 |     var seq = Seq.of [1, 2, 3]
+// 19 |     set seq.[1]	// error: Argument 1 has type imm 'seq! I32 but mut I32 was expected
+//    |            ^^^^
+// 20 |     set (mut seq).[1]
+// 
+// examples/typechecking/imm_places.an:19:12
+// 18 |     var seq = Seq.of [1, 2, 3]
+// 19 |     set seq.[1]	// error: This function call returns imm 'seq! I32 but mut I32 was expected
+//    |            ^^^^
+// 20 |     set (mut seq).[1]
+// 
+// examples/typechecking/imm_places.an:20:18
+// 19 |     set seq.[1]
+// 20 |     set (mut seq).[1]	// error: Argument 1 has type imm 'seq! I32 but mut I32 was expected
+//    |                  ^^^^
+// 
+// examples/typechecking/imm_places.an:20:18
+// 19 |     set seq.[1]
+//    |     // error: This function call returns imm 'seq! I32 but mut I32 was expected
+// 20 |     set (mut seq).[1]
+//    |                  ^^^^
+// 
+// examples/typechecking/imm_places.an:24:12
+// 23 |     key = 1
+// 24 |     set map.[key]	// error: Argument 1 has type imm 'map! I32 but mut I32 was expected
+//    |            ^^^^^^
+// 
+// examples/typechecking/imm_places.an:24:12
+// 23 |     key = 1
+//    |     // error: This function call returns imm 'map! I32 but mut I32 was expected
+// 24 |     set map.[key]
+//    |            ^^^^^^
+// 
+// Found 9 errors and 0 warnings
+

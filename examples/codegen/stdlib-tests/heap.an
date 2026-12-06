@@ -1,5 +1,4 @@
-import Std.Collections.Heap.MaxHeap, MinHeap, empty_maxheap, empty_minheap, maxheap_of, minheap_of, drop_heap
-import Std.Fail.try, assert, abort_on_fail
+import Std.Collections.Heap.MaxHeap, empty_maxheap, empty_minheap, maxheap_of, minheap_of, drop_heap
 
 main () =
     abort_on_fail do

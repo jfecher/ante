@@ -12,6 +12,8 @@ import Std.Sync.Arc.type, impl
 import Std.Collections.HashMap.type
 // There is no such module
 import Std.Nope.module
+// There is no such crate
+import Nope.thing
 
 main () =
     _: HashMap U8 I32 = HashMap.empty ()
@@ -56,13 +58,19 @@ main () =
 // 13 | // There is no such module
 // 14 | import Std.Nope.module	// error: Could not find module `Nope` in crate `Std`
 //    |                 ^^^^^^
+// 15 | // There is no such crate
 // 
-// examples/nameresolution/import_type_impl_errors.an:17:33
-// 16 | main () =
+// examples/nameresolution/import_type_impl_errors.an:16:8
+// 15 | // There is no such crate
+// 16 | import Nope.thing	// error: Could not find crate `Nope`
+//    |        ^^^^^^^^^^
+// 
+// examples/nameresolution/import_type_impl_errors.an:19:33
+// 18 | main () =
 //    |     // error: empty is not a variant of this type
 //    |     // note: Functions are stored in modules, not types
-// 17 |     _: HashMap U8 I32 = HashMap.empty ()
+// 19 |     _: HashMap U8 I32 = HashMap.empty ()
 //    |                                 ^^^^^
 // 
-// Found 4 errors and 3 warnings
+// Found 5 errors and 3 warnings
 

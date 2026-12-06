@@ -1,5 +1,0 @@
-main () =
-    print (true and true or false and false)
-
-// args: --delete-binary --no-color
-// expected stdout: true

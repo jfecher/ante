@@ -1,0 +1,174 @@
+// Calling an operation within the body of a `handle` whose branch for it never resumes leaves
+// the body for that branch. What the body owns is dropped before the call, and the branch starts
+// with what was moved before it.
+type S = x: I32
+
+impl drop_s: Drop S Print with
+    drop s = println "drop ${s.x}"
+
+take (s: S) = println "take ${s.x}"
+
+effect Abort =
+    abort: fn I32 -> Never
+
+effect Early =
+    early: fn I32 -> Unit
+
+effect Ask =
+    ask: fn Unit -> I32
+
+effect Both =
+    question: fn Unit -> I32
+    quit: fn I32 -> Never
+
+// `s` is moved before only one of the calls to `abort`, so the other drops it
+moved_before_one (s: S) (n: I32): I32 can Print =
+    handle
+        if n == 0 then
+            take s
+            abort 1
+        if n == 1 then abort 2
+        take s
+        3
+    | abort v -> v
+
+// What the body owns is dropped before leaving it
+body_local (n: I32): I32 can Print =
+    handle
+        _local = S 5
+        if n == 0 then abort 1
+        2
+    | abort v -> v
+
+// `early` doesn't return `Never`, but its branch never resumes, so `take s` never runs after it
+returns_unit (s: S) (n: I32): I32 can Print =
+    handle
+        if n == 0 then early 1
+        take s
+        2
+    | early v -> v
+
+// Leaving an inner `handle` body for an outer branch drops what both bodies own
+nested (s: S) (n: I32): I32 can Print =
+    handle
+        _outer = S 40
+        handle
+            _inner = S 41
+            if n == 0 then
+                take s
+                abort 1
+            ask ()
+        | ask () -> resume 2
+    | abort v -> v
+
+// A branch that resumes runs while the body is suspended
+resumes (s: S): I32 can Print =
+    handle
+        x = ask ()
+        take s
+        x
+    | ask () -> resume 7
+
+helper (): Unit can Abort = abort 5
+
+// `helper` calls `abort` after `s` is moved, so the direct call to `abort` drops `s` instead
+through_function (s: S) (n: I32): I32 can Print =
+    handle
+        if n == 0 then abort 1
+        take s
+        helper ()
+        3
+    | abort v -> v
+
+// Leaving the body from a loop body within it drops what both own
+in_loop (s: S) (n: I32): I32 can Print =
+    handle
+        _local = S 50
+        for i in 0 .. 3 do
+            _iteration = S (51 + i)
+            if i == n then
+                take s
+                abort 1
+        2
+    | abort v -> v
+
+// The body never completes, yet the branch for `question` does once the branch for `quit`
+// finishes within `resume`
+never_completes (s: S): I32 can Print =
+    handle
+        x = question ()
+        quit x
+    | question () -> resume 7
+    | quit v ->
+        take s
+        v
+
+main () =
+    println "${moved_before_one (S 1) 0}"
+    println "${moved_before_one (S 2) 1}"
+    println "${moved_before_one (S 3) 2}"
+    println "${body_local 0}"
+    println "${body_local 1}"
+    println "${returns_unit (S 10) 0}"
+    println "${returns_unit (S 11) 1}"
+    println "${nested (S 20) 0}"
+    println "${nested (S 21) 1}"
+    println "${resumes (S 30)}"
+    println "${through_function (S 60) 0}"
+    println "${through_function (S 61) 1}"
+    println "${in_loop (S 70) 1}"
+    println "${in_loop (S 71) 7}"
+    println "${never_completes (S 80)}"
+
+// args: --delete-binary --no-color
+// expected stdout:
+// take 1
+// drop 1
+// 1
+// drop 2
+// 2
+// take 3
+// drop 3
+// 3
+// drop 5
+// 1
+// drop 5
+// 2
+// drop 10
+// 1
+// take 11
+// drop 11
+// 2
+// take 20
+// drop 20
+// drop 41
+// drop 40
+// 1
+// drop 41
+// drop 40
+// drop 21
+// 2
+// take 30
+// drop 30
+// 7
+// drop 60
+// 1
+// take 61
+// drop 61
+// 5
+// drop 51
+// take 70
+// drop 70
+// drop 52
+// drop 50
+// 1
+// drop 51
+// drop 52
+// drop 53
+// drop 50
+// drop 71
+// 2
+// take 80
+// drop 80
+// 7
+

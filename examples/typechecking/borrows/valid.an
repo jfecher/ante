@@ -1,0 +1,51 @@
+import Std.Collections.Vec
+
+first_of_explicit (array: ref 'a Array n t): ref 'a t =
+    array_get_unchecked array 0
+
+pick (other: ref I32): ref I32 =
+    other
+
+no_escape () =
+    a = 1
+    b = 2
+    z = if true then ref a else ref b
+    arr = [1, 2, 3]
+    w = first_of_explicit (ref arr)
+    v = pick (ref a)
+    _ = z
+    _ = w
+    _ = v
+    ()
+
+closure_capture_same_scope () =
+    var y = 10
+    var v = Vec.empty ()
+    push v do y
+
+closure_capture_inner_scope () =
+    if true then
+        var y = 10
+        var v = Vec.empty ()
+        push v (do y)
+
+pick2 (x: ref 'a I32) (_y: ref 'a I32): ref 'a I32 = x
+
+source_precision () =
+    a = 1
+    // r: ref 'a I32
+    // An old type inference issue with row polymorphism used to give it the type `ref '(a, y) I32`
+    r = ref a
+    if true then
+        y = 2
+        _z = pick2 r y
+
+    f = fn (x: ref I32) -> x.*
+    for i in 0 .. 3 do
+        v = i
+        _ = f (ref v)
+
+main () = ()
+
+// args: --check --no-color
+// expected exit status: 0

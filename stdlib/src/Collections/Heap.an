@@ -123,7 +123,7 @@ impl stream_heap: Stream (MaxHeap a) a pure with
     stream heap = iter heap.data emit
 
 /// Streams elements in an unspecified order
-impl stream_ref_heap: Stream (ref MaxHeap a) (ref a) pure with
+impl stream_ref_heap: Stream (ref 'h MaxHeap a) (ref 'h.data! a) pure with
     stream heap = iter heap.data emit
 
 impl clone_heap {Clone t}: Clone (MaxHeap t) with

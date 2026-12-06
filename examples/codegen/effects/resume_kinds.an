@@ -1,0 +1,396 @@
+type Tag = id: I64
+
+impl drop_tag: Drop Tag Print with
+    drop tag =
+        print "drop "
+        println tag.id
+
+effect Flip =
+    once flip: fn Unit -> Bool
+
+effect Tick =
+    once tick: fn Unit -> I64
+    once note: fn I64 -> Unit
+
+effect Log =
+    once log: fn I64 -> Unit
+
+effect Yield =
+    once yield: fn I64 -> Unit
+
+effect Use a =
+    once take: fn Unit -> a
+
+effect Ask =
+    once ask: fn I64 -> I64
+
+effect Query =
+    query: fn I64 -> I64
+
+effect Mix =
+    get: fn I64 -> I64
+    once coin: fn Unit -> Bool
+
+effect Stop =
+    stop: fn I64 -> Unit
+
+apply (f: once fn Unit [env] -> a can e) {Drop env e}: a can e = f ()
+
+call_once (f: once fn Unit => I64): I64 = f ()
+
+// A `var` used across operations
+counter (): I64 can Flip =
+    var count = 0
+    a = if flip () then 1 else 2
+    count += a
+    b = if flip () then 10 else 20
+    count += b
+    count
+
+// Only the handler of `Use I64` is given `resume` as a value
+both (): I64 can Use I64, Use Bool =
+    x: I64 = take ()
+    b: Bool = take ()
+    if b then x else 0
+
+// The evidence for two effects does not fit in registers
+wide (): I64 can Flip, Print =
+    if flip () then 1 else 2
+
+tally (n: I64) (acc: I64): I64 can Flip =
+    if n == 0 then acc
+    else if flip () then tally (n - 1) (acc + 1)
+    else tally (n - 1) acc
+
+show (x: I64): I64 can Print =
+    println x
+    x + 1
+
+// What is defined after the operation, and the calls after it, share the code dropping what
+// the body owns if `resume` is dropped instead
+owner (): I64 can Flip, Print =
+    _a = Tag 1
+    a = if flip () then 1 else 2
+    _b = Tag 2
+    b = show a
+    show b
+
+run (stop: Bool): I64 can Print =
+    handle owner ()
+    | flip () -> if stop then 5 else call_once fn () -> resume true
+
+work (): I64 can Flip, Fail =
+    ignore (flip ())
+    fail ()
+
+// `fail` is handled outside of this `handle`, so the code after `call_once` never runs
+resumes_into_exit (): I64 can Fail, Print =
+    handle work ()
+    | flip () ->
+        x = call_once fn () -> resume true
+        println "unreachable"
+        x + 1
+
+// Nothing in the type of `f` says it holds a `resume`
+after (f: once fn Unit [env] -> I64 can e) {Drop env e}: I64 can e, Print =
+    x = f ()
+    println "unreachable"
+    x + 1
+
+resumes_through_generic (): I64 can Fail, Print =
+    handle work ()
+    | flip () -> after fn () -> resume true
+
+type Noted = id: I64
+type Logged = id: I64
+
+impl drop_noted: Drop Noted Tick with
+    drop noted = note noted.id
+
+impl drop_logged: Drop Logged Log with
+    drop logged = log logged.id
+
+noting (): I64 can Flip, Tick =
+    _a = Noted 1
+    a = if flip () then 1 else 2
+    _b = Noted 2
+    a + tick ()
+
+logging (): I64 can Flip, Tick, Log =
+    _a = Logged 3
+    a = if flip () then 1 else 2
+    _b = Logged 4
+    a + tick ()
+
+// `tick` never resumes, so the body is unwound. Its drops perform an operation which is handled
+// by the same `handle`, by one further out, or by one further in.
+same (): I64 can Print =
+    handle
+        handle noting ()
+        | flip () -> apply fn () -> resume true
+    | tick () -> 7
+    | note x ->
+        print "same "
+        println x
+        apply fn () -> resume ()
+
+outer (): I64 can Print =
+    handle
+        handle
+            handle logging ()
+            | flip () -> apply fn () -> resume true
+        | tick () -> 7
+        | note _ -> 0
+    | log x ->
+        print "outer "
+        println x
+        apply fn () -> resume ()
+
+within (): I64 can Print =
+    handle
+        handle
+            handle logging ()
+            | flip () -> apply fn () -> resume true
+        | log x ->
+            print "within "
+            println x
+            apply fn () -> resume ()
+    | tick () -> 7
+    | note _ -> 0
+
+// An operation performed from inside the `handle` of another effect which keeps `resume`
+inner (): I64 can Flip, Use I64, Print =
+    _t = Tag 3
+    a = if flip () then 1 else 2
+    b = take ()
+    c = if flip () then 10 else 20
+    a + b + c
+
+nested (): I64 can Print =
+    handle
+        handle inner ()
+        | flip () -> apply fn () -> resume true
+    | take () -> apply fn () -> resume 100
+
+type Generator env =
+   | Empty
+   | Thunk I64 (once fn Unit [env] -> Generator env)
+
+count (n: I64): Unit can Yield, Flip, Print =
+    _t = Tag 4
+    if n > 0 then
+        if flip () then yield n
+        count (n - 1)
+
+sum (a: I64) (g: Generator env): I64 =
+    match g
+    | Empty -> a
+    | Thunk v f -> sum (v + a) (f ())
+
+// Dropping `resume` instead of calling it ends the body
+first (g: Generator env) {Drop env Print}: I64 can Print =
+    match g
+    | Empty -> 0
+    | Thunk v _ -> v
+
+sum_asks (n: I64): I64 can Ask =
+    var total = 0
+    var i = 0
+    while i < n do
+        total += ask i
+        i += 1
+    total
+
+// A branch which holds `resume` as a value and calls it last runs in constant stack space
+all (n: I64): I64 =
+    handle sum_asks n
+    | ask x -> apply fn () -> resume x
+
+until (limit: I64) (n: I64): I64 =
+    handle sum_asks n
+    | ask x -> if x == limit then -1 else apply fn () -> resume (x * 2)
+
+// The operations of an enclosing `handle` pass through the same loop
+stopping (n: I64): I64 can Stop =
+    handle
+        total = sum_asks n
+        stop total
+        total
+    | ask _ -> apply fn () -> resume 1
+
+sum_queries (n: I64): I64 can Query =
+    var total = 0
+    var i = 0
+    while i < n do
+        total += query i
+        i += 1
+    total
+
+// Resumes directly outside of tail position at two places, in tail position at a third, or
+// exits. Exiting gives its result to each `resume` still waiting for one.
+paths (n: I64): I64 can Print =
+    handle sum_queries n
+    | query x ->
+        if x == 7 then
+            -1
+        else if x % 3 == 0 then
+            r = resume x
+            r + 1
+        else if x % 3 == 1 then
+            r = resume (x * 2)
+            r + 10
+        else
+            resume 0
+
+// The branches still waiting when another exits own their values until they are done
+owning (n: I64): I64 can Print =
+    handle sum_queries n
+    | query x ->
+        if x == 3 then
+            100
+        else
+            tag = Tag x
+            r = resume x
+            r + tag.id
+
+count_up (n: I64): Unit can Yield =
+    var i = 0
+    while i < n do
+        yield i
+        i += 1
+
+// The operation is declared `once`, but this handler only resumes in tail position
+total (n: I64): I64 =
+    var sum = 0
+    handle count_up n
+    | yield x ->
+        sum += x
+        resume ()
+    sum
+
+mixed_body (): I64 can Mix =
+    a = get 1
+    b = if coin () then 10 else 20
+    c = get 2
+    d = get 5
+    a + b + c + d
+
+// A branch resuming directly next to one which uses `resume` as a value
+mixed (): I64 =
+    handle mixed_body ()
+    | coin () -> apply fn () -> resume true
+    | get x ->
+        if x == 5 then
+            1000
+        else
+            r = resume x
+            r + 1
+
+main () =
+    counted = handle counter ()
+        | flip () -> apply fn () -> resume true
+    println counted
+
+    used = handle (handle both () | take () -> apply fn () -> resume 2) | take () -> resume true
+    println used
+
+    widened = handle wide ()
+        | flip () -> apply fn () -> resume false
+    println widened
+
+    // Holds `resume` as a value on one path and resumes in tail position on the other
+    tallied = handle tally 1000 0
+        | flip () -> if false then apply (fn () -> resume false) else resume true
+    println tallied
+
+    println (run false)
+    println (run true)
+    exited = handle resumes_into_exit ()
+        | fail () -> 0
+    println exited
+    exited = handle resumes_through_generic ()
+        | fail () -> 1
+    println exited
+
+    println (same ())
+    println (outer ())
+    println (within ())
+    println (nested ())
+
+    // `resume` outlives the `handle` it belongs to. The handled code prints, so it stays
+    // within the code whose handler that uses.
+    every = handle
+            handle count 4
+            | flip () -> apply fn () -> resume true
+            Generator.Empty
+        | yield x -> Generator.Thunk x resume
+    println (sum 0 every)
+
+    some = handle
+            handle count 3
+            | flip () -> apply fn () -> resume true
+            Generator.Empty
+        | yield x -> Generator.Thunk x resume
+    println (first some)
+
+    println (all 1000000)
+    println (until 500000 1000000)
+    stopped = handle stopping 1000000 | stop total -> total + 1
+    println stopped
+
+    println (paths 6)
+    println (paths 9)
+    println (owning 3)
+    println (owning 5)
+    println (total 1000000)
+    println (mixed ())
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 11
+// 2
+// 2
+// 1000
+// 1
+// 2
+// drop 2
+// drop 1
+// 3
+// drop 1
+// 5
+// 0
+// 1
+// same 2
+// same 1
+// 7
+// outer 4
+// outer 3
+// 7
+// within 4
+// within 3
+// 7
+// drop 3
+// 111
+// drop 4
+// drop 4
+// drop 4
+// drop 4
+// drop 4
+// 10
+// drop 4
+// 3
+// 499999500000
+// -1
+// 1000001
+// 35
+// 22
+// drop 2
+// drop 1
+// drop 0
+// 6
+// drop 2
+// drop 1
+// drop 0
+// 103
+// 499999500000
+// 1002

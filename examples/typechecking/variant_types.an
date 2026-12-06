@@ -48,6 +48,36 @@ rest_loc (e: Expr): I32 =
     | Var ..c -> c.location
     | Lit ..c -> c.location
 
+type Figure = | Disc (radius: U32) | Square (length: U32)
+
+missing_variant (figure: Figure): U32 =
+    match figure
+    | Disc ..d -> d.radius
+
+missing_with_field (e: Expr): I32 =
+    match e
+    // Missing location field
+    | Var _s -> 0
+
+type Term =
+    | Named (name: String)
+    | Number I64
+    with location: I32
+
+// Ensure non-common fields still error
+bad_field (t: Term): String = t.name
+ok_field (t: Term): I32 = t.location
+
+type Dup1 =
+    | A I32
+    | B I32
+    with location: I32, location: I32
+
+type Dup2 =
+    | A (location: I32)
+    | B I32
+    with location: I32
+
 main () = ()
 
 impl drop_expr: Drop Expr pure with
@@ -68,7 +98,16 @@ impl drop_shape_circle: Drop Shape.Circle pure with
 impl drop_shape_rectangle: Drop Shape.Rectangle pure with
     drop _ = ()
 
-// args: --no-color
+impl drop_figure: Drop Figure pure with
+    drop _ = ()
+
+impl drop_figure_disc: Drop Figure.Disc pure with
+    drop _ = ()
+
+impl drop_term: Drop Term pure with
+    drop _ = ()
+
+// args: --check --no-color
 // expected exit status: 1
 // expected stderr:
 // examples/typechecking/variant_types.an:20:30
@@ -83,4 +122,44 @@ impl drop_shape_rectangle: Drop Shape.Rectangle pure with
 // 20 | bad (): U32 = circle_radius (Shape.Circle 5)
 //    |                              ^^^^^^^^^^^^^^
 // 
-// Found 2 errors and 0 warnings
+// examples/typechecking/variant_types.an:54:11
+// 53 | missing_variant (figure: Figure): U32 =
+// 54 |     match figure	// error: Missing case: Square _
+//    |           ^^^^^^
+// 55 |     | Disc ..d -> d.radius
+// 
+// examples/typechecking/variant_types.an:58:11
+// 57 | missing_with_field (e: Expr): I32 =
+// 58 |     match e	// error: Missing case: Lit _ _
+//    |           ^
+// 59 |     // Missing location field
+// 
+// examples/typechecking/variant_types.an:60:7
+// 59 |     // Missing location field
+//    |     // error: This pattern has type fn String I32 -> Expr is pure but the matched value has type fn _ -> Expr is pure
+// 60 |     | Var _s -> 0
+//    |       ^^^
+// 
+// examples/typechecking/variant_types.an:68:32
+// 67 | // Ensure non-common fields still error
+// 68 | bad_field (t: Term): String = t.name	// error: Term has no field named `name`
+//    |                                ^^^^^
+// 69 | ok_field (t: Term): I32 = t.location
+// 
+// examples/typechecking/variant_types.an:74:25
+// 73 |     | B I32
+//    |     // error: Duplicate field `location`
+//    |     // note: Originally used here
+// 74 |     with location: I32, location: I32
+//    |          --------       ^^^^^^^^
+// 
+// examples/typechecking/variant_types.an:77:10
+// 76 | type Dup2 =
+// 77 |     | A (location: I32)	// error: Duplicate field `location`
+//    |          ^^^^^^^^
+// 78 |     | B I32
+// 79 |     with location: I32	// note: Originally used here
+//    |          --------
+// 
+// Found 8 errors and 0 warnings
+

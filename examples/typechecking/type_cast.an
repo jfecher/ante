@@ -1,9 +1,7 @@
 main () =
     _a = U32 42u8 // ok
     _b = I64 (I64 42) // ok
-
-    // No Cast impl from U8 to I32
-    _c = I32 42u8
+    _c = I32 42u8 // ok
 
     // No Cast impl from String to U8
     _d = U8 "hello"
@@ -22,15 +20,14 @@ main () =
 //     (_e: U8) = (error).cast true: U8
 
 // expected stderr:
-// examples/typechecking/type_cast.an:9:10
-//  8 |     // No Cast impl from String to U8
-//    |     // error: No implicit found for type Cast String U8 pure required by cast
-//  9 |     _d = U8 "hello"
-//    |          ^^^^^^^^^^
+// examples/typechecking/type_cast.an:7:10
+// 6 |     // No Cast impl from String to U8
+// 7 |     _d = U8 "hello"	// error: No implicit found for type Cast String U8 _ required by cast
+//   |          ^^^^^^^^^^
 // 
-// examples/typechecking/type_cast.an:12:10
-// 11 |     // No Cast impl from Bool to U8
-// 12 |     _e = U8 true	// error: No implicit found for type Cast Bool U8 pure required by cast
+// examples/typechecking/type_cast.an:10:10
+//  9 |     // No Cast impl from Bool to U8
+// 10 |     _e = U8 true	// error: No implicit found for type Cast Bool U8 _ required by cast
 //    |          ^^^^^^^
 // 
 // Found 2 errors and 0 warnings

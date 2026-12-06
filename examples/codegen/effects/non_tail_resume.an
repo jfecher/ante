@@ -1,0 +1,61 @@
+effect AddEff =
+    add: fn U32 -> Unit
+
+foo (): Unit can AddEff, Print =
+    println "foo"
+    add 1
+    add 2
+
+bar (): Unit can AddEff, Print =
+    println "bar"
+    add 3
+    add 4
+
+sum_all () =
+    handle
+        foo ()
+        bar ()
+        0
+    | add y ->
+        println "add called"
+        r = resume ()
+        println "add resume finished"
+        y + r
+
+repeat (count: Usz) (f: fn Usz [env] -> Unit can e) {Drop env e}: Unit can e =
+    for i in 0 .. count do f i
+
+effect Count =
+    count: fn Unit -> Unit
+
+// Counts once directly, then ten times from a closure called within a `for` loop
+counts (): Unit can Count =
+    count ()
+    repeat 10 fn _ -> count ()
+
+handle_count (f: once fn Unit => Unit can Count) =
+    handle
+        f ()
+        0
+    | count () ->
+        1 + resume ()
+
+main () =
+    sum_all () |> println  // 10
+    handle_count counts |> println
+
+// args: --delete-binary --no-color
+// expected stdout:
+// foo
+// add called
+// add called
+// bar
+// add called
+// add called
+// add resume finished
+// add resume finished
+// add resume finished
+// add resume finished
+// 10
+// 11
+

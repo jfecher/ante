@@ -457,7 +457,7 @@ remove (map: SeqMap k v h) (key: ref k) {Eq k e} {Drop k d} {Drop v d}: SeqMap k
 ///
 /// Runs in roughly O(1) time, though can be O(N) over the shared chain with
 /// worst-case sharing patterns.
-get (map: read SeqMap k v h) (key: ref k) {Eq k e}: Maybe (read 'map! v) can e =
+get (map: imm SeqMap k v h) (key: ref k) {Eq k e}: Maybe (imm 'map! v) can e =
     if map.data == null () then
         return None
 
@@ -476,7 +476,7 @@ get (map: read SeqMap k v h) (key: ref k) {Eq k e}: Maybe (read 'map! v) can e =
     entry = entry_at d.entries i
     if is_tombstone entry then None else Some entry.value
 
-impl extract_seqmap {Eq k e}: Extract (ref 'm SeqMap k v) (ref k) (ref (read 'm!) v) (Panic & e) with
+impl extract_seqmap {Eq k e}: Extract (ref 'm SeqMap k v) (ref k) (ref (imm 'm!) v) (Panic & e) with
     (.[]) map key =
         match get map key
         | Some value -> value

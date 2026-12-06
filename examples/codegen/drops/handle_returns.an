@@ -1,0 +1,166 @@
+// A `return` in the body or a branch of a `handle` returns from the enclosing function, dropping
+// what it owns like any other `return`
+type S = x: I32
+
+impl drop_s: Drop S Print with
+    drop s = println "drop ${s.x}"
+
+take (s: S) = println "take ${s.x}"
+
+effect Abort =
+    abort: fn I32 -> Never
+
+effect Ask =
+    ask: fn Unit -> I32
+
+// "after" is only printed if the `handle` completes
+from_body (s: S) (n: I32): I32 can Print =
+    x = handle
+        _local = S 10
+        if n == 1 then
+            take s
+            return 1
+        2
+    | abort v -> v
+    println "after"
+    x
+
+// The body diverges, so the branch decides the type of the `handle`
+from_branch (s: S) (n: I32): I32 can Print =
+    handle
+        abort n
+    | abort v ->
+        _b = S 20
+        if v == 1 then
+            take s
+            return 3
+        v
+
+// The body is suspended while the branch returns
+from_resuming_branch (n: I32): I32 can Print =
+    handle
+        ask () + 1
+    | ask () ->
+        _b = S 30
+        if n == 1 then return 5
+        resume n
+
+check (_s: ref S) (_u: I32) = ()
+
+// The temporary outside the `handle` is dropped by the `return` after it
+temporary_outside (n: I32): I32 can Print =
+    check (ref S 40) (handle (if n == 1 then return 6); 0 | abort v -> v)
+    0
+
+nested (s: S) (n: I32): I32 can Print =
+    handle
+        _outer = S 50
+        handle
+            _inner = S 51
+            for i in 0 .. 3 do
+                if i == n then
+                    take s
+                    return 7
+            ask ()
+        | ask () -> resume 1
+    | abort v -> v
+
+in_loop (n: I32): I32 can Print =
+    for i in 0 .. 3 do
+        _l = S (60 + i)
+        handle
+            if i == n then return 8
+        | abort _ -> ()
+    0
+
+// The closure owns `s` and `t`, which a `return` in its `handle` drops
+closure (s: S) (t: S) (n: I32): I32 can Print =
+    f = move fn () ->
+        handle
+            if n == 1 then
+                take s
+                return 9
+            t.x
+        | abort v -> v
+    f ()
+
+// A `return` in a loop within a branch which never resumes, within another loop. The loop
+// returning doesn't capture the branch's `resume`.
+branch_loop (s: S) (n: I32): I32 can Print =
+    for i in 0 .. 3 do
+        handle
+            abort i
+        | abort v ->
+            for j in 0 .. 3 do
+                if v + j == n then
+                    take s
+                    return v * 10 + j
+    0
+
+main () =
+    println "${from_body (S 1) 1}"
+    println "${from_body (S 2) 2}"
+    println "${from_branch (S 3) 1}"
+    println "${from_branch (S 4) 2}"
+    println "${from_resuming_branch 1}"
+    println "${from_resuming_branch 2}"
+    println "${temporary_outside 1}"
+    println "${temporary_outside 2}"
+    println "${nested (S 5) 1}"
+    println "${nested (S 6) 7}"
+    println "${in_loop 1}"
+    println "${closure (S 7) (S 8) 1}"
+    println "${closure (S 9) (S 10) 2}"
+    println "${branch_loop (S 11) 3}"
+    println "${branch_loop (S 12) 9}"
+
+// args: --delete-binary --no-color
+// expected stdout:
+// take 1
+// drop 1
+// drop 10
+// 1
+// drop 10
+// after
+// drop 2
+// 2
+// take 3
+// drop 3
+// drop 20
+// 3
+// drop 20
+// drop 4
+// 2
+// drop 30
+// 5
+// drop 30
+// 3
+// drop 40
+// 6
+// drop 40
+// 0
+// take 5
+// drop 5
+// drop 51
+// drop 50
+// 7
+// drop 51
+// drop 50
+// drop 6
+// 1
+// drop 60
+// drop 61
+// 8
+// take 7
+// drop 7
+// drop 8
+// 9
+// drop 10
+// drop 9
+// 10
+// take 11
+// drop 11
+// 12
+// drop 12
+// 0
+

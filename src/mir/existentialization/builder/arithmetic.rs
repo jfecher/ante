@@ -2,9 +2,14 @@
 //! prologue, reusing an earlier identical result.
 
 use crate::mir::{
-    Instruction, IntConstant, Type, Value,
-    existentialization::{builder::FunctionBuilder, types::usz},
+    BinaryOp, IntConstant, Prim, Type, UnaryOp, Value, edit, existentialization::builder::FunctionBuilder,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Operator {
+    Binary(BinaryOp),
+    Unary(UnaryOp),
+}
 
 /// A `Usz` or `U64` known either at compile time or only at runtime
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -14,26 +19,30 @@ pub(crate) enum Op {
 }
 
 impl FunctionBuilder<'_> {
-    pub(super) fn binary(
-        &mut self, a: Op, b: Op, fold: fn(u64, u64) -> u64, instruction: fn(Value, Value) -> Instruction, typ: Type,
-    ) -> Op {
+    pub(super) fn binary(&mut self, a: Op, b: Op, fold: fn(u64, u64) -> u64, operator: BinaryOp, typ: Type) -> Op {
         match (a, b) {
             (Op::Const(a), Op::Const(b)) => Op::Const(fold(a, b)),
             _ => {
                 let (a, b) = (word_value(a, &typ), word_value(b, &typ));
-                let instruction = instruction(a, b);
-                Op::Value(self.arithmetic_in_prologue(instruction, a, b, typ))
+                Op::Value(self.binary_in_prologue(operator, a, b, typ))
             },
         }
     }
 
+    fn binary_in_prologue(&mut self, operator: BinaryOp, a: Value, b: Value, typ: Type) -> Value {
+        self.pure_in_prologue((Operator::Binary(operator), a, b), Prim::Binary(operator, a, b), typ)
+    }
+
+    fn unary_in_prologue(&mut self, operator: UnaryOp, value: Value, typ: Type) -> Value {
+        self.pure_in_prologue((Operator::Unary(operator), value, value), Prim::Unary(operator, value), typ)
+    }
+
     /// Emit pure arithmetic into the prologue, reusing an earlier identical result
-    fn arithmetic_in_prologue(&mut self, instruction: Instruction, a: Value, b: Value, typ: Type) -> Value {
-        let key = (std::mem::discriminant(&instruction), a, b);
+    fn pure_in_prologue(&mut self, key: (Operator, Value, Value), prim: Prim, typ: Type) -> Value {
         if let Some(result) = self.cache.arithmetic.get(&key) {
             return *result;
         }
-        let result = self.emit_prologue(instruction, typ);
+        let result = self.emit_prologue(prim, typ);
         self.cache.arithmetic.insert(key, result);
         result
     }
@@ -41,25 +50,25 @@ impl FunctionBuilder<'_> {
     pub(crate) fn add(&mut self, a: Op, b: Op) -> Op {
         match (a, b) {
             (Op::Const(0), other) | (other, Op::Const(0)) => other,
-            _ => self.binary(a, b, u64::wrapping_add, Instruction::AddInt, usz()),
+            _ => self.binary(a, b, u64::wrapping_add, BinaryOp::AddInt, Type::USZ),
         }
     }
 
     pub(super) fn mul(&mut self, a: Op, b: Op) -> Op {
         match (a, b) {
             (Op::Const(1), other) | (other, Op::Const(1)) => other,
-            _ => self.binary(a, b, u64::wrapping_mul, Instruction::MulInt, usz()),
+            _ => self.binary(a, b, u64::wrapping_mul, BinaryOp::MulInt, Type::USZ),
         }
     }
 
     pub(super) fn sub(&mut self, a: Op, b: Op) -> Op {
-        self.binary(a, b, u64::wrapping_sub, Instruction::SubInt, usz())
+        self.binary(a, b, u64::wrapping_sub, BinaryOp::SubInt, Type::USZ)
     }
 
     fn and(&mut self, a: Op, b: Op) -> Op {
         match (a, b) {
             (Op::Const(0), _) | (_, Op::Const(0)) => Op::Const(0),
-            _ => self.binary(a, b, |a, b| a & b, Instruction::BitwiseAnd, usz()),
+            _ => self.binary(a, b, |a, b| a & b, BinaryOp::BitwiseAnd, Type::USZ),
         }
     }
 
@@ -67,20 +76,18 @@ impl FunctionBuilder<'_> {
         match (a, b) {
             (Op::Const(0), other) | (other, Op::Const(0)) => other,
             _ if a == b => a,
-            _ => self.binary(a, b, |a, b| a | b, Instruction::BitwiseOr, usz()),
+            _ => self.binary(a, b, |a, b| a | b, BinaryOp::BitwiseOr, Type::USZ),
         }
     }
 
     fn xor(&mut self, a: Op, b: Op) -> Op {
-        self.binary(a, b, |a, b| a ^ b, Instruction::BitwiseXor, usz())
+        self.binary(a, b, |a, b| a ^ b, BinaryOp::BitwiseXor, Type::USZ)
     }
 
     fn not(&mut self, a: Op) -> Op {
         match a {
             Op::Const(n) => Op::Const(!n),
-            Op::Value(value) => {
-                Op::Value(self.arithmetic_in_prologue(Instruction::BitwiseNot(value), value, value, usz()))
-            },
+            Op::Value(value) => Op::Value(self.unary_in_prologue(UnaryOp::BitwiseNot, value, Type::USZ)),
         }
     }
 
@@ -102,8 +109,8 @@ impl FunctionBuilder<'_> {
             (Op::Const(a), Op::Const(b)) => Op::Const(if a < b { u64::MAX } else { 0 }),
             _ => {
                 let (a, b) = (usz_value(a), usz_value(b));
-                let less = self.arithmetic_in_prologue(Instruction::LessUnsigned(a, b), a, b, Type::BOOL);
-                let less = self.arithmetic_in_prologue(Instruction::ZeroExtend(less), less, less, usz());
+                let less = self.binary_in_prologue(BinaryOp::LessUnsigned, a, b, Type::BOOL);
+                let less = self.unary_in_prologue(UnaryOp::ZeroExtend, less, Type::USZ);
                 self.sub(Op::Const(0), Op::Value(less))
             },
         }
@@ -131,7 +138,7 @@ impl FunctionBuilder<'_> {
 
 pub(crate) fn usz_value(op: Op) -> Value {
     match op {
-        Op::Const(n) => Value::Integer(IntConstant::Usz(n as usize)),
+        Op::Const(n) => edit::usz(n as usize),
         Op::Value(value) => value,
     }
 }
@@ -145,5 +152,5 @@ pub(super) fn u64_value(op: Op) -> Value {
 
 /// A word of a type info or type info table, whose type is either `usz` or `u64`
 pub(super) fn word_value(word: Op, typ: &Type) -> Value {
-    if *typ == usz() { usz_value(word) } else { u64_value(word) }
+    if *typ == Type::USZ { usz_value(word) } else { u64_value(word) }
 }

@@ -7,6 +7,16 @@ impl drop_r: Drop R Print with
 
 take (r: R) = println "take ${r.x}"
 
+// The drop's `Print` reaches the rows of the `while`, the `for` around it, and the `handle`
+// which `return` is lowered to
+find (n: I32): I32 can Print =
+    for i in 0 .. 10 do
+        while true do
+            _r = R (30 + i)
+            if i == n then return i
+            break
+    -1
+
 main () =
     var i = 0
     while i < 5 do
@@ -30,6 +40,7 @@ main () =
             take r
             continue
         println "kept ${r.x}"
+    println (find 2)
     println "end"
 
 // args: --delete-binary --no-color
@@ -50,5 +61,9 @@ main () =
 // drop 20
 // kept 21
 // drop 21
+// drop 30
+// drop 31
+// drop 32
+// 2
 // end
 

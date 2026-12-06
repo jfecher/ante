@@ -38,16 +38,16 @@ main () =
 // 
 // (filter: fn (fn Unit [_] -> Unit can Emit a) (fn a [_] -> Bool can e) {Copy a} -> (fn Unit [(fn Unit [_] -> Unit can Emit a), (fn a [_] -> Bool can e)] -> Unit can Emit a, e) is pure) (stream: fn Unit [_] -> Unit can Emit a) (predicate: fn a [_] -> Bool can e) {(_: Copy a)} = move fn () [(stream: fn Unit [_] -> Unit can Emit a), (predicate: fn a [_] -> Bool can e)] can Emit a, e ->
 //     handle fn () [(stream: fn Unit [_] -> Unit can Emit a)] -> (stream: fn Unit [_] -> Unit can Emit a) ()
-//     | (emit: fn a -> Unit can Emit a) (x: a) -> fn (x: a) (resume: fn Unit [ResumeEnv] -> Unit is pure) [(predicate: fn a [_] -> Bool can e)] ->
+//     | (emit: fn a -> Unit can Emit a) (x: a) -> fn (x: a) (resume: once fn Unit [ResumeEnv] -> Unit is pure) [(predicate: fn a [_] -> Bool can e)] ->
 //         if (predicate: fn a [_] -> Bool can e) (x: a) then 
 //             (emit: fn a -> Unit can Emit a) (x: a)
-//         (resume: fn Unit [ResumeEnv] -> Unit is pure) ()
+//         (resume: once fn Unit [ResumeEnv] -> Unit is pure) ()
 // 
 // (for_: fn (once fn Unit [_] -> Unit can Emit a) (fn a [env] -> Unit can _) {Drop env e} -> Unit can e, _) (stream: once fn Unit [_] -> Unit can Emit a) (f: fn a [env] -> Unit can _) {(_: Drop env e)} =
 //     handle fn () [(stream: once fn Unit [_] -> Unit can Emit a)] -> (stream: once fn Unit [_] -> Unit can Emit a) ()
-//     | (emit: fn a -> Unit can Emit a) (x: a) -> fn (x: a) (resume: fn Unit [ResumeEnv] -> Unit is pure) [(f: fn a [env] -> Unit can _)] ->
+//     | (emit: fn a -> Unit can Emit a) (x: a) -> fn (x: a) (resume: once fn Unit [ResumeEnv] -> Unit is pure) [(f: fn a [env] -> Unit can _)] ->
 //         (f: fn a [env] -> Unit can _) (x: a)
-//         (resume: fn Unit [ResumeEnv] -> Unit is pure) ()
+//         (resume: once fn Unit [ResumeEnv] -> Unit is pure) ()
 // 
 // (main: fn Unit -> Unit can Print) () =
 //     (stream: fn Unit [(fn Unit -> Unit can Emit U32), (fn U32 -> Bool is pure)] -> Unit can Emit U32) = (filter: fn (fn Unit -> Unit can Emit U32) (fn U32 -> Bool is pure) {Copy U32 copy_u32} -> (fn Unit [(fn Unit -> Unit can Emit U32), (fn U32 -> Bool is pure)] -> Unit can Emit U32) is pure) (fn (_: Unit) -> (iota: fn U32 -> Unit can Emit U32) 10) (fn (_1: U32) -> (%%: fn U32 U32 {Mod U32 mod_u32} {Eq U32 pure eq_u32} {Cast U8 U32 pure cast_u8_u32} {Copy U32 copy_u32} -> Bool is pure) (_1: U32) 2 {(mod_u32: Mod U32 mod_u32)} {(eq_u32: Eq U32 pure eq_u32)} {(cast_u8_u32: Cast U8 U32 pure cast_u8_u32)} {(copy_u32: Copy U32 copy_u32)}) {(copy_u32: Copy U32 copy_u32)}

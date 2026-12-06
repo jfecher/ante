@@ -1,4 +1,3 @@
-import Std.Collections.Vec
 
 type Resource = id: I32
 
@@ -64,31 +63,31 @@ impl drop_resource: Drop Resource pure with
 // args: --check --no-color
 // expected exit status: 1
 // expected stderr:
-// examples/typechecking/affine_loops.an:10:17
-//  9 |     for _i in 0..3 do
+// examples/typechecking/affine_loops.an:9:17
+//  8 |     for _i in 0..3 do
 //    |         // error: Cannot move r1 in a for loop because it may be executed multiple times
-// 10 |         consume r1
+//  9 |         consume r1
 //    |                 ^^
 // 
-// examples/typechecking/affine_loops.an:13:17
-// 12 |     while false do
+// examples/typechecking/affine_loops.an:12:17
+// 11 |     while false do
 //    |         // error: Cannot move r2 in a while loop because it may be executed multiple times
-// 13 |         consume r2
+// 12 |         consume r2
 //    |                 ^^
 // 
-// examples/typechecking/affine_loops.an:49:17
-// 48 |     for _i in 0..3 do
+// examples/typechecking/affine_loops.an:48:17
+// 47 |     for _i in 0..3 do
 //    |         // error: Cannot move r in a for loop because it may be executed multiple times
-// 49 |         consume r
+// 48 |         consume r
 //    |                 ^
-// 50 |         break
+// 49 |         break
 // 
-// examples/typechecking/affine_loops.an:55:17
-// 54 |     while
+// examples/typechecking/affine_loops.an:54:17
+// 53 |     while
 //    |         // error: Cannot move r in a while loop because it may be executed multiple times
-// 55 |         consume r
+// 54 |         consume r
 //    |                 ^
-// 56 |         false
+// 55 |         false
 // 
 // Found 4 errors and 0 warnings
 

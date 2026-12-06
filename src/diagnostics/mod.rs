@@ -204,6 +204,10 @@ pub enum Diagnostic {
     ParserComplexImplItemName {
         location: Location,
     },
+    /// A once marker in front of a declaration which is not an effect operation
+    ParserOnceOutsideEffect {
+        location: Location,
+    },
     TypeMustBeKnownMemberAccess {
         location: Location,
     },
@@ -439,6 +443,17 @@ pub enum Diagnostic {
         location: Location,
         declared_at: Location,
     },
+    /// A resume leaves the function or handle whose handlers the code it resumes relies on
+    ResumeOutlivesHandlers {
+        location: Location,
+        handle: Location,
+    },
+    /// The resume of an operation without a once marker is used other than by calling it directly
+    /// in its handler branch
+    ResumeUsedAsValue {
+        operation: String,
+        location: Location,
+    },
 }
 
 /// Which construct's body was just parsed when a confusing trailing operator
@@ -590,6 +605,9 @@ impl Diagnostic {
             },
             Diagnostic::ParserComplexImplItemName { location: _ } => {
                 "Impl item names should only be a single identifier".to_string()
+            },
+            Diagnostic::ParserOnceOutsideEffect { location: _ } => {
+                format!("Only an operation of an effect can be declared {}", color_keyword("once"))
             },
             Diagnostic::ExpectedPathForImport { .. } => {
                 "Imports paths should have at least 2 components (e.g. `Foo.Bar`), otherwise nothing gets imported"
@@ -1009,6 +1027,19 @@ impl Diagnostic {
                     "This operator looks like it is in the {kind}, but it is actually part of the outer expression. Use parentheses to avoid confusion"
                 )
             },
+            Diagnostic::ResumeUsedAsValue { operation, location: _ } => {
+                format!(
+                    "{} can only be called directly in its handler branch unless {operation} is declared {}",
+                    color_keyword("resume"),
+                    color_keyword("once"),
+                )
+            },
+            Diagnostic::ResumeOutlivesHandlers { .. } => {
+                format!(
+                    "This holds a {} which would outlive the handlers of the effects it resumes into",
+                    color_keyword("resume"),
+                )
+            },
             Diagnostic::EscapingReference { name, location: _, declared_at: _ } => {
                 if let Some(name) = name {
                     format!("This reference to {} outlives its scope", color_name(name))
@@ -1026,6 +1057,7 @@ impl Diagnostic {
             | Diagnostic::LexerWarning { location, .. }
             | Diagnostic::ParserExpected { location, .. }
             | Diagnostic::ParserComplexImplItemName { location, .. }
+            | Diagnostic::ParserOnceOutsideEffect { location, .. }
             | Diagnostic::ExpectedPathForImport { location }
             | Diagnostic::NameAlreadyInScope { second_location: location, .. }
             | Diagnostic::ImportedNameAlreadyInScope { second_location: location, .. }
@@ -1109,6 +1141,8 @@ impl Diagnostic {
             | Diagnostic::AssignThroughImmutableReference { location, .. }
             | Diagnostic::MutableReferenceToImmutable { location, .. }
             | Diagnostic::ConfusingOperatorAfterBody { operator_location: location, .. }
+            | Diagnostic::ResumeUsedAsValue { location, .. }
+            | Diagnostic::ResumeOutlivesHandlers { location, .. }
             | Diagnostic::EscapingReference { location, .. } => location,
         }
     }
@@ -1174,6 +1208,15 @@ impl Diagnostic {
             },
             Diagnostic::DuplicateField { first_location, .. } => {
                 Some((first_location, "Originally used here".to_string()))
+            },
+            Diagnostic::ResumeOutlivesHandlers { handle, .. } => {
+                let note = format!(
+                    "this {} performs other effects, so its {} has to stay within the function or {} handling them",
+                    color_keyword("handle"),
+                    color_keyword("resume"),
+                    color_keyword("handle"),
+                );
+                Some((handle, note))
             },
             Diagnostic::EscapingReference { name, declared_at, .. } => {
                 let message = if let Some(name) = name {

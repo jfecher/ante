@@ -20,7 +20,11 @@ main () =
 
 use y = Std.Mem.forget y
 
-// args: -east-t --no-color
+move_capture (x: a) {Copy a} =
+    y = move fn () -> x
+    y
+
+// args: -e ast-t --no-color
 // expected stdout:
 // (main: fn Unit -> Unit is pure) () =
 //     (a: I32) = 1
@@ -40,4 +44,8 @@ use y = Std.Mem.forget y
 //     (_: Unit) = (captures_nested: fn I32 [ref 'a I32] -> Unit is pure) 0
 // 
 // (use: fn _ -> Unit is pure) (y: _) = (Std.Mem.forget: fn _ -> Unit is pure) (y: _)
+// 
+// (move_capture: fn a {Copy a} -> (fn Unit [a] -> a is pure) is pure) (x: a) {(_: Copy a)} =
+//     (y: fn Unit [a] -> a is pure) () [(x: a)] = (x: a)
+//     (y: fn Unit [a] -> a is pure)
 

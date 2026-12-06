@@ -1,6 +1,7 @@
 //! Type infos, the `(size, align, id)` of a type, and the type info tables passed to callees. Type
 //! ids hash a type's structure so every definition computes the same id for the same type.
 
+use crate::mir::TypeKind;
 use std::{hash::BuildHasher, sync::Arc};
 
 use rustc_hash::FxBuildHasher;
@@ -9,7 +10,7 @@ use crate::{
     iterator_extensions::mapvec,
     lexer::token::IntegerKind,
     mir::{
-        DefinitionId, Instruction, Type, Value,
+        BinaryOp, DefinitionId, Prim, Type, Value,
         existentialization::{
             builder::{
                 At, FunctionBuilder, Op,
@@ -41,9 +42,9 @@ impl FunctionBuilder<'_> {
 
     /// The size, alignment, and id of `typ`
     pub(super) fn type_info_ops(&mut self, typ: &Type) -> [Op; 3] {
-        let (size, align) = match typ {
-            Type::U32(length) => (Op::Const(*length as u64), Op::Const(1)),
-            Type::Generic(generic) => self.generic_size_align(generic.0),
+        let (size, align) = match typ.kind() {
+            TypeKind::U32(length) => (Op::Const(*length as u64), Op::Const(1)),
+            TypeKind::Generic(generic) => self.generic_size_align(generic.0),
             _ => {
                 let layout = self.layout(typ);
                 (layout.size, self.add(layout.align_mask, Op::Const(1)))
@@ -59,15 +60,15 @@ impl FunctionBuilder<'_> {
         }
         let [size, align, id] = self.type_info_ops(typ);
         let fields = vec![usz_value(size), usz_value(align), u64_value(id)];
-        let info = self.emit_prologue(Instruction::MakeTuple(fields), type_info_type());
-        self.cache.type_infos.insert(typ.clone(), info);
+        let info = self.emit_prologue(Prim::MakeTuple(fields), type_info_type());
+        self.cache.type_infos.insert(*typ, info);
         info
     }
 
     fn combine(&mut self, hash: Op, value: Op) -> Op {
         let u64_type = Type::int(IntegerKind::U64);
-        let mixed = self.binary(hash, value, |a, b| a ^ b, Instruction::BitwiseXor, u64_type.clone());
-        self.binary(mixed, Op::Const(TYPE_ID_PRIME), u64::wrapping_mul, Instruction::MulInt, u64_type)
+        let mixed = self.binary(hash, value, |a, b| a ^ b, BinaryOp::BitwiseXor, u64_type);
+        self.binary(mixed, Op::Const(TYPE_ID_PRIME), u64::wrapping_mul, BinaryOp::MulInt, u64_type)
     }
 
     fn combine_all<'t>(&mut self, seed: u64, types: impl IntoIterator<Item = &'t Type>) -> Op {
@@ -84,20 +85,22 @@ impl FunctionBuilder<'_> {
         if let Some(id) = self.cache.type_ids.get(typ) {
             return *id;
         }
-        let id = match typ {
-            Type::Generic(generic) => Op::Value(self.generic_word(generic.0, 2)),
-            Type::Primitive(primitive) => Op::Const(FxBuildHasher.hash_one(primitive)),
-            Type::U32(n) => self.combine(Op::Const(1), Op::Const(*n as u64)),
-            Type::Evidence(_) => unreachable!("evidence is lowered to tuples before existentialization"),
-            Type::Tuple(fields) => self.combine_all(3 ^ fields.len() as u64, fields.iter()),
-            Type::Union(variants) => self.combine_all(4 ^ variants.len() as u64, variants.iter()),
-            Type::Array { length, element } => self.combine_all(5 ^ 2, [&**length, &**element]),
-            Type::Function(function) => {
+        let id = match typ.kind() {
+            TypeKind::Generic(generic) => Op::Value(self.generic_word(generic.0, 2)),
+            TypeKind::Primitive(primitive) => Op::Const(FxBuildHasher.hash_one(primitive)),
+            TypeKind::U32(n) => self.combine(Op::Const(1), Op::Const(*n as u64)),
+            TypeKind::Evidence(_) => unreachable!("evidence is lowered to tuples before existentialization"),
+            TypeKind::Tuple(fields) => self.combine_all(3 ^ fields.len() as u64, fields.iter()),
+            TypeKind::Union(variants) => self.combine_all(4 ^ variants.len() as u64, variants.iter()),
+            TypeKind::Array { length, element } => self.combine_all(5 ^ 2, [length, element]),
+            TypeKind::Function(function) => {
                 let types = function.parameters.iter().chain([&function.environment, &function.return_type]);
                 self.combine_all(6 ^ (function.parameters.len() as u64 + 2), types)
             },
+            TypeKind::Named(named) => self.combine_all(7 ^ ((named.id.0 as u64) << 8), named.args.iter()),
+            TypeKind::Apply(..) => unreachable!("type constructor generics are specialized before existentialization"),
         };
-        self.cache.type_ids.insert(typ.clone(), id);
+        self.cache.type_ids.insert(*typ, id);
         id
     }
 
@@ -125,8 +128,8 @@ impl FunctionBuilder<'_> {
         }
         for key in keys {
             let key = bindings.substitute(key);
-            let (layout, offsets) = match &key {
-                Type::Tuple(_) | Type::Function(_) => self.tuple_layout(&key),
+            let (layout, offsets) = match &key.kind() {
+                TypeKind::Tuple(_) | TypeKind::Function(_) | TypeKind::Named(_) => self.tuple_layout(&key),
                 _ => (self.layout(&key), Arc::new(Vec::new())),
             };
             words.extend([layout.size, layout.align_mask]);
@@ -140,9 +143,9 @@ impl FunctionBuilder<'_> {
         let fields = mapvec(words.iter().zip(&table.fields), |(word, typ)| word_value(*word, typ));
         let metadata = if words.iter().all(|word| matches!(word, Op::Const(_))) {
             let global = self.shared.static_table(Type::tuple(table.fields), fields);
-            self.emit_prologue(Instruction::GlobalAddress(global), Type::POINTER)
+            self.emit_prologue(Prim::GlobalAddress(global), Type::POINTER)
         } else {
-            let slot = self.emit_prologue(Instruction::StackAllocUninit(Type::tuple(table.fields)), Type::POINTER);
+            let slot = self.emit_prologue(Prim::StackAllocUninit(Type::tuple(table.fields)), Type::POINTER);
             for (field, offset) in fields.into_iter().zip(table.offsets) {
                 self.store_word_at(At::Prologue, slot, Op::Const(offset.into()), field);
             }

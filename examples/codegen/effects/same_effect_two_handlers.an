@@ -1,0 +1,157 @@
+// `Give a` and `Give b` are handled by different handlers, even when `a` and `b` are the same type
+effect Give a =
+    give: fn a -> Unit
+
+both (f: once fn Unit => Unit can Give a, Give b): Unit can Give a, Give b =
+    f ()
+
+both_recursive (f: once fn Unit => Unit can Give a, Give b) (k: I32): Unit can Give a, Give b =
+    if k > 0 then both_recursive f (k - 1) else f ()
+
+inlined (x: a) (y: b) (n: I32) {Copy a} {Copy b}: Unit can Print =
+    if n > 0 then inlined x y (n - 1)
+    else
+        handle
+            handle both do (give x; give y)
+            | give (_: a) ->
+                println "inner"
+                resume ()
+                println "after inner"
+        | give (_: b) ->
+            println "outer"
+            resume ()
+            println "after outer"
+
+not_inlined (x: a) (y: b) (n: I32) {Copy a} {Copy b}: Unit can Print =
+    if n > 0 then not_inlined x y (n - 1)
+    else
+        handle
+            handle both_recursive (do give x; give y) 0
+            | give (_: a) ->
+                println "inner"
+                resume ()
+                println "after inner"
+        | give (_: b) ->
+            println "outer"
+            resume ()
+            println "after outer"
+
+tail_resumes (x: a) (y: b) (n: I32) {Copy a} {Copy b}: Unit can Print =
+    if n > 0 then tail_resumes x y (n - 1)
+    else
+        handle
+            handle both do (give x; give y)
+            | give (_: a) ->
+                println "inner"
+                resume ()
+        | give (_: b) ->
+            println "outer"
+            resume ()
+
+aliasing () =
+    inlined 1u8 2i32 0
+    inlined 1u8 2u8 0
+    not_inlined 1u8 2i32 0
+    not_inlined 1u8 2u8 0
+    tail_resumes 1u8 2i32 0
+    tail_resumes 1u8 2u8 0
+
+// Which handler an effect reaches is decided where it is written and
+// does not take into account what any type variables will dynamically
+// be instantiated to in monomorphization.
+
+// Performs its own effects in the order of its type parameters
+own (x: a) (y: b): Unit can Give a, Give b =
+    give x
+    give y
+
+// `own`'s type parameters are bound in the other order here
+swapped (x: a) (y: b) {Copy a} {Copy b}: Unit can Print =
+    handle
+        handle own y x
+        | give (_: a) ->
+            println "a"
+            resume ()
+    | give (_: b) ->
+        println "b"
+        resume ()
+
+takes (f: fn Unit -> Unit can Give I32, Give U8): Unit can Give I32, Give U8 = f ()
+
+other_order (): Unit can Give U8, Give I32 =
+    give 1u8
+    give 2i32
+
+static_slots () =
+    swapped 1u8 2i32
+    swapped 1u8 2u8
+
+    handle
+        handle takes other_order
+        | give (_: U8) ->
+            println "u8"
+            resume ()
+    | give (_: I32) ->
+        println "i32"
+        resume ()
+
+// The surface arguments force `a := U8, b := I32`. Sorting row entries by their full type
+// would order the generic view `Give a, Give b` but the instantiated view `Give I32, Give U8`,
+// silently flipping which capability sits where in the evidence.
+both_typed (_x: a) (_y: b) {Copy a} {Copy b} (f: fn Unit -> Unit can Give a, Give b): Unit can Give a, Give b =
+    f ()
+
+take_u8 (_v: U8): Unit = ()
+take_i32 (_v: I32): Unit = ()
+
+different_args () =
+    handle
+        handle
+            both_typed 1u8 2i32 fn () ->
+                give 3u8
+                give 4i32
+        | give v ->
+            take_i32 v
+            println "i32"
+            resume ()
+    | give v ->
+        take_u8 v
+        println "u8"
+        resume ()
+
+main () =
+    aliasing ()
+    static_slots ()
+    different_args ()
+
+// args: --delete-binary --no-color
+// expected stdout:
+// inner
+// outer
+// after inner
+// after outer
+// inner
+// outer
+// after inner
+// after outer
+// inner
+// outer
+// after inner
+// after outer
+// inner
+// outer
+// after inner
+// after outer
+// inner
+// outer
+// inner
+// outer
+// b
+// a
+// b
+// a
+// u8
+// i32
+// u8
+// i32
+

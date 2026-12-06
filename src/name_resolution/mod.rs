@@ -853,6 +853,7 @@ impl<'local, 'inner> Resolver<'local, 'inner> {
             },
             Expr::Quoted(_) => (),
             Expr::Return(return_) => self.resolve_expr(return_.expression),
+            Expr::ReturnPoint(point) => self.resolve_expr(point.body),
             Expr::Assignment(assignment) => {
                 // Mutability of the lhs is left to the type checker to check
                 self.resolve_expr(assignment.lhs);
@@ -1054,7 +1055,7 @@ impl<'local, 'inner> Resolver<'local, 'inner> {
     ///      resolves names through alt 0's NameIds (the canonical ones).
     ///   3. Re-link the NameIds declared by alternatives 1+ so their origin points back to
     ///      alt 0's canonical NameId. This is what makes pattern-derived let-bindings (which
-    ///      MIR resolves via `name_origin`) land in the same storage location regardless of
+    ///      the Mir builder resolves via `name_origin`) land in the same storage location regardless of
     ///      which alternative matched at runtime.
     fn declare_names_in_or_pattern(
         &mut self, alts: &[PatternId], declare_type_vars: bool, allow_type_based_resolution: bool, check_unused: bool,
@@ -1096,7 +1097,7 @@ impl<'local, 'inner> Resolver<'local, 'inner> {
             scope.insert(name.clone(), *name_id);
         }
 
-        // Re-link non-canonical NameIds so MIR sees a single canonical storage location.
+        // Re-link non-canonical NameIds so the Mir builder sees a single canonical storage location.
         for alt_names in others {
             for (name, alt_id) in alt_names {
                 if let Some(canon_id) = canonical.get(name) {

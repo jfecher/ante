@@ -1,0 +1,203 @@
+// A `return` in a loop drops what the function still owns at that `return`, like any other
+// `return`, even what the loop never mentions.
+type S = x: I32
+
+impl drop_s: Drop S Print with
+    drop s = println "drop ${s.x}"
+
+take (s: S) = println "take ${s.x}"
+
+moves_before_return (s: S) (n: I32): I32 can Print =
+    for i in 0 .. 3 do
+        if i == n then
+            take s
+            return 1
+        if i == 2 then return 2
+    0
+
+while_return (s: S) (t: S) (n: I32): I32 can Print =
+    var i = 0
+    while i < 3 do
+        if i == n then
+            take s
+            return 1
+        i += 1
+    take t
+    0
+
+return_in_condition (s: S): I32 can Print =
+    var i = 0
+    while (if s.x == i then return 2 else i < 3) do
+        if i == 1 then
+            take s
+            return 1
+        i += 1
+    0
+
+nested (s: S) (t: S) (n: I32): I32 can Print =
+    for i in 0 .. 2 do
+        _u = S (100 + i)
+        for j in 0 .. 2 do
+            if i == n and j == 1 then
+                take s
+                return 1
+    take t
+    0
+
+// The condition never mentions `s` but must still drop it
+condition_drops_unmentioned (s: S): I32 can Print =
+    var i = 0
+    while (if i > 1 then return 2 else i < 3) do
+        if i == 7 then
+            take s
+            return 1
+        i += 1
+    0
+
+check (_s: ref S) (_u: Unit) = ()
+
+// The temporary `S 50` outlives the loop, so the `return` drops it after leaving the loop
+temporary_outside (n: I32): I32 can Print =
+    check (ref S 50) (for i in 0 .. 3 do if i == n then return 1)
+    0
+
+// The closure owns `s` and `t`, which a `return` in its loop drops
+closure_captures (s: S) (t: S) (n: I32): I32 can Print =
+    f = move fn () ->
+        for i in 0 .. 3 do
+            if i == n then
+                take s
+                return 1
+        t.x
+    f ()
+
+// The `Drop` impl of `_x` is a parameter, which the loop must capture to drop `_x`
+generic (_x: t) {Drop t e} (n: I32): I32 can e =
+    for i in 0 .. 3 do
+        if i == n then return 1
+    0
+
+reassigned (n: I32): I32 can Print =
+    var v = S 60
+    for i in 0 .. 3 do
+        if i == n then return 1
+        v := S (61 + i)
+    0
+
+zero (_s: ref S): I32 = 0
+
+// The temporary `S 70` is evaluated before the loop, so the `return` after the loop drops it
+temporary_iterable (n: I32): I32 can Print =
+    for i in zero (ref S 70) .. 3 do
+        if i == n then return 1
+    0
+
+// The closure moves `s` within its loop, so it owns `s` even though it isn't a `move` closure
+implicit_closure_captures (s: S) (n: I32): I32 can Print =
+    f = fn () ->
+        for i in 0 .. 3 do
+            if i == n then
+                take s
+                return 1
+        0
+    f ()
+
+// A `return` in the iterable of an inner loop runs within the inner loop's return point but not
+// within its body, so it reaches the outer loop's return point through the inner one
+in_iterable (n: I32): I32 can Print =
+    _a = S 90
+    for i in 0 .. 3 do
+        _b = S (91 + i)
+        for j in 0 .. (if i == n then return 1 else 2) do
+            if j == 5 then return 2
+    0
+
+main () =
+    println "${moves_before_return (S 1) 0}"
+    println "${moves_before_return (S 2) 5}"
+    println "${while_return (S 10) (S 11) 1}"
+    println "${while_return (S 12) (S 13) 7}"
+    println "${return_in_condition (S 0)}"
+    println "${return_in_condition (S 7)}"
+    println "${nested (S 20) (S 21) 1}"
+    println "${nested (S 22) (S 23) 7}"
+    println "${condition_drops_unmentioned (S 30)}"
+    println "${temporary_outside 1}"
+    println "${temporary_outside 5}"
+    println "${closure_captures (S 40) (S 41) 1}"
+    println "${closure_captures (S 42) (S 43) 5}"
+    println "${generic (S 50) 1}"
+    println "${generic (S 51) 5}"
+    println "${reassigned 1}"
+    println "${temporary_iterable 1}"
+    println "${temporary_iterable 7}"
+    println "${implicit_closure_captures (S 80) 1}"
+    println "${implicit_closure_captures (S 81) 7}"
+    println "${in_iterable 1}"
+
+// args: --delete-binary --no-color
+// expected stdout:
+// take 1
+// drop 1
+// 1
+// drop 2
+// 2
+// take 10
+// drop 10
+// drop 11
+// 1
+// take 13
+// drop 13
+// drop 12
+// 0
+// drop 0
+// 2
+// take 7
+// drop 7
+// 1
+// drop 100
+// take 20
+// drop 20
+// drop 101
+// drop 21
+// 1
+// drop 100
+// drop 101
+// take 23
+// drop 23
+// drop 22
+// 0
+// drop 30
+// 2
+// drop 50
+// 1
+// drop 50
+// 0
+// take 40
+// drop 40
+// drop 41
+// 1
+// drop 43
+// drop 42
+// 43
+// drop 50
+// 1
+// drop 51
+// 0
+// drop 60
+// drop 61
+// 1
+// drop 70
+// 1
+// drop 70
+// 0
+// take 80
+// drop 80
+// 1
+// drop 81
+// 0
+// drop 91
+// drop 92
+// drop 90
+// 1
+

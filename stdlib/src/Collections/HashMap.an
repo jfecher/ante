@@ -1,6 +1,8 @@
 import Std.C.calloc, free
-import Std.Hash.type
+import Std.Hash.type, fibonacci_multiplier
 import Std.Mem.Type, null, ref_to_ptr, forget
+import Std.Bitwise.Bitwise, shr, bitwise_u64
+import Std.Num.wrapping_mul, wrapping_u64
 
 export HashMap, Entry, empty, of, clear, resize, should_resize,
     insert, insert_with, get_entry, get, contains, remove, len,
@@ -14,6 +16,7 @@ export HashMap, Entry, empty, of, clear, resize, should_resize,
 type HashMap k v (h = _) =
     hasher: Hash k h
     len: Usz
+    tombstones: Usz
     capacity: Usz
     entries: Ptr (Entry k v)
 
@@ -31,7 +34,7 @@ is_empty (m: ref HashMap k v): Bool = m.len == 0
 
 /// Create a new, empty HashMap
 /// This will not allocate until the first entry is inserted.
-empty () {hasher: Hash k h}: HashMap k v h = HashMap hasher 0 0 (null ())
+empty () {hasher: Hash k h}: HashMap k v h = HashMap hasher 0 0 0 (null ())
 
 /// Create a HashMap containing each `k, v` pair from the given stream.
 of (stream: s) {Stream s (k, v) e} {Hash k h} {Eq k e} {Drop k d} {Drop v d}: HashMap k v h can Panic, e, d =
@@ -52,39 +55,48 @@ clear (map: mut HashMap k v) {Drop k d} {Drop v d}: Unit can d, Mutate 'map =
             entry.occupied := false
             entry.tombstone := false
         map.len := 0usz
+        map.tombstones := 0
 
 resize (map: mut HashMap k v) (new_capacity: Usz) {Eq k e}: Unit can Panic, e, Mutate 'map =
     if new_capacity > map.capacity then
-        new_memory = calloc new_capacity (size_of (MkType : Type (Entry k v)))
+        rehash map new_capacity
 
-        if new_memory == null () then
-            panic "Ran out of memory while resizing HashMap"
+rehash (map: mut HashMap k v) (new_capacity: Usz) {Eq k e}: Unit can Panic, e, Mutate 'map =
+    new_memory = calloc new_capacity (size_of (MkType : Type (Entry k v)))
 
-        old_entries = map.entries
-        map.entries := new_memory
+    if new_memory == null () then
+        panic "Ran out of memory while resizing HashMap"
 
-        old_capacity = map.capacity
-        map.capacity := new_capacity
+    old_entries = map.entries
+    map.entries := new_memory
 
-        // Each entry is moved to its slot in the new table, so the old table is freed as is
-        for i in 0 .. old_capacity do
-            entry_ptr = offset old_entries i
-            old = ptr_to_ref entry_ptr
-            if old.occupied then
-                index, _ = slot_for map old.key
-                ptr_store (offset map.entries index) (deref_ptr entry_ptr)
+    old_capacity = map.capacity
+    map.capacity := new_capacity
+    map.tombstones := 0
 
-        if old_capacity != 0 then
-            free old_entries
+    // Each entry is moved to its slot in the new table, so the old table is freed as is
+    for i in 0 .. old_capacity do
+        entry_ptr = offset old_entries i
+        old = ptr_to_ref entry_ptr
+        if old.occupied then
+            index, _ = slot_for map old.key
+            ptr_store (offset map.entries index) (deref_ptr entry_ptr)
+
+    if old_capacity != 0 then
+        free old_entries
 
 /// Should we resize this map when pushing another element?
 should_resize (map: ref HashMap k v) : Bool =
     scale_factor = 2
-    (map.len + 1) * scale_factor > map.capacity
+    (map.len + map.tombstones + 1) * scale_factor > map.capacity
+
+probe_start (map: ref HashMap k v) (key: ref k): Usz =
+    mixed = wrapping_mul (Hash.hash key {map.hasher}) fibonacci_multiplier
+    Usz (shr (wrapping_mul (shr mixed 32) (U64 map.capacity)) 32)
 
 slot_for (map: ref HashMap k v) (key: ref k) {Eq k e}: (Usz, Bool) can Panic, e =
     var first_tombstone = Maybe.None
-    var index = Usz (Hash.hash key {map.hasher}) % map.capacity
+    var index = probe_start map key
     var probes = 0usz
 
     while probes < map.capacity do
@@ -109,7 +121,10 @@ slot_for (map: ref HashMap k v) (key: ref k) {Eq k e}: (Usz, Bool) can Panic, e 
 
 entry_for (map: mut HashMap k v) (key: ref k) {Eq k e}: Ptr (Entry k v), Bool can Panic, e, Mutate 'map =
     if should_resize map then
-        resize map ((map.capacity + 1) * 2)
+        if (map.len + 1) * 4 > map.capacity then
+            rehash map ((map.capacity + 1) * 2)
+        else
+            rehash map map.capacity
 
     index, found = slot_for map key
     (offset map.entries index, found)
@@ -125,6 +140,8 @@ insert (map: mut HashMap k v) (key: k) (value: v) {Eq k e} {Drop k d}: Maybe v c
         ptr_store (ref_to_ptr entry.value) value
         Some previous
     else
+        if (ptr_to_ref entry_ptr).tombstone then
+            map.tombstones -= 1
         ptr_store entry_ptr (Entry key value true false)
         map.len := map.len + 1usz
         None
@@ -140,13 +157,15 @@ insert_with (map: mut HashMap k v) (key: k) (value: v) (update: once fn v -> v c
         new_value = update (deref entry.value)
         entry.value := new_value
     else
+        if entry.tombstone then
+            map.tombstones -= 1
         entry := Entry key value true false
         map.len := map.len + 1usz
 
 get_entry (map: ref 'm HashMap k v h) (key: ref k) {eq: Eq k e}: Maybe (ref 'm! (Entry k v)) can e =
     if map.capacity == 0 then return None
 
-    var index = Usz (Hash.hash key {map.hasher}) % map.capacity
+    var index = probe_start map key
     var probes = 0usz
 
     while probes < map.capacity do
@@ -181,6 +200,7 @@ remove (map: mut HashMap k v) (key: ref k) {Eq k e} {Drop k d}: Maybe v can e, d
         key = deref entry.key
         value = deref entry.value
         map.len := map.len - 1
+        map.tombstones += 1
         drop key
         Some value
 
@@ -214,21 +234,21 @@ impl stream_map: Stream (HashMap k v) (k, v) pure with
             free map.entries
         forget map
 
-impl stream_ref_map: Stream (ref 'm HashMap k v) (ref 'm k, ref 'm v) pure with
+impl stream_ref_map: Stream (ref 'm HashMap k v) (ref 'm! k, ref 'm! v) pure with
     stream map =
         for i in 0 .. map.capacity do
-            entry: ref 'm (Entry k v) = ptr_to_ref (offset map.entries i)
+            entry: ref 'm! (Entry k v) = ptr_to_ref (offset map.entries i)
             if entry.occupied then
-                key: ref 'm k = entry.key
-                value: ref 'm v = entry.value
+                key: ref 'm! k = entry.key
+                value: ref 'm! v = entry.value
                 emit (key, value)
 
 /// Emit a reference to each key
-keys (m: ref 'm HashMap k v) = move fn () can Emit (ref 'm k) ->
+keys (m: ref 'm HashMap k v) = move fn () can Emit (ref 'm! k) ->
     for i in 0 .. m.capacity do
-        entry: ref 'm (Entry k v) = ptr_to_ref (offset m.entries i)
+        entry: ref 'm! (Entry k v) = ptr_to_ref (offset m.entries i)
         if entry.occupied then
-            key: ref 'm k = entry.key
+            key: ref 'm! k = entry.key
             emit key
 
 /// Emit a copy of each key in the map
@@ -236,11 +256,11 @@ key_copies (m: ref HashMap k v) {Copy k} =
     keys m |> map copy
 
 /// Emit a reference to each value
-values (m: ref 'm HashMap k v) = move fn () can Emit (ref 'm v) ->
+values (m: ref 'm HashMap k v) = move fn () can Emit (ref 'm! v) ->
     for i in 0 .. m.capacity do
-        entry: ref 'm (Entry k v) = ptr_to_ref (offset m.entries i)
+        entry: ref 'm! (Entry k v) = ptr_to_ref (offset m.entries i)
         if entry.occupied then
-            value: ref 'm v = entry.value
+            value: ref 'm! v = entry.value
             emit value
 
 /// Emit a copy of each value in the map
@@ -251,6 +271,8 @@ value_copies (m: ref HashMap k v) {Copy v} =
 get_or_insert (m: mut 'm HashMap k v) (key: k) (default: v) {Eq k e} {Drop k d} {Drop v d}: ref 'm! v can Panic, e, d, Mutate 'm =
     entry_ptr, found = entry_for m (ref key)
     if not found then
+        if (ptr_to_ref entry_ptr).tombstone then
+            m.tombstones -= 1
         ptr_store entry_ptr (Entry key default true false)
         m.len += 1
     entry = ptr_to_ref entry_ptr
@@ -260,6 +282,8 @@ get_or_insert (m: mut 'm HashMap k v) (key: k) (default: v) {Eq k e} {Drop k d} 
 get_or_insert_with (m: mut 'm HashMap k v) (key: k) (mk: once fn Unit [env] -> v) {Eq k e} {Drop k d} {Drop env d}: ref 'm! v can Panic, e, d, Mutate 'm =
     entry_ptr, found = entry_for m (ref key)
     if not found then
+        if (ptr_to_ref entry_ptr).tombstone then
+            m.tombstones -= 1
         ptr_store entry_ptr (Entry key (mk ()) true false)
         m.len += 1
     entry = ptr_to_ref entry_ptr
@@ -275,6 +299,7 @@ retain (m: mut HashMap k v) (pred: fn (ref k) (mut v) [env] -> Bool) {Drop k d} 
                 entry.occupied := false
                 entry.tombstone := true
                 m.len -= 1
+                m.tombstones += 1
                 drop (deref_ptr entry_ptr)
 
 /// Insert every entry from `src` into `dst`, overwriting on conflict.
@@ -293,7 +318,7 @@ impl insert_hashmap {Eq k e} {Drop k d} {Drop v d}: Insert (mut 'm HashMap k v) 
 impl clone_hashmap {Clone k} {Clone v}: Clone (HashMap k v) with
     clone map =
         if map.capacity == 0 then
-            return HashMap map.hasher 0 0 (null ())
+            return HashMap map.hasher 0 0 0 (null ())
 
         new_memory: Ptr (Entry k v) = calloc map.capacity (size_of (MkType : Type (Entry k v)))
         for i in 0 .. map.capacity do
@@ -302,7 +327,7 @@ impl clone_hashmap {Clone k} {Clone v}: Clone (HashMap k v) with
             new.tombstone := old.tombstone
             if old.occupied then
                 ptr_store (offset new_memory i) (Entry (clone old.key) (clone old.value) true false)
-        HashMap map.hasher map.len map.capacity new_memory
+        HashMap map.hasher map.len map.tombstones map.capacity new_memory
 
 impl drop_entry {Drop k d} {Drop v d}: Drop (Entry k v) d with
     drop _ = ()

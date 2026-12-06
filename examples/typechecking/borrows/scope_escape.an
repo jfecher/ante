@@ -1,0 +1,139 @@
+compute (): I32 = 42
+
+pick (other: ref 'a I32): ref 'a I32 =
+    other
+
+return_temporary (): ref I32 =
+    ref (compute ())
+
+// Regression: Earlier refs should not prevent errors of later refs
+repeated_ref (): ref I32 =
+    x = 5
+    _ = ref x
+    ref x
+
+block_definition () =
+    r =
+        a = 1
+        ref a
+    _ = r
+    ()
+
+if_else_branches () =
+    r =
+        if true then
+            x = 1
+            ref x
+        else
+            y = 2
+            ref y
+    _ = r
+    ()
+
+match_scrutinee (b: Bool): ref I32 =
+    match (if b then ref 1 else ref 2)
+    | r -> pick r
+
+through_call_explicit_ref (): ref I32 =
+    pick (ref (compute ()))
+
+through_call_autoref (): ref I32 =
+    pick (compute ())
+
+type Box = value: I32
+
+get_box (self: ref 'a Box) (_unused: I32): ref 'a Box =
+    self
+
+make_box (): Box = Box 42
+
+// The temporary here has a Drop impl
+through_call_drop_temporary (): ref Box =
+    make_box () |> get_box 0
+
+main () = ()
+
+impl drop_box: Drop Box pure with
+    drop _ = ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/borrows/scope_escape.an:7:5
+// 6 | return_temporary (): ref I32 =
+//   |     // error: This reference to a temporary value outlives its scope
+//   |     // note: this value is only valid until the end of this scope
+// 7 |     ref (compute ())
+//   |     ^^^^^^^^^^^^^^^
+// 
+// examples/typechecking/borrows/scope_escape.an:13:5
+// 10 | repeated_ref (): ref I32 =
+// 11 |     x = 5	// note: x is only valid until the end of this scope
+//    |     -
+// 12 |     _ = ref x
+// 13 |     ref x	// error: This reference to x outlives its scope
+//    |     ^^^^^
+// 
+// examples/typechecking/borrows/scope_escape.an:18:9
+// 16 |     r =
+// 17 |         a = 1	// note: a is only valid until the end of this scope
+//    |         -
+// 18 |         ref a	// error: This reference to a outlives its scope
+//    |         ^^^^^
+// 19 |     _ = r
+// 
+// examples/typechecking/borrows/scope_escape.an:26:13
+// 24 |         if true then
+// 25 |             x = 1	// note: x is only valid until the end of this scope
+//    |             -
+// 26 |             ref x	// error: This reference to x outlives its scope
+//    |             ^^^^^
+// 27 |         else
+// 
+// examples/typechecking/borrows/scope_escape.an:29:13
+// 27 |         else
+// 28 |             y = 2	// note: y is only valid until the end of this scope
+//    |             -
+// 29 |             ref y	// error: This reference to y outlives its scope
+//    |             ^^^^^
+// 30 |     _ = r
+// 
+// examples/typechecking/borrows/scope_escape.an:34:22
+// 33 | match_scrutinee (b: Bool): ref I32 =
+//    |     // error: This reference to a temporary value outlives its scope
+//    |     // note: this value is only valid until the end of this scope
+// 34 |     match (if b then ref 1 else ref 2)
+//    |                      ^^^^^
+// 35 |     | r -> pick r
+// 
+// examples/typechecking/borrows/scope_escape.an:34:37
+// 33 | match_scrutinee (b: Bool): ref I32 =
+//    |     // error: This reference to a temporary value outlives its scope
+//    |     // note: this value is only valid until the end of this scope
+// 34 |     match (if b then ref 1 else ref 2)
+//    |                                     ^
+// 35 |     | r -> pick r
+// 
+// examples/typechecking/borrows/scope_escape.an:38:5
+// 37 | through_call_explicit_ref (): ref I32 =
+//    |     // error: This reference to a temporary value outlives its scope
+//    |     // note: this value is only valid until the end of this scope
+// 38 |     pick (ref (compute ()))
+//    |     ^^^^^^^^^^^^^^^^^^^^^
+// 
+// examples/typechecking/borrows/scope_escape.an:41:5
+// 40 | through_call_autoref (): ref I32 =
+//    |     // error: This reference to a temporary value outlives its scope
+//    |     // note: this value is only valid until the end of this scope
+// 41 |     pick (compute ())
+//    |     ^^^^^^^^^^^^^^^^
+// 
+// examples/typechecking/borrows/scope_escape.an:52:5
+// 51 | through_call_drop_temporary (): ref Box =
+//    |     // error: This reference to a temporary value outlives its scope
+//    |     // note: this value is only valid until the end of this scope
+// 52 |     make_box () |> get_box 0
+//    |     ^^^^^^^^^^^^^^^^^^^^^^^^
+// 
+// Found 10 errors and 0 warnings
+

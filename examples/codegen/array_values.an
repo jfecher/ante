@@ -1,0 +1,39 @@
+// Arrays are passed to, returned from and copied between functions by value
+
+make (n: I32): Array 3 I32 =
+    if n == 0 then [1, 2, 3] else make (n - 1)
+
+nested (n: I32): Array 2 (Array 3 I32) =
+    if n == 0 then [make 0, [4, 5, 6]] else nested (n - 1)
+
+second (a: Array 3 I32) (n: I32): I32 can Panic =
+    if n == 0 then a.[1] else second a (n - 1)
+
+table = [10, 20, 30]
+annotated: Array 4 I32 = [10, 20, 30, 40]
+
+main () =
+    a = make 4
+    println a.[1]
+    println (second a 3)
+    b = nested 2
+    println b.[1].[2]
+    var c = a
+    c.[0] := 9
+    println c.[0]
+    println a.[0]
+    println table.[2]
+    println annotated.[0]
+    println annotated.[3]
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 2
+// 2
+// 6
+// 9
+// 1
+// 30
+// 10
+// 40
+

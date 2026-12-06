@@ -31,6 +31,18 @@ pub fn time_phase<T>(label: &str, show_time: bool, f: impl FnOnce() -> T) -> T {
     result
 }
 
+/// Like [time_phase] for a part of a phase which is already timed. The line is indented and
+/// the time is not added to the total a second time.
+pub fn time_subphase<T>(label: &str, show_time: bool, f: impl FnOnce() -> T) -> T {
+    if !show_time {
+        return f();
+    }
+    let t = Instant::now();
+    let result = f();
+    eprintln!("    {:<PHASE_LABEL_WIDTH$}{:>9.2} ms", label, t.elapsed().as_secs_f64() * 1000.0);
+    result
+}
+
 /// This must be called from the main thread
 pub fn print_total_time_of_phases() {
     let total = TOTAL_PHASE_TIME.with(|cell| cell.get());

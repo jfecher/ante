@@ -58,12 +58,12 @@ keys (set: ref HashSet k) =
 impl stream_set: Stream (HashSet k) k pure with
     stream set = iter set.inner fn (key, _) -> emit key
 
-impl stream_ref_hashset: Stream (ref 'm HashSet k) (ref 'm k) pure with
+impl stream_ref_hashset: Stream (ref 'm HashSet k) (ref 'm! k) pure with
     stream set =
         for i in 0 .. set.inner.capacity do
-            entry: ref 'm (Entry k Unit) = ptr_to_ref (offset set.inner.entries i)
+            entry: ref 'm! (Entry k Unit) = ptr_to_ref (offset set.inner.entries i)
             if entry.occupied then
-                key: ref 'm k = entry.key
+                key: ref 'm! k = entry.key
                 emit key
 
 impl clone_hashset {Clone k}: Clone (HashSet k) with

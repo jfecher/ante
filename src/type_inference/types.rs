@@ -187,7 +187,8 @@ pub enum PrimitiveType {
     /// which point it becomes a free function
     NoClosureEnv,
 
-    /// The environment of a handler's `resume`, which is a pointer to its coroutine.
+    /// The environment of a handler's resume, which is the rest of the handled computation. It is
+    /// not Copy and the compiler provides its Drop.
     ResumeEnv,
 
     /// The value of [FunctionType::once] for a `once fn`
@@ -213,6 +214,9 @@ impl Type {
     pub const POINTER: Type = Type::Primitive(PrimitiveType::Pointer);
     pub const CHAR: Type = Type::Primitive(PrimitiveType::Char);
     pub const NEVER: Type = Type::Primitive(PrimitiveType::Never);
+
+    /// The effect of returning to a return point
+    pub const NON_LOCAL_RETURN: Type = Type::UserDefined(Origin::Builtin(Builtin::NonLocalReturn));
 
     pub const I8: Type = Type::Primitive(PrimitiveType::Int(IntegerKind::I8));
     pub const I16: Type = Type::Primitive(PrimitiveType::Int(IntegerKind::I16));
@@ -1437,6 +1441,7 @@ impl Type {
                 Builtin::Array => (Type::ARRAY, Kind::from_args(vec![Kind::U32, Kind::Type])),
                 Builtin::Never => (Type::NEVER, Kind::Type),
                 Builtin::Intrinsic => (Type::ERROR, Kind::Error),
+                Builtin::NonLocalReturn => (Type::NON_LOCAL_RETURN, Kind::Effect),
             },
             Some(origin @ Origin::TopLevelDefinition(type_name)) => {
                 let (item, ctx) = GetItem(type_name.top_level_item).get(db);
@@ -2046,6 +2051,69 @@ impl Type {
         }
     }
 
+    /// The environment of the resume of a handler. This is [PrimitiveType::ResumeEnv] applied to
+    /// the places resume may not outlive.
+    pub(crate) fn resume_env(places: Type) -> Type {
+        Type::Application(Shared::new(Type::Primitive(PrimitiveType::ResumeEnv)), Shared::new(vec![places]))
+    }
+
+    /// True if this is the environment of a handler's resume
+    pub(crate) fn is_resume_env(&self, bindings: &TypeBindings) -> bool {
+        match self.follow(bindings) {
+            Type::Primitive(primitive) => *primitive == PrimitiveType::ResumeEnv,
+            Type::Application(constructor, _) => {
+                matches!(constructor.follow(bindings), Type::Primitive(PrimitiveType::ResumeEnv))
+            },
+            _ => false,
+        }
+    }
+
+    /// True if a value of this type may be, capture or be given the resume of a handler, possibly
+    /// inside a closure. This is the case when the type mentions the environment of one, or a type
+    /// variable which may still become one, as env may in `f: fn Unit [env] -> a`.
+    pub(crate) fn may_hold_resume(&self, bindings: &TypeBindings) -> bool {
+        self.may_hold_resume_if(bindings, &|_| true)
+    }
+
+    /// Like [Self::may_hold_resume], except that a generic or unbound type variable only counts if
+    /// may_resume says so. Once inference is done, a variable which is not a generic of the
+    /// definition it is in is never given a type.
+    pub(crate) fn may_hold_resume_if(&self, bindings: &TypeBindings, may_resume: &impl Fn(Generic) -> bool) -> bool {
+        let recur = |typ: &Type| typ.may_hold_resume_if(bindings, may_resume);
+        match self.follow(bindings) {
+            Type::Primitive(primitive) => *primitive == PrimitiveType::ResumeEnv,
+            Type::Variable(id) => may_resume(Generic::Inferred(*id)),
+            Type::Generic(generic) => may_resume(*generic),
+            // Effects, places and whether the function is `once` are not values
+            Type::Function(function) => {
+                function.parameters.iter().any(|parameter| recur(&parameter.typ))
+                    || recur(&function.environment)
+                    || recur(&function.return_type)
+            },
+            Type::Application(constructor, arguments) => recur(constructor) || arguments.iter().any(recur),
+            Type::Tuple(elements) => elements.iter().any(recur),
+            Type::Forall(_, body) => recur(body),
+            _ => false,
+        }
+    }
+
+    /// True if calling a function of this type may unwind, which is when a handler case exits the
+    /// handle it belongs to instead of returning to the call. The callee can only reach such a case
+    /// through a capability it is passed, or by resuming a computation which then reaches one.
+    ///
+    /// The borrow checker records what a call drops when it unwinds where this holds, and the
+    /// Mir builder only checks for unwinding after such calls.
+    pub(crate) fn call_may_unwind(&self, bindings: &TypeBindings) -> bool {
+        fn is_empty_row(row: &Type, bindings: &TypeBindings) -> bool {
+            let row = row.follow(bindings);
+            matches!(row, Type::Effects(_)) && row.effect_entries().iter().all(|entry| is_empty_row(entry, bindings))
+        }
+        match self.follow(bindings) {
+            Type::Function(function) if is_empty_row(&function.effects, bindings) => self.may_hold_resume(bindings),
+            _ => true,
+        }
+    }
+
     /// An empty, closed effect row
     pub fn pure() -> Type {
         Type::Effects(None)
@@ -2187,6 +2255,20 @@ where
                 self.fmt_type(&function.return_type, returns_fn, f)?;
                 self.fmt_effects_suffix(&function.effects, f)
             }),
+            // The places a resume may not outlive are only written if there are any
+            Type::Application(constructor, args)
+                if matches!(constructor.follow(self.bindings), Type::Primitive(PrimitiveType::ResumeEnv))
+                    && args.iter().all(|arg| match arg.follow_all(self.bindings) {
+                        Type::Places(places) => places
+                            .iter()
+                            .flat_map(|places| places.iter())
+                            .all(|place| matches!(place, Type::Variable(_))),
+                        Type::Variable(_) => true,
+                        _ => false,
+                    }) =>
+            {
+                write!(f, "ResumeEnv")
+            },
             Type::Application(constructor, args) => {
                 let constructor = constructor.follow(self.bindings);
                 let item = match constructor {

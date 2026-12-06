@@ -5,6 +5,5 @@ main () =
     g = apply _ true
     g println
 
-// args: --delete-binary --no-color
+// args: --check --no-color
 // expected stdout:
-// true

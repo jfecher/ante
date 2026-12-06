@@ -419,7 +419,16 @@ pub fn get_partial_type(
         let hole = cst::Type::new(cst::TypeKind::Hole, context.expr_location(definition.rhs).clone());
         let signature = lambda_signature(lambda, Some(hole), is_top_level, context, resolve, compiler)
             .expect("omitted types are holes");
-        Type::from_cst_function(&signature, resolve, compiler, next_id, true, is_top_level, Omissions::Fresh, local_place)
+        Type::from_cst_function(
+            &signature,
+            resolve,
+            compiler,
+            next_id,
+            true,
+            is_top_level,
+            Omissions::Fresh,
+            local_place,
+        )
     } else if let Expr::TypeAnnotation(annotation) = &context[definition.rhs] {
         convert_annotation(&annotation.rhs, next_id)
     } else if let Expr::Constructor(constructor) = &context[definition.rhs]

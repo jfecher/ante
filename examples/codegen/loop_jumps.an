@@ -11,7 +11,7 @@ first_multiple (factor: I32): I32 =
             n += 1
     0
 
-// A `return` in a `handle` only exits the `handle`, even when it is the loop's only `return`
+// A `return` in a `handle` returns from the enclosing function, even when it is the loop's only `return`
 sum_handled (skipped: I32): I32 =
     var sum = 0
     for i in 0 .. 5 do
@@ -22,7 +22,7 @@ sum_handled (skipped: I32): I32 =
         | log _ -> resume ()
     sum
 
-// Same as above, but a `return` next to the `handle` should still return from the function
+// Same as above, alongside a `return` next to the `handle`
 sum_handled_until (skipped: I32) (last: I32): I32 =
     var sum = 0
     for i in 0 .. 5 do
@@ -82,8 +82,10 @@ custom_handler (): I32 =
 main () =
     abort_on_fail do
     assert (first_multiple 7 == 7)
-    assert (sum_handled 2 == 108)
-    assert (sum_handled_until 2 4 == 104)
+    assert (sum_handled 2 == 100)
+    assert (sum_handled 7 == 10)
+    assert (sum_handled_until 2 4 == 100)
+    assert (sum_handled_until 7 4 == 6)
     assert (nested () == 13021302)
     assert (jumps_in_handle () == 23)
     assert (custom_handler () == 11)

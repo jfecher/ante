@@ -18,16 +18,19 @@ main () =
     handle bar (fn () -> ())
     | log _ -> resume ()
 
+// args: --check --no-color
 // expected exit status: 1
 // expected stderr:
 // examples/typechecking/undeclared_effects.an:11:5
 // 10 |     f ()
 // 11 |     log "bar"	// error: This can perform Log but only _ is allowed here
+//    |     ^^^
 // 
 // examples/typechecking/undeclared_effects.an:14:26
 // 13 | // Using an effect type as an implicit parameter is a kind error
 //    | // error: This is an effect and cannot be used as an ordinary type
 // 14 | uses_effect_as_implicit {Log}: Unit = ()
+//    |                          ^^^
 // 
 // Found 2 errors and 0 warnings
 

@@ -1,11 +1,10 @@
-import Library.library_int, library_fn
+import Local.Examples.Nameresolution.Library.library_int, library_fn
 
 library_int = 1
 
 library_fn _ = 3
 
 // args: -e ast-r examples/nameresolution/Library.an --no-color
-// expected exit status: 1
 // expected stdout:
 // // id = c1m753_7873
 // library_int_c1m753_7873_0 = 5
@@ -14,7 +13,7 @@ library_fn _ = 3
 // library_fn_c1m753_5383_0 __1 = 2
 // 
 // 
-// import Library.library_int, library_fn
+// import Local.Examples.Nameresolution.Library.library_int, library_fn
 // 
 // // id = c1m79_7873
 // library_int_c1m79_7873_0 = 1
@@ -22,11 +21,16 @@ library_fn _ = 3
 // // id = c1m79_5383
 // library_fn_c1m79_5383_0 __1 = 3
 
-
 // expected stderr:
 // examples/nameresolution/conflictingimport.an:1:8
-// 1 | import Library.library_int, library_fn	// error: Could not find crate `Library`
-//   |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+//   | // warning: This imports `library_fn`, which has already been defined
+// 1 | import Local.Examples.Nameresolution.Library.library_int, library_fn
+//   |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 // 
-// Found 1 error and 0 warnings
+// examples/nameresolution/conflictingimport.an:1:8
+//   | // warning: This imports `library_int`, which has already been defined
+// 1 | import Local.Examples.Nameresolution.Library.library_int, library_fn
+//   |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+// 
+// Compiled with 2 warnings
 

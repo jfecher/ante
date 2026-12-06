@@ -1147,7 +1147,7 @@ impl<'tokens> Parser<'tokens> {
         let kind = match self.current_token() {
             Token::Ref => cst::ReferenceKind::Ref,
             Token::Mut => cst::ReferenceKind::Mut,
-            Token::Read => cst::ReferenceKind::Read,
+            Token::Imm => cst::ReferenceKind::Imm,
             _ => return self.expected("a reference type"),
         };
 
@@ -1193,11 +1193,11 @@ impl<'tokens> Parser<'tokens> {
     /// Are we at a parenthesized place like `(mut 'a)`?
     fn at_place_mode(&self) -> bool {
         matches!(self.current_token(), Token::ParenthesisLeft)
-            && matches!(self.try_peek_next_token(), Some(Token::Ref | Token::Mut | Token::Read))
+            && matches!(self.try_peek_next_token(), Some(Token::Ref | Token::Mut | Token::Imm))
             && self.tokens.get(self.token_index + 2).map(|(token, _)| token) == Some(&Token::Apostrophe)
     }
 
-    /// place_or_place_mode: place_type | '(' ('ref' | 'mut' | 'read') place_type ')'
+    /// place_or_place_mode: place_type | '(' ('ref' | 'mut' | 'imm') place_type ')'
     fn parse_place_or_place_mode(&mut self) -> Result<Type> {
         if !self.at_place_mode() {
             return self.parse_place_type();
@@ -1337,7 +1337,7 @@ impl<'tokens> Parser<'tokens> {
     fn parse_type_no_pair(&mut self) -> Result<Type> {
         match self.current_token() {
             Token::Fn | Token::Once => self.parse_function_type(),
-            Token::Ref | Token::Mut | Token::Read => self.parse_reference_type(),
+            Token::Ref | Token::Mut | Token::Imm => self.parse_reference_type(),
             Token::Forall => self.parse_forall_type(),
             _ => self.parse_effect_union_type(),
         }
@@ -2161,7 +2161,7 @@ impl<'tokens> Parser<'tokens> {
 
     fn parse_term_inner(&mut self, min_prec: i8, ban_do: bool) -> Result<ExprId> {
         match self.current_token() {
-            Token::Subtract | Token::Ref | Token::Mut | Token::Read | Token::Not => {
+            Token::Subtract | Token::Ref | Token::Mut | Token::Imm | Token::Not => {
                 self.parse_left_unary(min_prec, ban_do)
             },
             _ => self.parse_function_call_or_atom(min_prec, ban_do),
@@ -2170,7 +2170,7 @@ impl<'tokens> Parser<'tokens> {
 
     fn parse_left_unary(&mut self, min_prec: i8, ban_do: bool) -> Result<ExprId> {
         match self.current_token() {
-            operator @ (Token::Ref | Token::Mut | Token::Read) => {
+            operator @ (Token::Ref | Token::Mut | Token::Imm) => {
                 let kind = ReferenceKind::from_token(operator);
                 let id = self.reserve_expr();
 
@@ -2601,7 +2601,7 @@ impl<'tokens> Parser<'tokens> {
             if !body_was_block {
                 this.warn_if_operator_outside_body(expression, min_prec, ConfusingBodyKind::Return);
             }
-            Ok(Expr::Return(cst::Return { expression }))
+            Ok(Expr::Return(cst::Return { expression, non_local: false }))
         })
     }
 
@@ -2710,7 +2710,7 @@ impl<'tokens> Parser<'tokens> {
             // Wrap the handled expression in a lambda. This will be the init function for the coroutine
             let body_location = this.current_context.expr_locations[body].clone();
             let unit_pattern = this.push_pattern(Pattern::Literal(Literal::Unit), body_location);
-            let expression = this.wrap_in_lambda(vec![cst::Parameter::new(unit_pattern)], body);
+            let expression = this.wrap_in_handle_lambda(vec![cst::Parameter::new(unit_pattern)], body);
 
             let cases = this.many1(|this| {
                 if *this.peek_next_token() == Token::Pipe {
@@ -2728,7 +2728,7 @@ impl<'tokens> Parser<'tokens> {
                 let mut params = mapvec(&pattern.args, |arg| cst::Parameter::new(*arg));
                 params.push(cst::Parameter::new(resume_pattern));
 
-                Ok((pattern, this.wrap_in_lambda(params, branch)))
+                Ok((pattern, this.wrap_in_handle_lambda(params, branch)))
             })?;
 
             // This is a holdover from when handler exprs defined named handlers. Now it is just
@@ -2741,10 +2741,11 @@ impl<'tokens> Parser<'tokens> {
         })
     }
 
-    fn wrap_in_lambda(&mut self, parameters: Vec<cst::Parameter>, body: ExprId) -> ExprId {
+    /// Wrap the body in a lambda of [cst::LambdaKind::Handle]
+    fn wrap_in_handle_lambda(&mut self, parameters: Vec<cst::Parameter>, body: ExprId) -> ExprId {
         let location = self.current_context.expr_locations[body].clone();
-        let lambda = Expr::Lambda(cst::Lambda::new(parameters, body));
-        self.push_expr(lambda, location)
+        let lambda = cst::Lambda { kind: cst::LambdaKind::Handle, ..cst::Lambda::new(parameters, body) };
+        self.push_expr(Expr::Lambda(lambda), location)
     }
 
     fn parse_handle_pattern(&mut self) -> Result<HandlePattern> {
@@ -3017,10 +3018,24 @@ impl<'tokens> Parser<'tokens> {
     }
 
     fn parse_declaration(&mut self) -> Result<Declaration> {
+        let resume = match self.resume_kind_marker() {
+            Some(kind) => {
+                self.advance();
+                kind
+            },
+            None => cst::ResumeKind::Scoped,
+        };
         let name = self.parse_ident_id()?;
         self.expect(Token::Colon, "a `:` to separate this declaration's name from its type")?;
         let typ = self.parse_type()?;
-        Ok(Declaration { name, typ })
+        Ok(Declaration { name, typ, resume })
+    }
+
+    /// The once marker in front of a declaration's name, if the current token is one
+    fn resume_kind_marker(&self) -> Option<cst::ResumeKind> {
+        let token = |offset: usize| self.tokens.get(self.token_index + offset).map(|(token, _)| token);
+        let names_declaration = matches!(token(1), Some(Token::Identifier(_) | Token::ParenthesisLeft));
+        (token(0) == Some(&Token::Once) && names_declaration).then_some(cst::ResumeKind::Once)
     }
 
     fn parse_extern(&mut self) -> Result<ExprId> {
@@ -3050,14 +3065,25 @@ impl<'tokens> Parser<'tokens> {
         let name = self.parse_type_name_id()?;
         let generics = self.parse_generics(true);
         self.expect(Token::Equal, "`=` to separate this trait's signature from its body")?;
-        let body = self.parse_declaration_block()?;
+        let mut body = self.parse_declaration_block()?;
+        // The marker says how handlers may use resume, and a trait member has no handlers
+        for declaration in &mut body {
+            if std::mem::replace(&mut declaration.resume, cst::ResumeKind::Scoped) == cst::ResumeKind::Once {
+                let location = self.current_context.name_locations[declaration.name].clone();
+                self.diagnostics.push(Diagnostic::ParserOnceOutsideEffect { location });
+            }
+        }
         Ok(cst::TraitOrEffectDefinition { name, generics, body })
     }
 
     /// A declaration block for effects is a possibly indented series of idents, while an effect alias
     /// is a possibly indented list of TypeNames
     fn at_declaration_block(&self) -> bool {
-        let start = if *self.current_token() == Token::Indent { self.token_index + 1 } else { self.token_index };
+        let mut start = if *self.current_token() == Token::Indent { self.token_index + 1 } else { self.token_index };
+        // An operation may start with a once marker
+        if matches!(self.tokens.get(start), Some((Token::Once, _))) {
+            start += 1;
+        }
         let token = |offset: usize| self.tokens.get(start + offset).map(|(token, _)| token);
 
         // An operation may also be named by an operator: `(op): ...`

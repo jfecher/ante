@@ -1,15 +1,18 @@
-//! This module collects what each definition contributes to the analysis on its own, see [Facts].
+//! This module collects what each definition contributes to the analysis on its own
 
+use crate::mir::TypeKind;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::mir::{
-    Definition, DefinitionId, Instruction, Mir, TerminatorInstruction, Type, Value,
+    Callee, Definition, DefinitionId, Expr, Prim, Type, UnaryOp, Value, Var,
     existentialization::{
         analysis::Kind,
-        resolve::{Bindings, Target, known_closure, resolve},
+        resolve::{Bindings, Scope, Target, known_closure, resolve},
         types::{for_each_generic, is_key},
     },
+    named::TypeTable,
+    resolve::LetsCache,
 };
 
 /// What a single definition contributes to the analysis
@@ -32,33 +35,35 @@ pub(super) struct Facts {
     /// Whether it does anything a global's constant initializer cannot
     pub(super) runtime_work: bool,
 
-    /// See [super::Info::keys]
+    /// The dynamic aggregates whose layouts direct callers pass precomputed
     pub(super) keys: Vec<Type>,
 
-    pub(super) materialized: FxHashSet<Value>,
+    pub(super) materialized: FxHashSet<Var>,
 }
 
-pub(super) fn kind_of(definition: &Definition) -> Kind {
+pub(super) fn kind_of(definition: &Definition, lets: &LetsCache) -> Kind {
     if !definition.is_global() {
         return Kind::Function;
     }
-    let Some(TerminatorInstruction::Result(Value::InstructionResult(result))) = &definition.entry_block().terminator
-    else {
-        return Kind::Global;
-    };
-    match &definition.instructions[*result] {
-        Instruction::Extern(_) if matches!(definition.typ, Type::Function(_)) => Kind::Extern,
+    let scope = Scope::new(lets, definition);
+    match definition.returned_value().and_then(|result| scope.prim(result)) {
+        Some((_, Prim::Extern(_))) if matches!(definition.typ.kind(), TypeKind::Function(_)) => Kind::Extern,
         _ => Kind::Global,
     }
 }
 
-/// The facts of every definition in `mir`
-pub(super) fn collect(mir: &Mir, kind: &(impl Fn(DefinitionId) -> Kind + Sync)) -> FxHashMap<DefinitionId, Facts> {
-    mir.definitions.par_iter().map(|(id, definition)| (*id, facts(definition, mir, kind))).collect()
+/// The facts of every definition in the program
+pub(super) fn collect(
+    lets: &LetsCache, kind: &(impl Fn(DefinitionId) -> Kind + Sync),
+) -> FxHashMap<DefinitionId, Facts> {
+    lets.program.definitions.par_iter().map(|(id, definition)| (*id, facts(definition, lets, kind))).collect()
 }
 
-fn facts(definition: &Definition, mir: &Mir, kind: &impl Fn(DefinitionId) -> Kind) -> Facts {
-    let (mut layout_generics, keys) = layout_facts(definition);
+fn facts(definition: &Definition, lets: &LetsCache, kind: &impl Fn(DefinitionId) -> Kind) -> Facts {
+    let program = lets.program;
+    let scope = Scope::new(lets, definition);
+    let reachable = definition.reachable_exprs();
+    let (mut layout_generics, keys) = layout_facts(&program.types, definition, &reachable);
 
     // References to generic definitions without an `Instantiate` use the caller's own generics
     let add_reference = |value: &Value, references: &mut Vec<_>, globals: &mut Vec<_>| {
@@ -66,7 +71,7 @@ fn facts(definition: &Definition, mir: &Mir, kind: &impl Fn(DefinitionId) -> Kin
             && kind(*id) != Kind::Extern
         {
             globals.push(*id);
-            if mir.definitions[id].generic_count > 0 {
+            if program.is_generic(*id) {
                 references.push((*id, Bindings::Identity));
             }
         }
@@ -77,63 +82,76 @@ fn facts(definition: &Definition, mir: &Mir, kind: &impl Fn(DefinitionId) -> Kin
     let mut direct_uses = Vec::new();
     let mut globals = Vec::new();
     let mut runtime_work = false;
-    for instruction in definition.instructions.values() {
-        runtime_work |= !matches!(
-            instruction,
-            Instruction::MakeTuple(_)
-                | Instruction::MakeArray(_)
-                | Instruction::MakeBytes(_)
-                | Instruction::Id(_)
-                | Instruction::Transmute(_)
-                | Instruction::Extern(_)
-                | Instruction::AllocShared(_)
-                | Instruction::PackClosure { .. }
-                | Instruction::Instantiate(..)
-        );
-        instruction.for_each_value(|value| add_reference(value, &mut references, &mut globals));
-        match instruction {
-            Instruction::Instantiate(id, bindings) => {
-                references.push((*id, Bindings::Explicit(bindings.clone())));
-                globals.push(*id);
-            },
-            Instruction::PackClosure { function, .. } => {
-                if let Target::Function(id, _) = resolve(function, definition, kind) {
-                    function_values.push(id);
+    for expr in &reachable {
+        let expr = &definition.exprs[*expr];
+        expr.for_each_value(|value| add_reference(value, &mut references, &mut globals));
+        match expr {
+            Expr::Let { value, .. } => {
+                runtime_work |= !value.is_constant();
+                match value {
+                    Prim::Instantiate(id, bindings) => {
+                        references.push((*id, Bindings::Explicit(bindings.clone())));
+                        globals.push(*id);
+                    },
+                    Prim::PackClosure { function, .. } => {
+                        if let Target::Function(id, _) = resolve(function, &scope, kind) {
+                            function_values.push(id);
+                        }
+                    },
+                    // Turning a function into data is how a function pointer is handed to C
+                    Prim::Unary(UnaryOp::Transmute, value) => {
+                        if let Target::Function(id, _) = resolve(value, &scope, kind) {
+                            direct_uses.push(id);
+                        }
+                    },
+                    _ => (),
                 }
             },
-            Instruction::Call { function, arguments } | Instruction::CallClosure { closure: function, arguments } => {
-                match resolve(function, definition, kind) {
+            Expr::Call { callee: Callee::Function(function) | Callee::Closure(function), arguments, .. } => {
+                runtime_work = true;
+                match resolve(function, &scope, kind) {
                     Target::Function(id, _) => direct_uses.push(id),
                     Target::Extern => direct_uses.extend(arguments.iter().filter_map(|argument| {
-                        match resolve(argument, definition, kind) {
+                        match resolve(argument, &scope, kind) {
                             Target::Function(id, _) => Some(id),
                             _ => None,
                         }
                     })),
                     Target::Value => {
-                        if let Some(known) = known_closure(function, definition, mir, kind) {
+                        if let Some(known) = known_closure(function, &scope, kind) {
                             direct_uses.push(known.function);
                         }
                     },
                 }
             },
-            Instruction::Transmute(value) => {
-                if let Target::Function(id, _) = resolve(value, definition, kind) {
-                    direct_uses.push(id);
-                }
-            },
-            _ => (),
+            // A global is a single run of bindings
+            Expr::Jump { .. } => (),
+            _ => runtime_work = true,
         }
-    }
-    for terminator in definition.blocks.values().filter_map(|block| block.terminator.as_ref()) {
-        terminator.for_each_value(|value| add_reference(value, &mut references, &mut globals));
     }
     layout_generics.retain(|generic| *generic < definition.generic_count);
 
-    let materialized = materialized_values(definition, kind);
+    let used: Vec<Value> =
+        reachable.iter().flat_map(|expr| used_values(&scope, &definition.exprs[*expr], kind)).collect();
+    // The variables which must exist at runtime rather than only being called
+    let materialized: FxHashSet<Var> = used
+        .iter()
+        .filter_map(|value| match value {
+            Value::Var(var) => Some(*var),
+            _ => None,
+        })
+        .collect();
     for value in &materialized {
-        if let Target::Function(id, _) = resolve(value, definition, kind) {
+        if let Target::Function(id, _) = resolve(&Value::Var(*value), &scope, kind) {
             function_values.push(id);
+        }
+    }
+    // A definition named directly where a value is needed is a function value as well
+    for value in &used {
+        if let Value::Definition(id) = value
+            && kind(*id) == Kind::Function
+        {
+            function_values.push(*id);
         }
     }
 
@@ -141,64 +159,48 @@ fn facts(definition: &Definition, mir: &Mir, kind: &impl Fn(DefinitionId) -> Kin
     Facts { layout_generics, references, function_values, direct_uses, globals, runtime_work, materialized, keys }
 }
 
-/// The generics the layouts of the types in `definition` depend on, and its [Facts::keys]
-fn layout_facts(definition: &Definition) -> (FxHashSet<u32>, Vec<Type>) {
+/// The generics the layouts of the types in the definition depend on, and the dynamic aggregates
+/// whose layouts its direct callers pass precomputed
+fn layout_facts(
+    named: &TypeTable, definition: &Definition, reachable: &[crate::mir::ExprId],
+) -> (FxHashSet<u32>, Vec<Type>) {
     let mut layout_generics = FxHashSet::default();
     let mut keys = Vec::new();
     let mut seen_keys = FxHashSet::default();
     let mut add = |typ: &Type| {
-        for_each_generic(typ, true, &mut |generic| _ = layout_generics.insert(generic));
-        if is_key(typ) && seen_keys.insert(typ.clone()) {
-            keys.push(typ.clone());
+        for_each_generic(named, typ, true, &mut |generic| _ = layout_generics.insert(generic));
+        if is_key(named, typ) && seen_keys.insert(*typ) {
+            keys.push(*typ);
         }
     };
-    definition.blocks.values().flat_map(|block| &block.parameter_types).for_each(&mut add);
-    definition.instruction_result_types.values().for_each(&mut add);
+    definition.vars.values().for_each(|var| add(&var.typ));
     if definition.is_global() {
         add(&definition.typ);
     }
-    for instruction in definition.instructions.values() {
-        match instruction {
-            Instruction::StackAllocUninit(typ) | Instruction::SizeOf(typ) | Instruction::ArrayLen(typ) => add(typ),
-            Instruction::GetFieldPtr { struct_type, .. } => add(struct_type),
+    for expr in reachable {
+        match &definition.exprs[*expr] {
+            Expr::Let { value: Prim::StackAllocUninit(typ) | Prim::SizeOf(typ) | Prim::ArrayLen(typ), .. } => add(typ),
+            Expr::Let { value: Prim::GetFieldPtr { struct_type, .. }, .. } => add(struct_type),
             _ => (),
         }
     }
     (layout_generics, keys)
 }
 
-/// The values of `definition` which must exist at runtime rather than only being called
-pub(super) fn materialized_values(definition: &Definition, kind: &impl Fn(DefinitionId) -> Kind) -> FxHashSet<Value> {
-    let mut values = FxHashSet::default();
-    for instruction in definition.instructions.values() {
-        let callee = match instruction {
-            Instruction::Call { function, .. } | Instruction::PackClosure { function, .. } => Some(function),
-            Instruction::CallClosure { closure, .. } => Some(closure),
-            _ => None,
-        };
-        let callee = callee.filter(|callee| !matches!(resolve(callee, definition, kind), Target::Value));
-        instruction.for_each_value(|value| {
-            if Some(value) != callee {
-                values.insert(*value);
-            }
-        });
-    }
-    for block in definition.blocks.values() {
-        if let Some(terminator) = &block.terminator {
-            terminator.for_each_value(|value| _ = values.insert(*value));
+/// Each value the expression uses which must exist at runtime. This is every value except a
+/// callee which is called directly.
+fn used_values(scope: &Scope, expr: &Expr, kind: &impl Fn(DefinitionId) -> Kind) -> Vec<Value> {
+    let callee = match expr {
+        Expr::Call { callee: Callee::Function(function) | Callee::Closure(function), .. } => Some(function),
+        Expr::Let { value: Prim::PackClosure { function, .. }, .. } => Some(function),
+        _ => None,
+    };
+    let callee = callee.filter(|callee| !matches!(resolve(callee, scope, kind), Target::Value));
+    let mut values = Vec::new();
+    expr.for_each_value(|value| {
+        if Some(value) != callee {
+            values.push(*value);
         }
-    }
-    while {
-        let mut changed = false;
-        // Reversed since an `Id` refers to an earlier instruction
-        for (id, instruction) in definition.instructions.iter().rev() {
-            if let Instruction::Id(inner) = instruction
-                && values.contains(&Value::InstructionResult(id))
-            {
-                changed |= values.insert(*inner);
-            }
-        }
-        changed
-    } {}
+    });
     values
 }

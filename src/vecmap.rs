@@ -18,6 +18,14 @@ impl<K, V> Default for VecMap<K, V> {
 }
 
 impl<K, V> VecMap<K, V> {
+    /// A map holding the given value for each of its first keys, up to the given length
+    pub fn filled(len: usize, value: V) -> Self
+    where
+        V: Clone,
+    {
+        Self { items: vec![value; len], id: PhantomData }
+    }
+
     pub fn push(&mut self, item: V) -> K
     where
         K: From<usize>,

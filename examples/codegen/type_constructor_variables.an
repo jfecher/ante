@@ -3,6 +3,18 @@ same (x: f a): f a = x
 
 both (x: f a) (y: f a): (f a, f a) = (x, y)
 
+// A type constructor given as a type argument is applied exactly, even where a function using
+// it is not inlined
+
+// Recursive, so it is never inlined
+keep (x: f a) (n: I32): f a =
+    if n == 0 then x else keep x (n - 1)
+
+keep2 (x: f a b) (n: I32): f a b =
+    if n == 0 then x else keep2 x (n - 1)
+
+pair (x: f a) (y: f b): (f a, f b) = (x, y)
+
 main () =
     match same (Maybe.Some 3)
     | Some n -> println n
@@ -11,7 +23,27 @@ main () =
     | (Some n, None) -> println n
     | _ -> println 0
 
+    match keep (Maybe.Some 3) 5
+    | Some n -> println n
+    | None -> println 0
+
+    ok: Result I32 String = Result.Ok 7
+    match keep2 ok 2
+    | Ok n -> println n
+    | Error message -> println message
+
+    match pair (Maybe.Some 'x') (Maybe.Some 4)
+    | (Some c, Some n) ->
+        println c
+        println n
+    | _ -> println 0
+
 // args: --delete-binary --no-color
 // expected stdout:
 // 3
 // 1
+// 3
+// 7
+// x
+// 4
+

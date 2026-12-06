@@ -1,7 +1,6 @@
 import Std.Collections.Vec
 
 // A loop body or closure may run again, so it may not use a binding it invalidates
-import Std.Collections.Vec.get, clear, push
 repeat (count: Usz) (f: fn Usz [env] -> Unit can e) {Drop env e}: Unit can e =
     for i in 0 .. count do f i
 
@@ -58,47 +57,126 @@ bad5 () =
         one := get v 0
         push v 4
 
+// The stream is resumed after the body runs, so the body may not mutate what it iterates
+bad6 () =
+    var v = Vec.of [1, 2, 3]
+    for x in ref v do
+        println x
+        v := Vec.empty ()
+
+bad7 () =
+    var v = Vec.of [1, 2, 3]
+    iter (ref v) fn x ->
+        println x
+        push v 4
+
+bad8 () =
+    var v = Vec.of [1, 2, 3]
+    for _ in windows v 2 do
+        push v 4
+
+both (f: fn Unit [a] -> Unit can e) (g: fn Unit [b] -> Unit can e) {Drop a e} {Drop b e}: Unit can e =
+    f ()
+    g ()
+
+// One closure may not invalidate what another captured
+bad9 (): Unit can Fail, Panic =
+    var v = Vec.of [1, 2, 3]
+    first = get v 0
+    both (fn () -> clear v) (fn () -> use first)
+
+bad10 (): Unit can Fail, Panic =
+    var v = Vec.of [1, 2, 3]
+    first = get v 0
+    while (use first; true) do
+        push v 4
+
+ok3 () =
+    v = Vec.of [1, 2, 3]
+    var other = Vec.empty ()
+    for x in ref v do
+        push other x.*
+
+ok4 (): Unit can Fail, Panic =
+    var v = Vec.of [1, 2, 3]
+    first = get v 0
+    both (fn () -> use first) (fn () -> use first)
+
 // args: --check --no-color
 // expected exit status: 1
 // expected stderr:
-// examples/typechecking/borrows/invalidation_in_loops.an:14:13
-// 13 |     for _i in 0 .. 3 do
+// examples/typechecking/borrows/invalidation_in_loops.an:13:13
+// 12 |     for _i in 0 .. 3 do
 //    |         // error: one may be invalidated by a later mutation in a for loop, which may run again
-// 14 |         use one
+// 13 |         use one
 //    |             ^^^
-// 15 |         clear v	// note: one may be invalidated by this mutation
+// 14 |         clear v	// note: one may be invalidated by this mutation
 //    |         -------
 // 
-// examples/typechecking/borrows/invalidation_in_loops.an:21:13
-// 20 |     repeat 3 fn _ ->
+// examples/typechecking/borrows/invalidation_in_loops.an:20:13
+// 19 |     repeat 3 fn _ ->
 //    |         // error: one may be invalidated by a later mutation in a closure, which may run again
-// 21 |         use one
+// 20 |         use one
 //    |             ^^^
-// 22 |         clear v	// note: one may be invalidated by this mutation
+// 21 |         clear v	// note: one may be invalidated by this mutation
 //    |         -------
 // 
-// examples/typechecking/borrows/invalidation_in_loops.an:29:9
-// 27 |     for _i in 0 .. 3 do
-// 28 |         push v 4	// note: one may be invalidated by this mutation
+// examples/typechecking/borrows/invalidation_in_loops.an:28:9
+// 26 |     for _i in 0 .. 3 do
+// 27 |         push v 4	// note: one may be invalidated by this mutation
 //    |         --------
-// 29 |     use one	// error: one may have been invalidated by an earlier mutation
+// 28 |     use one	// error: one may have been invalidated by an earlier mutation
 //    |         ^^^
 // 
-// examples/typechecking/borrows/invalidation_in_loops.an:43:13
-// 41 |     while true do
-// 42 |         clear v	// note: one may be invalidated by this mutation
+// examples/typechecking/borrows/invalidation_in_loops.an:42:13
+// 40 |     while true do
+// 41 |         clear v	// note: one may be invalidated by this mutation
 //    |         -------
-// 43 |         use one	// error: one may have been invalidated by an earlier mutation
+// 42 |         use one	// error: one may have been invalidated by an earlier mutation
 //    |             ^^^
 // 
-// examples/typechecking/borrows/invalidation_in_loops.an:57:13
-// 56 |     for _i in 0 .. 3 do
+// examples/typechecking/borrows/invalidation_in_loops.an:56:13
+// 55 |     for _i in 0 .. 3 do
 //    |         // error: one may be invalidated by a later mutation in a for loop, which may run again
-// 57 |         use one
+// 56 |         use one
 //    |             ^^^
-// 58 |         one := get v 0
-// 59 |         push v 4	// note: one may be invalidated by this mutation
+// 57 |         one := get v 0
+// 58 |         push v 4	// note: one may be invalidated by this mutation
 //    |         --------
 // 
-// Found 5 errors and 0 warnings
+// examples/typechecking/borrows/invalidation_in_loops.an:63:5
+// 62 |     var v = Vec.of [1, 2, 3]
+//    |     // error: a reference held by a cannot alias a place mutated by e in this use of for, but 'v was used for both
+// 63 |     for x in ref v do
+//    |     ^^^^^^^^^^^^^^^^^
+// 64 |         println x
+// 
+// examples/typechecking/borrows/invalidation_in_loops.an:69:5
+// 68 |     var v = Vec.of [1, 2, 3]
+//    |     // error: a reference held by a cannot alias a place mutated by e2 in this use of iter, but 'v was used for both
+// 69 |     iter (ref v) fn x ->
+//    |     ^^^^
+// 70 |         println x
+// 
+// examples/typechecking/borrows/invalidation_in_loops.an:75:5
+// 74 |     var v = Vec.of [1, 2, 3]
+//    |     // error: a reference held by s cannot alias a place mutated by e in this use of for, but 'v was used for both
+// 75 |     for _ in windows v 2 do
+//    |     ^^^^^^^^^^^^^^^^^^^^^^^
+// 76 |         push v 4
+// 
+// examples/typechecking/borrows/invalidation_in_loops.an:86:5
+// 85 |     first = get v 0
+//    |     // error: a reference held by b cannot alias a place mutated by e in this use of both, but 'v was used for both
+// 86 |     both (fn () -> clear v) (fn () -> use first)
+//    |     ^^^^
+// 
+// examples/typechecking/borrows/invalidation_in_loops.an:91:5
+// 90 |     first = get v 0
+//    |     // error: a reference held by c cannot alias a place mutated by e in this use of while, but 'v was used for both
+// 91 |     while (use first; true) do
+//    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+// 92 |         push v 4
+// 
+// Found 10 errors and 0 warnings
 

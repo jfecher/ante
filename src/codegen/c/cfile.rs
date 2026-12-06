@@ -56,8 +56,6 @@ impl CFile {
         result
     }
 
-    // TODO: Should [super::write_cached_tuple_type] be changed to use this method?
-    #[allow(unused)]
     pub(super) fn add_type_declaration(&mut self, decl: &str) {
         self.type_declarations += decl;
         self.type_declarations += "\n";
@@ -131,44 +129,30 @@ typedef double ante_f64;
 #endif
 
 #if defined(__GNUC__) || defined(__clang__)
-#define ANTE_RETURNS_TWICE __attribute__((returns_twice))
-#define ANTE_NORETURN __attribute__((noreturn))
+#define ANTE_THREAD_LOCAL __thread
 #define ANTE_UNREACHABLE() __builtin_unreachable()
 #define ANTE_INF() __builtin_inf()
 #define ANTE_NAN() __builtin_nan(\"\")
 #elif defined(_MSC_VER)
 #include <math.h>
-#define ANTE_RETURNS_TWICE
-#define ANTE_NORETURN
+#define ANTE_THREAD_LOCAL __declspec(thread)
 #define ANTE_UNREACHABLE() __assume(0)
 #define ANTE_INF() INFINITY
 #define ANTE_NAN() NAN
 #else
 #include <math.h>
-#define ANTE_RETURNS_TWICE
-#define ANTE_NORETURN
+#define ANTE_THREAD_LOCAL _Thread_local
 #define ANTE_UNREACHABLE() ((void)0)
 #define ANTE_INF() INFINITY
 #define ANTE_NAN() NAN
 #endif
 ";
 
-        self.type_declarations += "typedef struct { char _unused; } Unit;\n";
         self.function_declarations += "void* malloc(size_t);\n";
         self.function_declarations += "void* memcpy(void*, void*, size_t);\n";
         self.function_declarations += "void* memset(void*, int, size_t);\n";
         self.function_declarations += "double fmod(double, double);\n";
-        // Used by `SetJmp` and `LongJmp`. These are not declared via `setjmp.h` since its
-        // `jmp_buf` parameter type would conflict with the `void*` we pass.
-        // On Windows x64, _setjmp takes a second frame argument
-        self.function_declarations += "#ifdef _WIN32\n";
-        self.function_declarations += "ANTE_RETURNS_TWICE int _setjmp(void*, void*);\n";
-        self.function_declarations += "#define ANTE_SETJMP(buf) _setjmp((buf), 0)\n";
-        self.function_declarations += "#else\n";
-        self.function_declarations += "ANTE_RETURNS_TWICE int _setjmp(void*);\n";
-        self.function_declarations += "#define ANTE_SETJMP(buf) _setjmp(buf)\n";
-        self.function_declarations += "#endif\n";
-        self.function_declarations += "ANTE_NORETURN void mco_abort_longjmp(void*, void*, int);\n";
+        self.function_declarations += "extern ANTE_THREAD_LOCAL void* ante_abort_target;\n";
         self.function_declarations += "#define ANTE_INTEGER_OVERFLOW() do { ante_write_stderr((void*)\"Integer overflow\\n\", 17); exit(1); } while (0)\n";
         self
     }

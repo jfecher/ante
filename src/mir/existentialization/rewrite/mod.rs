@@ -1,22 +1,22 @@
-//! This module rewrites one polymorphic definition into its single existentialized form, see
-//! [rewrite_definition]. Its submodules each rewrite one kind of instruction:
-//! - `entry`: the definition's own parameters and block parameters
+//! This module rewrites one polymorphic definition into its single existentialized form. Its
+//! submodules each rewrite one kind of instruction:
+//! - `entry`: the definition's own parameters and continuation parameters
 //! - `calls`: calls, function values, and calls to and from C
 //! - `memory`: aggregates, loads, stores, allocations, and atomics
 //! - `destinations`: choosing where dynamic values are built to avoid copying them
 
+use crate::mir::TypeKind;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     iterator_extensions::mapvec,
     mir::{
-        BlockId, Definition, Instruction, InstructionId, JmpTarget, TerminatorInstruction, Type, Value,
+        Callee, ContId, Definition, Expr, ExprId, Prim, Type, UnaryOp, Value, Var,
         existentialization::{
             AtomicOperation, Shared,
             analysis::Kind,
             builder::{Arg, FunctionBuilder, usz_value},
-            resolve::{self, Bindings, Target},
-            types::is_dynamic,
+            resolve::{self, Bindings, Scope, Target},
         },
     },
 };
@@ -30,47 +30,152 @@ use destinations::Hint;
 
 pub(super) fn rewrite_definition(shared: &Shared, old: &Definition) -> Definition {
     let mut rewriter = Rewriter::new(shared, old);
-    for block in old.topological_sort() {
-        rewriter.rewrite_block(block);
+    let body = rewriter.later(old.body);
+    // Continuations nest as deep as a function is long, so this must not recurse
+    while let Some((expr, placeholder)) = rewriter.unfinished.pop() {
+        let start = rewriter.rewrite_run(expr);
+        let function = &mut rewriter.builder.function;
+        function.exprs[placeholder] = function.exprs[start].clone();
     }
-    rewriter.builder.finish()
+    rewriter.builder.finish(body)
 }
 
 struct Rewriter<'a> {
     builder: FunctionBuilder<'a>,
     old: &'a Definition,
+    scope: Scope<'a>,
 
-    /// Each old value's replacement
-    values: FxHashMap<Value, Value>,
+    /// Each old variable's replacement
+    values: FxHashMap<Var, Value>,
 
-    /// The old values which must exist at runtime
-    materialized: &'a FxHashSet<Value>,
+    /// Each old local continuation's replacement
+    conts: FxHashMap<ContId, ContId>,
 
-    /// The storage of each block parameter with a dynamic type
-    block_slots: FxHashMap<BlockId, Value>,
+    /// The old variables which must exist at runtime
+    materialized: &'a FxHashSet<Var>,
+
+    /// The storage of each continuation parameter with a dynamic type
+    parameter_slots: FxHashMap<Var, Value>,
 
     /// Where a function with a dynamic result writes it
     result_slot: Option<Value>,
 
-    /// Where each dynamic value used only once should be built, see [destinations::destination_hints]
-    hints: FxHashMap<InstructionId, Hint>,
+    /// Where each dynamic value used only once should be built
+    hints: FxHashMap<Var, Hint>,
 
     /// The storage chosen for each dynamic value with a hint or which is the target of one
-    destinations: FxHashMap<InstructionId, Value>,
+    destinations: FxHashMap<Var, Value>,
 
-    /// Whether this remains a global rather than becoming a function
-    stays_global: bool,
+    /// Each old expression still to rewrite, with the expression its replacement goes in
+    unfinished: Vec<(ExprId, ExprId)>,
 }
 
 impl<'a> Rewriter<'a> {
-    fn rewrite_block(&mut self, block: BlockId) {
-        self.builder.block = block;
-        for instruction in &self.old.blocks[block].instructions {
-            self.rewrite_instruction(*instruction);
+    /// Returns where the replacement of an old expression will be once it is rewritten
+    fn later(&mut self, expr: ExprId) -> ExprId {
+        let placeholder = self.builder.function.push(Expr::Unreachable);
+        self.unfinished.push((expr, placeholder));
+        placeholder
+    }
+
+    /// Rewrites the run of straight-line code starting at an expression, returning its replacement.
+    /// What it branches to is rewritten later.
+    fn rewrite_run(&mut self, mut expr: ExprId) -> ExprId {
+        let old = self.old;
+        self.builder.start_run();
+        loop {
+            match &old.exprs[expr] {
+                Expr::Let { var, value, rest } => {
+                    self.rewrite_let(*var, value);
+                    expr = *rest;
+                },
+                Expr::Call { result, callee, arguments, unwind, rest, .. } => {
+                    assert!(unwind.is_none(), "unwinding is lowered before existentialization");
+                    let (Callee::Function(function) | Callee::Closure(function)) = callee else {
+                        unreachable!("effects are lowered before existentialization")
+                    };
+                    let typ = old.vars[*result].typ;
+                    let replacement = self.call(*result, function, arguments, &typ);
+                    self.keep_name(*result, replacement);
+                    self.values.insert(*result, replacement);
+                    expr = *rest;
+                },
+                Expr::LetCont { conts, rest } => {
+                    let new_conts = mapvec(conts, |cont| self.declare_cont(*cont));
+                    for (cont, new_cont) in conts.iter().zip(&new_conts) {
+                        let body = old.conts[*cont].body.expect("a local continuation has a body");
+                        let body = self.later(body);
+                        self.builder.function.conts[*new_cont].body = Some(body);
+                    }
+                    let rest = self.later(*rest);
+                    return self.builder.end_run(Expr::LetCont { conts: new_conts, rest });
+                },
+                Expr::Jump { cont, arguments } if *cont == ContId::RETURN => {
+                    let value = &arguments[0];
+                    let result = match self.result_slot {
+                        Some(slot) => {
+                            let (arg, typ) = self.arg(value);
+                            self.builder.store(slot, arg, &typ);
+                            slot
+                        },
+                        None => self.direct(value),
+                    };
+                    return self.builder.end_run(Expr::Jump { cont: ContId::RETURN, arguments: vec![result] });
+                },
+                // A dynamic argument is passed through the storage of its parameter
+                Expr::Jump { cont, arguments } => {
+                    let mut new_arguments = Vec::with_capacity(arguments.len());
+                    for (parameter, argument) in old.conts[*cont].parameters.iter().zip(arguments) {
+                        match self.parameter_slots.get(parameter).copied() {
+                            Some(slot) => {
+                                let (arg, typ) = self.arg(argument);
+                                self.builder.store(slot, arg, &typ);
+                            },
+                            None => new_arguments.push(self.direct(argument)),
+                        }
+                    }
+                    return self.builder.end_run(Expr::Jump { cont: self.conts[cont], arguments: new_arguments });
+                },
+                Expr::If { condition, then, else_ } => {
+                    let condition = self.direct(condition);
+                    let (then, else_) = (self.later(*then), self.later(*else_));
+                    return self.builder.end_run(Expr::If { condition, then, else_ });
+                },
+                Expr::Switch { value, cases, default } => {
+                    let value = self.direct(value);
+                    let cases = mapvec(cases, |(tag, body)| (*tag, self.later(*body)));
+                    let default = self.later(*default);
+                    return self.builder.end_run(Expr::Switch { value, cases, default });
+                },
+                Expr::Unreachable => return self.builder.end_run(Expr::Unreachable),
+                Expr::Handle { .. } => unreachable!("effects are lowered before existentialization"),
+            }
         }
-        let terminator = self.old.blocks[block].terminator.as_ref().expect("block without a terminator");
-        let terminator = self.rewrite_terminator(terminator);
-        self.builder.function.blocks[block].terminator = Some(terminator);
+    }
+
+    /// Declares the replacement of an old local continuation. A parameter with a dynamic type
+    /// becomes storage which each jump writes its argument to.
+    fn declare_cont(&mut self, cont: ContId) -> ContId {
+        let old = self.old;
+        let data = &old.conts[cont];
+        let mut parameters = Vec::with_capacity(data.parameters.len());
+        for parameter in &data.parameters {
+            let typ = &old.vars[*parameter].typ;
+            if self.builder.indirect(typ) {
+                let slot = self.builder.slot(typ);
+                self.parameter_slots.insert(*parameter, slot);
+                self.keep_name(*parameter, slot);
+                self.values.insert(*parameter, slot);
+            } else {
+                let new_parameter = self.builder.function.new_var(self.lower(typ));
+                self.keep_name(*parameter, Value::Var(new_parameter));
+                self.values.insert(*parameter, Value::Var(new_parameter));
+                parameters.push(new_parameter);
+            }
+        }
+        let new_cont = self.builder.function.new_cont(data.kind, parameters);
+        self.conts.insert(cont, new_cont);
+        new_cont
     }
 
     // Values
@@ -80,11 +185,11 @@ impl<'a> Rewriter<'a> {
     }
 
     fn old_type(&self, value: &Value) -> Type {
-        self.old.type_of_value(value, &self.shared().mir.externals, &self.shared().mir.definitions)
+        self.shared().program.type_of(self.old, value)
     }
 
     fn resolve(&self, value: &Value) -> Target {
-        resolve::resolve(value, self.old, &|id| self.shared().kind(id))
+        resolve::resolve(value, &self.scope, &|id| self.shared().kind(id))
     }
 
     /// The replacement of an old value
@@ -95,11 +200,10 @@ impl<'a> Rewriter<'a> {
                 let typ = self.old_type(value);
                 self.builder.definition_value(*id, &Bindings::Identity, &typ)
             },
-            Value::InstructionResult(_) | Value::Parameter(..) => *self
+            Value::Var(var) => *self
                 .values
-                .get(value)
-                .unwrap_or_else(|| panic!("existentialization: `{value}` in `{}` has no replacement", self.old.name)),
-            Value::Error => panic!("existentialization: error value"),
+                .get(var)
+                .unwrap_or_else(|| panic!("existentialization: {var:?} in `{}` has no replacement", self.old.name)),
             constant => *constant,
         }
     }
@@ -123,130 +227,97 @@ impl<'a> Rewriter<'a> {
         self.shared().types.lower(typ)
     }
 
-    // Instructions
+    // Primitives
 
-    fn rewrite_instruction(&mut self, id: InstructionId) {
-        let result = Value::InstructionResult(id);
-        let typ = self.old.instruction_result_type(id).clone();
-        let replacement = match &self.old.instructions[id] {
-            Instruction::Call { function, arguments } | Instruction::CallClosure { closure: function, arguments } => {
-                Some(self.call(id, function, arguments, &typ))
-            },
-            Instruction::PackClosure { function, environment } => Some(self.pack_closure(function, environment, &typ)),
-            Instruction::ClosureEnvironment(closure) => Some(self.environment_of(closure, &typ)),
-            Instruction::Instantiate(target, bindings) => self.materialized.contains(&result).then(|| {
+    fn rewrite_let(&mut self, id: Var, value: &Prim) {
+        let typ = self.old.vars[id].typ;
+        let replacement = match value {
+            Prim::PackClosure { function, environment } => Some(self.pack_closure(function, environment, &typ)),
+            Prim::ClosureEnvironment(closure) => Some(self.environment_of(closure, &typ)),
+            Prim::Instantiate(target, bindings) => self.materialized.contains(&id).then(|| {
                 let bindings = Bindings::Explicit(bindings.clone());
                 self.builder.definition_value(*target, &bindings, &typ)
             }),
-            Instruction::Id(value) => self.materialized.contains(&result).then(|| self.value(value)),
-            Instruction::IndexTuple { tuple, index } => Some(self.index_tuple(tuple, *index, &typ)),
-            Instruction::MakeTuple(fields) => Some(self.make_tuple(id, fields, &typ)),
-            Instruction::MakeArray(elements) => Some(self.make_array(id, elements, &typ)),
-            Instruction::MakeBytes(bytes) => {
-                Some(self.builder.emit(Instruction::MakeBytes(bytes.clone()), Type::POINTER))
-            },
-            Instruction::StackAlloc { value, .. } => Some(self.stack_alloc(value)),
-            Instruction::StackAllocUninit(element) => Some(self.stack_alloc_uninit(element)),
-            Instruction::AllocShared(value) => Some(self.alloc_shared(value)),
-            Instruction::Store { pointer, value } => Some(self.store(pointer, value)),
-            Instruction::GetFieldPtr { struct_ptr, struct_type, index } => {
+            Prim::IndexTuple { tuple, index } => Some(self.index_tuple(tuple, *index, &typ)),
+            Prim::MakeTuple(fields) => Some(self.make_tuple(id, fields, &typ)),
+            Prim::MakeArray(elements) => Some(self.make_array(id, elements, &typ)),
+            Prim::MakeBytes(bytes) => Some(self.builder.emit(Prim::MakeBytes(bytes.clone()), Type::POINTER)),
+            Prim::StackAlloc { value, .. } => Some(self.stack_alloc(value)),
+            Prim::StackAllocUninit(element) => Some(self.stack_alloc_uninit(element)),
+            Prim::AllocShared(value) => Some(self.alloc_shared(value)),
+            Prim::Store { pointer, value } => Some(self.store(pointer, value)),
+            Prim::GetFieldPtr { struct_ptr, struct_type, index } => {
                 Some(self.get_field_ptr(struct_ptr, struct_type, *index))
             },
-            Instruction::Transmute(value) => Some(self.transmute(id, value, &typ)),
-            Instruction::Deref(pointer) => Some(self.deref(id, pointer, &typ)),
-            Instruction::SizeOf(sized) => Some(usz_value(self.builder.layout(sized).size)),
-            Instruction::ArrayLen(Type::Array { length, .. }) => Some(usz_value(self.builder.array_length(length))),
-            Instruction::ArrayLen(array) => panic!("ArrayLen of the non-array `{array}`"),
-            Instruction::LookupEvidence { .. } | Instruction::RestEvidence { .. } | Instruction::MakeEvidence(_) => {
+            Prim::Unary(UnaryOp::Transmute, value) => Some(self.transmute(id, value, &typ)),
+            Prim::Unary(UnaryOp::Deref, pointer) => Some(self.deref(id, pointer, &typ)),
+            Prim::SizeOf(sized) => Some(usz_value(self.builder.layout(sized).size)),
+            Prim::ArrayLen(array) => match array.kind() {
+                TypeKind::Array { length, .. } => Some(usz_value(self.builder.array_length(length))),
+                _ => panic!("ArrayLen of the non-array `{array}`"),
+            },
+            Prim::LookupEvidence { .. } | Prim::RestEvidence { .. } | Prim::MakeEvidence(_) => {
                 unreachable!("evidence is lowered to tuples before existentialization")
             },
-            Instruction::Extern(name) => Some(self.extern_symbol(name, &typ)),
-            Instruction::AtomicLoad { pointer, ordering } if is_dynamic(&typ) => {
+            Prim::Extern(name) => Some(self.extern_symbol(name, &typ)),
+            Prim::AtomicLoad { pointer, ordering } if self.builder.shared.types.is_dynamic(&typ) => {
                 Some(self.dynamic_atomic(AtomicOperation::Load(*ordering), pointer, &[], &typ))
             },
-            Instruction::AtomicStore { pointer, value, ordering } if is_dynamic(&self.old_type(value)) => {
+            Prim::AtomicStore { pointer, value, ordering }
+                if self.builder.shared.types.is_dynamic(&self.old_type(value)) =>
+            {
                 Some(self.dynamic_atomic(AtomicOperation::Store(*ordering), pointer, &[*value], &typ))
             },
-            Instruction::AtomicRmw { op, pointer, value, ordering } if is_dynamic(&typ) => {
+            Prim::AtomicRmw { op, pointer, value, ordering } if self.builder.shared.types.is_dynamic(&typ) => {
                 Some(self.dynamic_atomic(AtomicOperation::Rmw(*op, *ordering), pointer, &[*value], &typ))
             },
-            Instruction::AtomicCmpxchg { pointer, expected, desired, success, failure } if is_dynamic(&typ) => {
+            Prim::AtomicCmpxchg { pointer, expected, desired, success, failure }
+                if self.builder.shared.types.is_dynamic(&typ) =>
+            {
                 let operation = AtomicOperation::Cmpxchg(*success, *failure);
                 Some(self.dynamic_atomic(operation, pointer, &[*expected, *desired], &typ))
             },
-            Instruction::Capability | Instruction::Handle { .. } | Instruction::Perform { .. } => {
-                unreachable!("effects are lowered before existentialization")
-            },
-            Instruction::MemCopy { .. } | Instruction::GlobalAddress(_) => {
-                unreachable!("existentialization instructions are only created by existentialization")
+            Prim::ReifyResume => unreachable!("effects are lowered before existentialization"),
+            // Whatever its storage holds will do
+            Prim::Undefined if self.builder.indirect(&typ) => Some(self.storage(id, &typ)),
+            Prim::MemCopy { .. } | Prim::GlobalAddress(_) => {
+                unreachable!("these are only created by existentialization")
             },
             other => Some(self.scalar(id, other, &typ)),
         };
         if let Some(replacement) = replacement {
-            self.values.insert(result, replacement);
+            self.keep_name(id, replacement);
+            self.values.insert(id, replacement);
         }
     }
 
-    /// An instruction on static values, which is kept as is
-    fn scalar(&mut self, id: InstructionId, instruction: &Instruction, typ: &Type) -> Value {
-        assert!(!is_dynamic(typ), "existentialization: `{instruction:?}` in `{}` on a dynamic type", self.old.name);
-        let mut instruction = instruction.clone();
-        instruction.for_each_value_mut(|value| *value = self.direct(value));
+    /// Names the replacement of an old variable after it, if it is a new variable of its own
+    fn keep_name(&mut self, old: Var, replacement: Value) {
+        if let (Value::Var(new), Some(name)) = (replacement, &self.old.vars[old].name) {
+            let new = &mut self.builder.function.vars[new];
+            if new.name.is_none() {
+                new.name = Some(name.clone());
+            }
+        }
+    }
+
+    /// A primitive on static values, which is kept as is
+    fn scalar(&mut self, id: Var, value: &Prim, typ: &Type) -> Value {
+        assert!(
+            !self.builder.shared.types.is_dynamic(typ),
+            "existentialization: `{value:?}` in `{}` on a dynamic type",
+            self.old.name
+        );
+        let mut value = value.clone();
+        value.for_each_value_mut(|operand| *operand = self.direct(operand));
         let lowered = self.lower(typ);
-        let result = self.builder.emit(instruction, lowered);
+        let result = self.builder.emit(value, lowered);
         if !self.builder.indirect(typ) {
             return result;
         }
-        // An instruction with an aggregate result, such as overflowing arithmetic
+        // A primitive with an aggregate result, such as overflowing arithmetic
         let slot = self.storage(id, typ);
-        self.builder.emit(Instruction::Store { pointer: slot, value: result }, Type::UNIT);
+        self.builder.emit(Prim::Store { pointer: slot, value: result }, Type::UNIT);
         slot
-    }
-
-    // Terminators
-
-    fn rewrite_terminator(&mut self, terminator: &TerminatorInstruction) -> TerminatorInstruction {
-        match terminator {
-            TerminatorInstruction::Jmp(target) => TerminatorInstruction::Jmp(self.jump_target(target)),
-            TerminatorInstruction::If { condition, then, else_, end } => {
-                let condition = self.direct(condition);
-                let then = self.jump_target(then);
-                let else_ = self.jump_target(else_);
-                TerminatorInstruction::If { condition, then, else_, end: *end }
-            },
-            TerminatorInstruction::Switch { int_value, cases, else_, end } => {
-                let int_value = self.direct(int_value);
-                let cases = mapvec(cases, |(tag, target)| (*tag, self.jump_target(target)));
-                let else_ = self.jump_target(else_);
-                TerminatorInstruction::Switch { int_value, cases, else_, end: *end }
-            },
-            TerminatorInstruction::Unreachable => TerminatorInstruction::Unreachable,
-            TerminatorInstruction::Return(value) | TerminatorInstruction::Result(value) => {
-                if let Some(slot) = self.result_slot {
-                    let (arg, typ) = self.arg(value);
-                    self.builder.store(slot, arg, &typ);
-                    return TerminatorInstruction::Return(slot);
-                }
-                let value = self.direct(value);
-                if self.stays_global {
-                    TerminatorInstruction::Result(value)
-                } else {
-                    TerminatorInstruction::Return(value)
-                }
-            },
-        }
-    }
-
-    /// Passes a dynamic block argument through the target block's storage
-    fn jump_target(&mut self, (target, argument): &JmpTarget) -> JmpTarget {
-        let argument = argument.and_then(|argument| match self.block_slots.get(target).copied() {
-            Some(slot) => {
-                let (arg, typ) = self.arg(&argument);
-                self.builder.store(slot, arg, &typ);
-                None
-            },
-            None => Some(self.direct(&argument)),
-        });
-        (*target, argument)
     }
 }

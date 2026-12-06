@@ -1,0 +1,59 @@
+type Thing = nothing: Unit
+
+trait Foo a =
+    foo: fn a -> Unit
+
+call_foo () =
+    // The call from which the `Foo a` constraint arises
+    Foo.foo (Thing ())
+
+// Two competing non-capturing impls for `Foo Thing` produce values with the same env shape,
+// so implicit resolution genuinely can't pick one.
+impl candidate1: Foo Thing with
+    foo _ = ()
+
+impl candidate2: Foo Thing with
+    foo _ = ()
+
+trait Named t =
+    name: I32
+
+impl named_bool: Named Bool with
+    name = 7
+
+show (x: t) {Named t}: I32 = (Std.Mem.forget x; Named.name)
+
+// A generic impl that wraps another impl of the same trait also matches the local
+// `{Cmp t}`, so this is ambiguous. It used to silently pick `my_rev`, reversing `ge`.
+impl my_rev {cmp: Cmp t c}: Cmp t with
+    (<) l r = Cmp.(<) r l {cmp}
+
+ge (a: ref t) (b: ref t) {Cmp t} = not (a < b)
+
+main () =
+    println (ge (ref 1i32) (ref 2i32) {cmp_i32})
+
+impl drop_thing: Drop Thing pure with
+    drop _ = ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/ambiguous_impls.an:8:5
+//  7 |     // The call from which the `Foo a` constraint arises
+//    |     // error: Multiple matching implicits found for type Foo Thing required by foo: candidate1, candidate2
+//  8 |     Foo.foo (Thing ())
+//    |     ^^^^^^^
+// 
+// examples/typechecking/ambiguous_impls.an:24:49
+//    | // error: Multiple matching implicits found for type Named _ required by name: _, named_bool
+// 24 | show (x: t) {Named t}: I32 = (Std.Mem.forget x; Named.name)
+//    |                                                 ^^^^^^^^^^
+// 
+// examples/typechecking/ambiguous_impls.an:31:43
+//    | // error: Multiple matching implicits found for type Cmp t required by <: _, my_rev
+// 31 | ge (a: ref t) (b: ref t) {Cmp t} = not (a < b)
+//    |                                           ^
+// 
+// Found 3 errors and 0 warnings
+

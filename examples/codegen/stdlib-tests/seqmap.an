@@ -1,5 +1,4 @@
-import Std.Collections.SeqMap.module, type, impl
-import Std.Fail.assert, abort_on_fail
+import Std.Collections.SeqMap.module, impl
 
 type Tag = id: U32
 
