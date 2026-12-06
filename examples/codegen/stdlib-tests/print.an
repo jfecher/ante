@@ -1,0 +1,57 @@
+import Std.Collections.Vec
+
+type Point = x: I32, y: I32
+
+impl drop_point: Drop Point pure with
+    drop _ = ()
+
+impl print_point: Display Point pure with
+    print p =
+        print "("
+        print p.x
+        print ", "
+        print p.y
+        print ")"
+
+test_dbg_pure (v: ref (Vec I32)): Unit =
+    dbg "hello"
+    dbg 'a'
+    u: U64 = 42
+    dbg u
+    i: I64 = -7
+    dbg i
+    f: F64 = 1.5
+    dbg f
+    dbg true
+    dbg false
+    dbg (1, "two")
+    some_val: Maybe I32 = Some 3
+    dbg some_val
+    none_val: Maybe I32 = None
+    dbg none_val
+    dbg (Point 4 5)
+    dbg v
+
+main () =
+    var v = Vec.empty ()
+    push v 10i32
+    push v 20
+    push v 30
+    test_dbg_pure v
+    dbg [1, 2, 3]
+
+// args: --delete-binary --no-color
+// expected stderr:
+// hello
+// a
+// 42
+// -7
+// 1.5000
+// true
+// false
+// 1, two
+// Some 3
+// None
+// (4, 5)
+// [10, 20, 30]
+// [1, 2, 3]

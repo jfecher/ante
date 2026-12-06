@@ -10,6 +10,7 @@ effect Print =
 
 write_stdout: fn (Ptr Char) Usz -> Unit can Fs = extern "ante_write_stdout"
 write_stderr: fn (Ptr Char) Usz -> Unit can Fs = extern "ante_write_stderr"
+write_stderr_unchecked: fn (Ptr Char) Usz -> Unit = extern "ante_write_stderr"
 
 /// Forwards each printed string to the given function expecting a string pointer
 /// and the length in bytes of that string pointer.
@@ -30,15 +31,20 @@ print_to_stdout (f: a can Print, e): a can Fs, e =
 print_to_stderr (f: a can Print, e): a can Fs, e =
     print_to_sink write_stderr f
 
-/// Display the given String to stderr without using any effects.
+/// Display the given parameter to stderr without adding any Print/Fs effects.
 /// 
 /// This function is intended for debugging purposes. Because it
 /// appears pure to the compiler, there is no guarantee it won't be
 /// optimized out of the program.
-dbg (s: String): Unit =
-    write_stderr: fn (Ptr Char) Usz -> Unit = extern "ante_write_stderr"
-    write_stderr s.data (Usz s.length)
-    write_stderr "\n".data 1
+dbg (x: ref t) {Display t e}: Unit can e =
+    write_string (s: String) = write_stderr_unchecked s.data (Usz s.length)
+    handle print x
+    | write s -> resume (write_stderr_unchecked s.data (Usz s.length))
+    | write_char c -> resume (write_string (cast c))
+    | write_u64 n -> resume (write_string (cast n))
+    | write_i64 n -> resume (write_string (cast n))
+    | write_f64 n -> resume (write_string (cast n))
+    write_stderr_unchecked "\n".data 1
 
 trait Display t (e: effect) =
     print: fn (ref t) -> Unit can Print, e
