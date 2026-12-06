@@ -137,10 +137,7 @@ impl Definition {
 
     pub(super) fn push_call(&mut self, block: BlockId, callee: Callee, arguments: Vec<Value>, typ: Type) -> Value {
         let result = self.out.new_var(typ);
-        self.push_step(
-            block,
-            Expr::Call { result, callee, arguments, unwind: None, unwinds_if: None, rest: self.out.body },
-        );
+        self.push_step(block, Expr::Call { result, callee, arguments, unwind: None, rest: self.out.body });
         Value::Var(result)
     }
 

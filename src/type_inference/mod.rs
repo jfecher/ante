@@ -276,6 +276,10 @@ struct TypeChecker<'local, 'inner> {
     /// of its drops. These are the row variables used for that. See [Self::discharge_effects].
     loop_row_ends: FxHashSet<TypeVariableId>,
 
+    /// The effect row of each handle whose body or branches are being inferred. Its resume
+    /// performs this row, which is only known once they are all inferred.
+    open_handle_rows: Vec<Type>,
+
     /// Environment variables for the body and each branch of every `handle`. These are only decided
     /// once the `handle` is borrow checked.
     handle_environments: FxHashSet<TypeVariableId>,
@@ -471,6 +475,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             once_variables: Vec::new(),
             handle_environments: Default::default(),
             loop_row_ends: Default::default(),
+            open_handle_rows: Vec::new(),
             effect_bounds: Default::default(),
             main: None,
             variable_kinds: Default::default(),
@@ -1004,12 +1009,20 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         // linked to the ambient row below, where an open `e` would absorb the whole row instead.
         // TODO: Remove. This is a workaround for the lack of a constraint-based system.
         let location = locator.locate(self);
-        for target in self.resolve_new_delayed_implicits(implicits_before_call) {
-            // Copying or dropping a function doesn't depend on which effects calling it performs
+        let targets = self.resolve_new_delayed_implicits(implicits_before_call);
+        // The row of a handle still being inferred isn't decided by an impl
+        let mut open_rows = Vec::new();
+        if !targets.is_empty() {
+            for row in &self.open_handle_rows {
+                open_rows.extend(self.unbound_effect_variables(row));
+            }
+        }
+        for target in targets {
+            // Nor does copying or dropping a function depend on which effects calling it performs
             let function = self.copied_or_dropped_function(&target);
             let kept = function.map_or(Vec::new(), |function| self.unbound_effect_variables(&function));
             for id in self.unbound_effect_variables(&target) {
-                if !kept.contains(&id) && !self.loop_row_ends.contains(&id) {
+                if !kept.contains(&id) && !open_rows.contains(&id) && !self.loop_row_ends.contains(&id) {
                     self.try_default_effect_to_pure(id, location.clone());
                 }
             }

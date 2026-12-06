@@ -208,8 +208,8 @@ fn lower_closure_primitives(definition: &mut Definition, types: &FxHashMap<Defin
                 _ => (),
             },
             // `closure(arguments)` becomes `closure.0(arguments, closure.1)`
-            Expr::Call { result, callee: Callee::Closure(closure), arguments, unwind, unwinds_if, rest } => {
-                let (result, closure, unwind, unwinds_if, rest) = (*result, *closure, *unwind, *unwinds_if, *rest);
+            Expr::Call { result, callee: Callee::Closure(closure), arguments, unwind, rest } => {
+                let (result, closure, unwind, rest) = (*result, *closure, *unwind, *rest);
                 let mut arguments = arguments.clone();
                 let closure_type = type_in(types, definition, &closure);
                 let TypeKind::Tuple(fields) = closure_type.kind() else {
@@ -221,7 +221,7 @@ fn lower_closure_primitives(definition: &mut Definition, types: &FxHashMap<Defin
                 arguments.push(Value::Var(environment));
 
                 let callee = Callee::Function(Value::Var(function));
-                let call = definition.push(Expr::Call { result, callee, arguments, unwind, unwinds_if, rest });
+                let call = definition.push(Expr::Call { result, callee, arguments, unwind, rest });
                 let value = Prim::IndexTuple { tuple: closure, index: 1 };
                 let rest = definition.push(Expr::Let { var: environment, value, rest: call });
                 let value = Prim::IndexTuple { tuple: closure, index: 0 };

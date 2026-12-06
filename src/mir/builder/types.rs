@@ -375,24 +375,6 @@ where
         Type::from(FunctionType { parameters, environment, return_type })
     }
 
-    /// What a call of a function of the given type is given as its unwinds_if. These are the
-    /// generics of the definition being built through which the type could come to hold a resume.
-    /// None means it may hold one whatever they are.
-    pub(super) fn unwinds_if(&self, typ: &TCType) -> Option<Type> {
-        use crate::type_inference::generics::Generic;
-        let generics = std::cell::RefCell::new(Vec::new());
-        let always = typ.may_hold_resume_if(self.type_bindings, &|generic| {
-            match self.generics_in_scope.get(&generic) {
-                Some(generic) => generics.borrow_mut().push(Type::from(TypeKind::Generic(*generic))),
-                // Never given a type, so it never is the environment of a resume either
-                None if matches!(generic, Generic::Inferred(_)) => (),
-                None => return true,
-            }
-            false
-        });
-        (!always).then(|| Type::tuple(generics.into_inner()))
-    }
-
     fn is_open_end(&self, typ: &TCType) -> bool {
         match typ {
             TCType::Generic(_) => true,

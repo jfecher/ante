@@ -174,7 +174,7 @@ nested (): I64 can Print =
 
 type Generator env =
    | Empty
-   | Thunk I64 (once fn Unit [env] -> Generator env)
+   | Thunk I64 (once fn Unit [env] -> Generator env can Print)
 
 count (n: I64): Unit can Yield, Flip, Print =
     _t = Tag 4
@@ -182,7 +182,7 @@ count (n: I64): Unit can Yield, Flip, Print =
         if flip () then yield n
         count (n - 1)
 
-sum (a: I64) (g: Generator env): I64 =
+sum (a: I64) (g: Generator env): I64 can Print =
     match g
     | Empty -> a
     | Thunk v f -> sum (v + a) (f ())

@@ -1068,11 +1068,6 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         if self.never_dropped.contains(&root) {
             return;
         }
-        // A type which is still being inferred where the function may unwind has no Drop
-        // impl looked up for it yet
-        if self.dropping_on_abort && typ.contains_unbound_variable(&self.tc.bindings) {
-            return;
-        }
         let Some(owned) = self.tc.owned_place(place) else { return };
         let moved = if matches!(cause, DropCause::InFlight) { None } else { self.moves.moved(place) };
         let partially_moved = match moved {

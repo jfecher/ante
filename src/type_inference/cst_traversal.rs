@@ -1525,6 +1525,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let resume_places_end = self.next_variable(Kind::Place);
         let resume_places = Type::places(&[resume_places_end.clone()], &self.bindings, &TypeBindings::default());
 
+        // Everything the handle itself may perform, which is what the body leaves unhandled and
+        // what each branch performs. Calling resume runs the rest of the body and whichever
+        // branches it reaches, so resume performs these as well.
+        let combined = self.fresh_effect_row();
+        self.open_handle_rows.push(combined.clone());
+
         // The effects each branch performs
         let mut branch_rows = Vec::with_capacity(handle.cases.len());
 
@@ -1565,7 +1571,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 parameters: vec![ParameterType::explicit(r)],
                 environment: Type::resume_env(resume_places.clone()),
                 return_type: result_type.clone(),
-                effects: Type::pure(),
+                effects: combined.clone(),
             }));
 
             let mut handler_params = parameter_types;
@@ -1626,12 +1632,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         }
 
         // Reunifying with each row here lets us give a single error message of each unhandled capability
-        let combined = self.fresh_effect_row();
         self.unify(&leftover, &combined, TypeErrorKind::Effects, handle.expression);
 
         for branch_row in &branch_rows {
             self.unify(branch_row, &combined, TypeErrorKind::Effects, handle.expression);
         }
+        self.open_handle_rows.pop();
         self.propagate_effects(&combined, handle.expression);
         self.item.resume_sites.insert(handle.expression, (resume_places_end, combined));
 

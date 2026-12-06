@@ -1,0 +1,78 @@
+// A handle in which `suspend` keeps resume as a value runs its body in a coroutine.
+// Its other cases are still called directly by the code performing their operation.
+// This used to panic.
+import Std.Collections.Deque.Deque, empty, push_back, pop_front, is_empty
+import Std.Mem.forget
+
+effect Async =
+    once suspend: fn Unit -> Unit
+    once spawn: fn (fn Unit -> Unit can Async, Print) -> Unit
+    once ticks: fn Unit -> I64
+
+type Job k =
+   | Start (fn Unit -> Unit can Async, Print)
+   | Continue k
+
+run (main: fn Unit -> Unit can Async, Print): Unit can Print, Panic =
+    var queue = empty ()
+    var count = 0
+    push_back queue (Job.Start main)
+    while not is_empty queue do
+        match pop_front queue
+        | Some (Continue k) -> k ()
+        | Some (Start f) ->
+            handle f ()
+            | suspend () -> push_back queue (Job.Continue resume)
+            // Drops resume if `push_back` unwinds
+            | spawn g ->
+                push_back queue (Job.Start g)
+                resume ()
+            | ticks () ->
+                count += 1
+                resume count
+        | None -> ()
+    forget queue
+
+worker (name: String) (n: I64): Unit can Async, Print =
+    var i = 0
+    while i < n do
+        println "${name}: step ${i}, tick ${ticks ()}"
+        suspend ()
+        i += 1
+    println "${name}: done"
+
+effect Give a =
+    once give: fn a -> Unit
+    once peek: fn Unit -> a
+
+type Given k a =
+   | Done
+   | Gave a (once fn Unit [k] -> Given k a)
+
+// The handle is in a generic function, so its direct case is given the generics of the function
+first_given (f: fn Unit -> Unit can Give a) (default: a) {Copy a}: Maybe a =
+    outcome = handle f (); Given.Done
+        | give x -> Given.Gave x resume
+        | peek () -> resume default
+    match outcome
+    | Done -> None
+    | Gave x _ -> Some x
+
+gives (): Unit can Give I64 =
+    give (peek () + 1)
+
+main () =
+    run do
+        spawn do worker "spawned" 2
+        worker "main" 1
+
+    println (first_given gives 41)
+
+// args: --delete-binary --no-color
+// expected stdout:
+// main: step 0, tick 1
+// spawned: step 0, tick 2
+// main: done
+// spawned: step 1, tick 3
+// spawned: done
+// Some 42

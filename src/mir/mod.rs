@@ -228,11 +228,6 @@ pub(crate) enum Expr {
     /// call. A tail call's result is returned as is, so the caller's own caller then sees it
     /// unwinding.
     ///
-    /// A call within generic code often may unwind only because of what its generics may turn
-    /// out to be. In that case unwinds_if is a type made of those generics. Once they are known,
-    /// the call can only unwind if that type may hold a resume or it is passed capabilities.
-    /// It is None if the call may unwind whatever they are.
-    ///
     /// Once zero-sized values are erased, a call to a function which returns nothing binds a
     /// result of type [Type::UNIT] which nothing uses.
     Call {
@@ -240,7 +235,6 @@ pub(crate) enum Expr {
         callee: Callee,
         arguments: Vec<Value>,
         unwind: Option<ContId>,
-        unwinds_if: Option<Type>,
         rest: ExprId,
     },
 
@@ -613,7 +607,6 @@ impl Definition {
         for expr in self.exprs.values_mut() {
             match expr {
                 Expr::Let { value, .. } => value.for_each_type_mut(&mut f),
-                Expr::Call { unwinds_if: Some(typ), .. } => f(typ),
                 _ => (),
             }
         }
@@ -626,7 +619,6 @@ impl Definition {
         for expr in self.exprs.values() {
             match expr {
                 Expr::Let { value, .. } => value.for_each_type(&mut f),
-                Expr::Call { unwinds_if: Some(typ), .. } => f(typ),
                 _ => (),
             }
         }

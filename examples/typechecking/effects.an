@@ -39,7 +39,7 @@ main () =
 // 
 // (handle_basic: fn Unit -> Unit can Use String) (): Unit can Use String =
 //     handle fn () -> (log: fn String -> Unit can Log) "test1"
-//     | (log: fn String -> Unit can Log) (v: String) -> fn (v: String) (resume: once fn Unit [ResumeEnv] -> Unit is pure) -> (set: fn String -> Unit can Use String) (v: String)
+//     | (log: fn String -> Unit can Log) (v: String) -> fn (v: String) (resume: once fn Unit [ResumeEnv] -> Unit can Use String) -> (set: fn String -> Unit can Use String) (v: String)
 // 
 // (use_resume: fn Unit -> Unit is pure) () =
 //     handle fn () -> ()

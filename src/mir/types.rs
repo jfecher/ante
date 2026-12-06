@@ -508,6 +508,11 @@ impl Type {
         matches!(self.kind(), TypeKind::Evidence(entries) if entries.len() == 1 && entries[0].rest_generic().is_some())
     }
 
+    /// True if this is evidence holding at least one entry
+    pub(crate) fn holds_capabilities(&self) -> bool {
+        matches!(self.kind(), TypeKind::Evidence(entries) if !entries.is_empty())
+    }
+
     /// The capabilities of fully substituted evidence, in canonical order
     pub(crate) fn evidence_capabilities(entries: &[EvidenceEntry]) -> impl Iterator<Item = (&EffectKey, &Type)> {
         entries.iter().map(|entry| match entry {

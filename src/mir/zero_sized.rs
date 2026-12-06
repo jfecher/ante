@@ -168,9 +168,9 @@ impl Erasure<'_> {
                 Some(value) => Expr::Let { var, value, rest },
                 None => return Err(rest),
             },
-            Expr::Call { result, callee, mut arguments, unwind, unwinds_if, rest } => {
+            Expr::Call { result, callee, mut arguments, unwind, rest } => {
                 arguments.retain(|argument| !self.is_erased(argument));
-                Expr::Call { result, callee, arguments, unwind, unwinds_if, rest }
+                Expr::Call { result, callee, arguments, unwind, rest }
             },
             Expr::Jump { cont, mut arguments } => {
                 arguments.retain(|argument| !self.is_erased(argument));
