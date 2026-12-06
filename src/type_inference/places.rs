@@ -37,11 +37,11 @@ impl ScopeDepth {
     }
 }
 
-/// An explicit mutability modifier on a place, as in `mut 'p` or `read 'p`
+/// An explicit mutability modifier on a place, as in `mut 'p` or `imm 'p`
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum PlaceMode {
     Mut,
-    Read,
+    Imm,
 }
 
 impl PlaceMode {
@@ -50,14 +50,14 @@ impl PlaceMode {
         match kind {
             ReferenceKind::Ref => None,
             ReferenceKind::Mut => Some(PlaceMode::Mut),
-            ReferenceKind::Read => Some(PlaceMode::Read),
+            ReferenceKind::Imm => Some(PlaceMode::Imm),
         }
     }
 
     fn mutability(self) -> Mutability {
         match self {
             PlaceMode::Mut => Mutability::Mutable,
-            PlaceMode::Read => Mutability::ReadOnly,
+            PlaceMode::Imm => Mutability::ReadOnly,
         }
     }
 }
@@ -66,7 +66,7 @@ impl std::fmt::Display for PlaceMode {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             PlaceMode::Mut => write!(f, "mut"),
-            PlaceMode::Read => write!(f, "read"),
+            PlaceMode::Imm => write!(f, "imm"),
         }
     }
 }
@@ -779,11 +779,39 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         places
     }
 
-    /// Apply a body's deferred effects to its function's row, handling `Mutate`s of places it doesn't mention
+    /// Apply a body's deferred effects to its function's row, handling each Mutate of a place it
+    /// doesn't mention.
+    ///
+    /// If implicits_delayed is true, a row still open may be the effects of a dictionary yet to be
+    /// found, which can turn out to mutate a local. Those rows are returned to be discharged with
+    /// [Self::discharge_delayed_effects] once the implicits are resolved.
     pub(super) fn discharge_effects(
-        &mut self, deferred: Vec<Type>, function: &FunctionType, lambda: ExprId, implicits_delayed: bool,
-    ) {
+        &mut self, mut deferred: Vec<Type>, function: &FunctionType, lambda: ExprId, implicits_delayed: bool,
+    ) -> Vec<Type> {
+        let mut delayed = Vec::new();
+        if implicits_delayed {
+            // A deferred variable may since have been bound to a row with an open end of its own
+            let none = TypeBindings::default();
+            let entries = Type::canonicalize_effects(&deferred, &self.bindings, &none);
+            (delayed, deferred) = entries.into_iter().partition(|entry| matches!(entry, Type::Variable(_)));
+        }
         let is_loop_part = self.is_loop_part(lambda);
+        self.discharge_effects_inner(deferred, function, lambda, is_loop_part);
+        delayed
+    }
+
+    /// Discharge the rows [Self::discharge_effects] left for after the function's implicits were resolved
+    pub(super) fn discharge_delayed_effects(&mut self, deferred: Vec<Type>, function: &FunctionType, lambda: ExprId) {
+        self.discharge_effects_inner(deferred, function, lambda, false);
+        // What this added may end the row past the end left open for drops
+        if self.is_loop_part(lambda) {
+            self.mark_loop_row_ends(function);
+        }
+    }
+
+    fn discharge_effects_inner(
+        &mut self, deferred: Vec<Type>, function: &FunctionType, lambda: ExprId, is_loop_part: bool,
+    ) {
         if deferred.is_empty() && !is_loop_part {
             return;
         }
@@ -816,7 +844,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 // An unbound open end in a closed row performs no effects. We wait until the item
                 // is borrow checked to close it though, since a drop within the body or a branch
                 // of a `handle` may still perform any effect of the row.
-                (None, Type::Variable(id)) if closed && !implicits_delayed || self.loop_row_ends.contains(&id) => {
+                (None, Type::Variable(id)) if closed || self.loop_row_ends.contains(&id) => {
                     self.effect_bounds.insert(id, function.effects.clone());
                     self.deferred_effect_defaults.push(id);
                 },
@@ -833,19 +861,23 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         self.unify(&kept, &function.effects, TypeErrorKind::Effects, lambda);
 
         if is_loop_part {
-            for entry in self.collect_effects(&function.effects, &none) {
-                if let Type::Variable(end) = entry {
-                    self.loop_row_ends.insert(end);
-                    self.deferred_effect_defaults.push(end);
-                }
+            self.mark_loop_row_ends(function);
+        }
+    }
+
+    /// Leave each open end of a loop part's row open for drops
+    fn mark_loop_row_ends(&mut self, function: &FunctionType) {
+        for entry in self.collect_effects(&function.effects, &TypeBindings::default()) {
+            if let Type::Variable(end) = entry {
+                self.loop_row_ends.insert(end);
+                self.deferred_effect_defaults.push(end);
             }
         }
     }
 
     /// Every place a function's type mentions, including those of each variable it captures
     fn mentioned_places(&self, function: &FunctionType, lambda: ExprId) -> Vec<PlaceEntry> {
-        let mut captures = self.lambda_free_vars_context(lambda);
-        captures.find_free_variables(lambda, self);
+        let captures = self.lambda_free_vars(lambda, None);
 
         let mut entries = Vec::new();
         for parameter in &function.parameters {
@@ -1026,6 +1058,49 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         Type::places(&[self.place_entry(atom), fresh], &self.bindings, &TypeBindings::default())
     }
 
+    /// The variable for the places the resumes of the handle with this body may not outlive, along
+    /// with the effects the handle itself performs
+    pub(super) fn resume_site(&self, handle_body: ExprId) -> Option<(Type, Type)> {
+        self.item.resume_sites.get(&handle_body).cloned()
+    }
+
+    pub(super) fn is_resume_site(&self, handle_body: ExprId) -> bool {
+        self.item.resume_sites.contains_key(&handle_body)
+    }
+
+    /// The place standing for the handlers the resumes of the handle with this body rely on, which
+    /// live as long as a variable declared at the given scope
+    pub(super) fn resume_place(&self, handle_body: ExprId, scope: ScopeDepth) -> Type {
+        self.place_entry(Place::anonymous(handle_body, scope))
+    }
+
+    /// True if nothing in the given effect row needs a handler. Mutating a place is not handled. An
+    /// effect variable only stands for effects if an item is generic over it, which takes its type
+    /// mentioning the variable more than once. Any other variable is made pure when the item is
+    /// generalized.
+    pub(super) fn performs_no_effects(&self, effects: &Type) -> bool {
+        let effects = self.collect_effects(effects, &TypeBindings::default());
+        effects.iter().all(|effect| match effect {
+            Type::Variable(id) => {
+                !self.item_types.values().any(|typ| typ.count_unification_var_occurrences(*id, &self.bindings) > 1)
+            },
+            effect => self.mutated_places(effect).is_some(),
+        })
+    }
+
+    /// Adds the entries to the places row which the given variable stands for. The variable may
+    /// have been unified with that of another handle which is already decided.
+    pub(super) fn bind_places(&mut self, places: &Type, entries: &[Type]) {
+        let &Type::Variable(mut id) = places else { return };
+        while let Some(Type::Variable(next)) = self.bindings.get(&id) {
+            id = *next;
+        }
+        let mut row = entries.to_vec();
+        row.extend(self.bindings.get(&id).cloned());
+        let row = Type::places(&row, &self.bindings, &TypeBindings::default());
+        self.bindings.insert(id, row);
+    }
+
     /// The row entry for `atom`, mutable if it is rooted in a `var`
     fn place_entry(&self, atom: Place) -> Type {
         let access = PlaceAccess::Plain { mutable: self.place_root_is_mutable(&atom) };
@@ -1109,7 +1184,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             if is_unbound_place(entry) {
                 // Anything may be used as read-only, and a mutable place may be used as anything
                 let unconstrained =
-                    matches!((side, mode), (RowEnd::Expected, PlaceMode::Read) | (RowEnd::Actual, PlaceMode::Mut));
+                    matches!((side, mode), (RowEnd::Expected, PlaceMode::Imm) | (RowEnd::Actual, PlaceMode::Mut));
                 if !unconstrained {
                     self.constrain_place_variable(entry, mode, new_bindings)?;
                 }

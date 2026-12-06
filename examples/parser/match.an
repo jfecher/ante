@@ -1,19 +1,23 @@
 main () =
     "before"
     match test "foo" "bar"
-    | 2 3 -> "foo"
+    | Some (a, b) -> a
+    | None -> 0
 
-    | "bar" -> "bar"
-    | "block" ->
+    | 2 -> 1
+    | 'c' ->
         if true then 1 else 2
 
-    | "last branch" ->
-        match "nested"
-        | "hi!" -> "yo"
+    | (x, _) | (_, x) -> x
+    | T.Variant _ y z ->
+        match nested
+        | _ -> y
 
     "after"
 
-    match "empty"
+    // String patterns are not supported
+    match s
+    | "bar" -> 1
     "done"
 
 // args: -e ast --no-color
@@ -22,32 +26,25 @@ main () =
 // main () =
 //     "before"
 //     match test "foo" "bar"
+//     | Some  (, a b) -> a
+//     | None -> 0
+//     | 2 -> 1
+//     | 'c' -> 
+//         if true then 1 else 2
+//     |  (, x _) |  (, _ x) -> x
+//     | T.Variant _ y z -> 
+//         match nested
+//         | _ -> y
 //     "after"
-//     match "empty"
+//     match s
 //     "done"
 
-
 // expected stderr:
-// examples/parser/match.an:4:5
-// 3 |     match test "foo" "bar"
-// 4 |     | 2 3 -> "foo"	// error: Expected an expression but found `|`
-//   |     ^
-// 
-// examples/parser/match.an:6:5
-// 6 |     | "bar" -> "bar"	// error: Expected an expression but found `|`
-//   |     ^
-// 7 |     | "block" ->
-// 
-// examples/parser/match.an:7:5
-// 6 |     | "bar" -> "bar"
-// 7 |     | "block" ->	// error: Expected an expression but found `|`
-//   |     ^
-// 8 |         if true then 1 else 2
-// 
-// examples/parser/match.an:10:5
-// 10 |     | "last branch" ->	// error: Expected an expression but found `|`
+// examples/parser/match.an:20:5
+// 19 |     match s
+// 20 |     | "bar" -> 1	// error: Expected an expression but found `|`
 //    |     ^
-// 11 |         match "nested"
+// 21 |     "done"
 // 
-// Found 4 errors and 0 warnings
+// Found 1 error and 0 warnings
 

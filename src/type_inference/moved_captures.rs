@@ -1,6 +1,11 @@
 //! Decide which captures a closure takes by value. Note that `move fn`s try to take
-//! all variables by value while normal `fn`s only move in values if that value is
-//! moved within the body of the closure.
+//! all variables by value while normal fns only take a capture by value if their body
+//! moves it, or if it is a reference the body uses.
+//!
+//! The second case follows Rust, where reading through a captured `ref T` copies the reference into
+//! the closure rather than borrowing the variable which holds it. The closure then depends on what
+//! the reference points to but not on that variable, so `fn i -> get m i` can be returned from the
+//! function m was passed to.
 use std::collections::BTreeSet;
 
 use crate::{
@@ -13,7 +18,8 @@ use crate::{
 };
 
 impl TypeChecker<'_, '_> {
-    /// Returns each of `captures` that the body of the closure `lambda` may move
+    /// Returns each capture that the given closure takes by value. These are the ones its body may
+    /// move and the references it uses.
     pub(super) fn moved_captures(&mut self, lambda: ExprId, captures: &BTreeSet<NameId>) -> BTreeSet<NameId> {
         let mut moved = BTreeSet::new();
         self.find_in_lambda_body(lambda, captures, &mut moved);
@@ -60,11 +66,15 @@ impl TypeChecker<'_, '_> {
                     self.find_moved_captures(*branch, moves, captures, moved);
                 }
             },
+            // A loop condition or body runs in place. It never owns what it captures, so what it
+            // moves is moved out of this closure.
+            Expr::Lambda(_) if self.is_loop_part(expr) => self.find_in_lambda_body(expr, captures, moved),
             Expr::Lambda(_) => {
                 // A nested closure moves what it captures by value
                 let environment = self.current_extended_context().get_closure_environment(expr).cloned();
                 for name in environment.unwrap_or_default().intersection(captures) {
-                    if self.current_extended_context().captures_by_value(expr, *name) && !self.capture_is_copy(*name) {
+                    let by_value = self.current_extended_context().captures_by_value(expr, *name);
+                    if by_value && (!self.capture_is_copy(*name) || self.is_copied_reference(*name)) {
                         moved.insert(*name);
                     }
                 }
@@ -76,6 +86,7 @@ impl TypeChecker<'_, '_> {
                 }
             },
             Expr::Return(return_) => find(self, return_.expression, moves),
+            Expr::ReturnPoint(point) => find(self, point.body, moves),
             Expr::Assignment(assignment) => {
                 // `x += v` reads `x` but `x := v` only writes it
                 find(self, assignment.lhs, moves && assignment.op.is_some());
@@ -84,11 +95,16 @@ impl TypeChecker<'_, '_> {
                     find(self, op_expr, moves);
                 }
             },
-            Expr::Reference(reference) => self.find_operand_moved_captures(reference.rhs, false, captures, moved),
+            Expr::Reference(reference) => {
+                // `ref x` borrows the variable x itself rather than using its value
+                if !matches!(self.resolved_expr(reference.rhs).as_ref(), Expr::Variable(_)) {
+                    self.find_operand_moved_captures(reference.rhs, false, captures, moved);
+                }
+            },
             Expr::MemberAccess(access) => {
                 self.find_operand_moved_captures(access.object, false, captures, moved);
                 if moves {
-                    self.record_moved_capture(expr, captures, moved);
+                    self.record_moved_capture(expr, true, captures, moved);
                 }
             },
             Expr::Call(call) => {
@@ -112,13 +128,8 @@ impl TypeChecker<'_, '_> {
                     find(self, element, true);
                 }
             },
-            Expr::Variable(_) if moves => self.record_moved_capture(expr, captures, moved),
-            Expr::Variable(_)
-            | Expr::Literal(_)
-            | Expr::Error
-            | Expr::Extern(_)
-            | Expr::Quoted(_)
-            | Expr::Fallthrough => (),
+            Expr::Variable(_) => self.record_moved_capture(expr, moves, captures, moved),
+            Expr::Literal(_) | Expr::Error | Expr::Extern(_) | Expr::Quoted(_) | Expr::Fallthrough => (),
             Expr::Is(_)
             | Expr::Do(_)
             | Expr::Loop(_)
@@ -141,17 +152,36 @@ impl TypeChecker<'_, '_> {
         self.find_moved_captures(expr, moves || !in_place, captures, moved);
     }
 
-    /// Moving the place `expr` moves the capture it is rooted at, unless it is read through a
-    /// reference or its value is `Copy`
-    fn record_moved_capture(&mut self, expr: ExprId, captures: &BTreeSet<NameId>, moved: &mut BTreeSet<NameId>) {
+    /// Using the given place takes the capture it is rooted at by value if the capture is a
+    /// reference, or if moves is true and this use moves it. A use moves the capture when it isn't
+    /// read through a reference and its value isn't Copy.
+    fn record_moved_capture(
+        &mut self, expr: ExprId, moves: bool, captures: &BTreeSet<NameId>, moved: &mut BTreeSet<NameId>,
+    ) {
         let Some(name) = self.classify_place(expr).and_then(|place| place.local()) else { return };
-        if !captures.contains(&name) || moved.contains(&name) || self.place_is_indirect(expr) {
+        if !captures.contains(&name) || moved.contains(&name) {
+            return;
+        }
+        if self.is_copied_reference(name) {
+            moved.insert(name);
+            return;
+        }
+        if !moves || self.place_is_indirect(expr) {
             return;
         }
         let Some(typ) = self.expr_types.get(&expr).cloned() else { return };
         if !self.may_be_copy(&typ, expr.locate(self)) {
             moved.insert(name);
         }
+    }
+
+    /// True if the given name holds a Copy reference a closure can copy in. A var is excluded since
+    /// the closure must see later assignments to it.
+    fn is_copied_reference(&mut self, name: NameId) -> bool {
+        let typ = self.name_types[&name].clone();
+        typ.reference_element(&self.bindings).is_some()
+            && !self.current_extended_context().is_mutable_name(name)
+            && self.type_is_copy(&typ, name.locate(self))
     }
 
     fn capture_is_copy(&mut self, name: NameId) -> bool {

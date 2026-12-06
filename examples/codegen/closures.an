@@ -1,0 +1,30 @@
+basic () =
+    foo = "hi there"
+    stuff () = println foo
+    stuff ()
+
+nested () =
+    x = "test"
+    bar () =
+        baz () = clone x
+        baz ()
+
+    bar ()
+
+get_closure () =
+    foo = "hi there"
+    stuff = move fn () -> println foo
+    stuff
+
+main () =
+    basic ()
+    println (nested ())
+    foo = get_closure ()
+    foo ()
+
+// args: --delete-binary --no-color
+// expected stdout:
+// hi there
+// test
+// hi there
+

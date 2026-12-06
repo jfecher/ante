@@ -31,6 +31,8 @@ ref_to_ptr: fn (ref a) -> Ptr a = transmute
 
 null (): Ptr a = transmute 0usz
 
+dangling (): Ptr a = transmute 1usz
+
 forget (x: a): Unit =
     intrinsic "Forget" x
 

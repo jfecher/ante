@@ -1,6 +1,4 @@
-import Std.Collections.HashMap
-import Std.Collections.HashMap.print_hashmap, drop_hashmap
-import Std.Hash.hash_u8
+import Std.Collections.HashMap.module, impl
 
 main () =
     var map = HashMap.empty ()

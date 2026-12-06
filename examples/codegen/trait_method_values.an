@@ -8,6 +8,10 @@ impl scale_i32: Scale I32 with
 
 apply (f: fn a b -> r) x y = f x y
 
+// Regression test from when non-closure ability functions created panics when used
+// in a non-closure position
+apply_same (f: fn t t -> r) a b = f a b
+
 apply_scale (f: once fn t I32 {Scale t i} => t) (x: t) {Scale t i}: t = f x 3
 
 double_unit (_x: t) {Scale t} {Drop t pure}: t =
@@ -15,7 +19,7 @@ double_unit (_x: t) {Scale t} {Drop t pure}: t =
 
 call_with (f: once fn a => Unit) (x: a) = f x
 
-main () =
+method_values () =
     println (apply (+) 1 2)
     println (apply Scale.scale 5 4)
     println (apply_scale Scale.scale 7)
@@ -24,6 +28,39 @@ main () =
     println (double_unit 0)
     println (Scale.scale 2 5 {scale_i32})
     call_with println 11
+
+// A method or operator chosen by an `if` or `match`
+branch_values () =
+    println ((if true then Scale.scale else Scale.scale) 3 4)
+    println (apply (if false then Scale.scale else Scale.scale) 5 6)
+    println ((if true then (+) else (+)) 1 2)
+
+    op = match 1
+        | 0 -> (*)
+        | _ -> (*)
+    println (op 7 8)
+
+    println ((match 2
+        | 0 -> Scale.scale
+        | _ -> Scale.scale) 9 10)
+
+operator_values () =
+    g = (+)
+    println (g 2 3)
+
+    h = (*)
+    println (h 4 5)
+
+    println (apply_same (+) 10 20)
+
+    var arr: Array 3 I32 = [7, 8, 9]
+    idx = (.[])
+    println (idx (ref arr) 2)
+
+main () =
+    method_values ()
+    branch_values ()
+    operator_values ()
 
 // args: --delete-binary --no-color
 // expected stdout:
@@ -34,3 +71,13 @@ main () =
 // 2
 // 10
 // 11
+// 12
+// 30
+// 3
+// 56
+// 90
+// 5
+// 20
+// 30
+// 9
+

@@ -5,6 +5,11 @@ ex1 (x: a): b = x + 1u32
 ex2: fn a -> b =
     fn x -> x
 
+// A `forall` on a parameter is not higher-rank, so `a` is rigid within the whole function
+poly (f: forall a. fn a -> a) = f 42, f true
+
+self_apply (x: forall a. fn a -> a) = x x
+
 main () = ()
 
 // args: -e ast-t --no-color
@@ -14,6 +19,10 @@ main () = ()
 // 
 // (ex2: fn a -> b is pure) =
 //     fn (x: a) -> (x: a)
+// 
+// (poly: fn (fn a -> a can _) -> a, a can _) (f: fn a -> a can _) = (f: fn a -> a can _) 42 (,: fn a a -> a, a is pure) (f: fn a -> a can _) true
+// 
+// (self_apply: fn (fn a -> a can _) -> a can _) (x: fn a -> a can _) = (x: fn a -> a can _) (x: fn a -> a can _)
 // 
 // (main: fn Unit -> Unit is pure) () = ()
 
@@ -40,5 +49,22 @@ main () = ()
 // 6 |     fn x -> x	// error: The body of this function has type a but it is expected to return b
 //   |             ^
 // 
-// Found 5 errors and 0 warnings
+// examples/typechecking/rigid.an:9:35
+//  8 | // A `forall` on a parameter is not higher-rank, so `a` is rigid within the whole function
+//    | // error: Argument 1 has type I32 but a was expected
+//  9 | poly (f: forall a. fn a -> a) = f 42, f true
+//    |                                   ^^
+// 
+// examples/typechecking/rigid.an:9:41
+//  8 | // A `forall` on a parameter is not higher-rank, so `a` is rigid within the whole function
+//    | // error: Argument 1 has type Bool but a was expected
+//  9 | poly (f: forall a. fn a -> a) = f 42, f true
+//    |                                         ^^^^
+// 
+// examples/typechecking/rigid.an:11:41
+//    | // error: Argument 1 has type fn a -> a can _ but a was expected
+// 11 | self_apply (x: forall a. fn a -> a) = x x
+//    |                                         ^
+// 
+// Found 8 errors and 0 warnings
 

@@ -1,4 +1,4 @@
-import Std.Collections.Vec.module, type, get_unchecked, push
+import Std.Collections.Vec
 
 consume (_: Vec I32): Unit = ()
 use (_: mut I32): Unit = ()

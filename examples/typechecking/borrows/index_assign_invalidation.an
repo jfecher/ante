@@ -1,5 +1,5 @@
 import Std.Slice.MutSlice
-import Std.Collections.Vec.module, type
+import Std.Collections.Vec
 
 replace_vec_element () =
     var inner = Vec.empty ()

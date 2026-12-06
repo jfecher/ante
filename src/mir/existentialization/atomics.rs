@@ -1,18 +1,13 @@
 //! This module implements atomic operations on values whose size is only known at runtime. Each
 //! calls a helper which switches on the size to the atomic instruction of that width.
 
-use std::sync::Arc;
-
 use crate::{
+    iterator_extensions::mapvec,
     lexer::token::IntegerKind,
     mir::{
-        AtomicOrdering, AtomicRmwOp, Block, BlockId, Definition, DefinitionId, Instruction, TerminatorInstruction,
-        Type, Value,
-        existentialization::{
-            builder::{FunctionBuilder, Op, usz_value},
-            emit,
-            types::usz,
-        },
+        AtomicOrdering, AtomicRmwOp, ContId, ContKind, Definition, DefinitionId, Expr, Prim, Type, UnaryOp, Value,
+        edit::{Binding, bind, new_definition},
+        existentialization::builder::{FunctionBuilder, Op, usz_value},
     },
 };
 
@@ -45,7 +40,7 @@ impl FunctionBuilder<'_> {
         let slot = has_result.then(|| self.slot(result_type));
         arguments.extend(slot);
         let function = Value::Definition(self.shared.helper(operation));
-        let unit = self.emit(Instruction::Call { function, arguments }, Type::UNIT);
+        let unit = self.call(function, arguments, Type::UNIT);
         slot.unwrap_or(unit)
     }
 }
@@ -53,50 +48,51 @@ impl FunctionBuilder<'_> {
 /// `fn (pointer: Pointer) (size: Usz) (operands: Pointer..) (result: Pointer) -> Unit`
 pub(super) fn helper(operation: AtomicOperation, id: DefinitionId, ptr_size: u32) -> Definition {
     let (operand_count, has_result) = atomic_signature(operation);
-    let mut parameters = vec![Type::POINTER, usz()];
+    let mut parameters = vec![Type::POINTER, Type::USZ];
     parameters.extend(std::iter::repeat_n(Type::POINTER, operand_count + has_result as usize));
-    let typ = Type::function(parameters.clone(), Type::UNIT);
-    let mut definition = Definition::new(Arc::new("atomic".to_string()), id, 0, typ);
-    let entry = BlockId::ENTRY_BLOCK;
-    let parameter = |index: usize| Value::Parameter(entry, index as u32);
-    definition.blocks[entry].parameter_types = parameters;
-    let exit = definition.blocks.push(Block::new(Vec::new()));
-    let unsupported = definition.blocks.push(Block::new(Vec::new()));
+    let (mut definition, parameters) = new_definition("atomic", 0, parameters, Type::NO_CLOSURE_ENV, Type::UNIT);
+    definition.id = id;
+    let parameter = |index: usize| parameters[index];
+    let (pointer, size, result_pointer) = (parameter(0), parameter(1), parameter(2 + operand_count));
+    let operand_pointers = mapvec(0..operand_count, |index| parameter(2 + index));
 
+    let exit = definition.new_cont(ContKind::Join, Vec::new());
+    let returned = definition.push(Expr::Jump { cont: ContId::RETURN, arguments: vec![Value::Unit] });
+    definition.conts[exit].body = Some(returned);
+
+    // One case per width, each running the operation on an integer of that width
     let mut cases = Vec::new();
     for kind in [IntegerKind::U8, IntegerKind::U16, IntegerKind::U32, IntegerKind::U64] {
-        let block = definition.blocks.push(Block::new(Vec::new()));
-        cases.push((kind.size_in_bytes(ptr_size) as u64, (block, None)));
-
         let int = Type::int(kind);
-        let mut emit = |instruction, typ| emit(&mut definition, block, instruction, typ);
-        let operands: Vec<Value> =
-            (0..operand_count).map(|index| emit(Instruction::Deref(parameter(2 + index)), int.clone())).collect();
-        let pointer = parameter(0);
-        let result = match operation {
-            AtomicOperation::Load(ordering) => emit(Instruction::AtomicLoad { pointer, ordering }, int.clone()),
+        let mut bindings = Vec::new();
+        let mut emit =
+            |definition: &mut Definition, value: Prim, typ: Type| bind(definition, &mut bindings, typ, value);
+        let operands =
+            mapvec(&operand_pointers, |operand| emit(&mut definition, Prim::Unary(UnaryOp::Deref, *operand), int));
+        let (value, result_type) = match operation {
+            AtomicOperation::Load(ordering) => (Prim::AtomicLoad { pointer, ordering }, int),
             AtomicOperation::Store(ordering) => {
-                emit(Instruction::AtomicStore { pointer, value: operands[0], ordering }, Type::UNIT)
+                (Prim::AtomicStore { pointer, value: operands[0], ordering }, Type::UNIT)
             },
-            AtomicOperation::Rmw(op, ordering) => {
-                emit(Instruction::AtomicRmw { op, pointer, value: operands[0], ordering }, int.clone())
-            },
+            AtomicOperation::Rmw(op, ordering) => (Prim::AtomicRmw { op, pointer, value: operands[0], ordering }, int),
             AtomicOperation::Cmpxchg(success, failure) => {
                 let (expected, desired) = (operands[0], operands[1]);
-                emit(Instruction::AtomicCmpxchg { pointer, expected, desired, success, failure }, int.clone())
+                (Prim::AtomicCmpxchg { pointer, expected, desired, success, failure }, int)
             },
         };
+        let result = emit(&mut definition, value, result_type);
         if has_result {
-            emit(Instruction::Store { pointer: parameter(2 + operand_count), value: result }, Type::UNIT);
+            emit(&mut definition, Prim::Store { pointer: result_pointer, value: result }, Type::UNIT);
         }
-        definition.blocks[block].terminator = Some(TerminatorInstruction::jmp_no_args(exit));
+        let jump = definition.push(Expr::Jump { cont: exit, arguments: Vec::new() });
+        cases.push((kind.size_in_bytes(ptr_size) as u64, definition.prepend(bindings, jump)));
     }
 
-    let size = parameter(1);
-    let int_value = emit(&mut definition, entry, Instruction::Truncate(size), Type::int(IntegerKind::U32));
-    definition.blocks[entry].terminator =
-        Some(TerminatorInstruction::Switch { int_value, cases, else_: (unsupported, None), end: exit });
-    definition.blocks[unsupported].terminator = Some(TerminatorInstruction::Unreachable);
-    definition.blocks[exit].terminator = Some(TerminatorInstruction::Return(Value::Unit));
+    let width = definition.new_var(Type::int(IntegerKind::U32));
+    let default = definition.push(Expr::Unreachable);
+    let switch = definition.push(Expr::Switch { value: Value::Var(width), cases, default });
+    let truncate = Binding::Let(width, Prim::Unary(UnaryOp::Truncate, size));
+    let switch = definition.prepend(vec![truncate], switch);
+    definition.body = definition.push(Expr::LetCont { conts: vec![exit], rest: switch });
     definition
 }

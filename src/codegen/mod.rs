@@ -15,6 +15,20 @@ pub(crate) enum OverflowingIntOp {
 }
 
 impl OverflowingIntOp {
+    /// The operation performed, and whether it traps on overflow rather than returning a flag
+    pub(crate) fn of(op: mir::BinaryOp) -> Option<(Self, bool)> {
+        use mir::BinaryOp::*;
+        Some(match op {
+            OverflowingAddInt => (OverflowingIntOp::Add, false),
+            OverflowingSubInt => (OverflowingIntOp::Sub, false),
+            OverflowingMulInt => (OverflowingIntOp::Mul, false),
+            TrappingAddInt => (OverflowingIntOp::Add, true),
+            TrappingSubInt => (OverflowingIntOp::Sub, true),
+            TrappingMulInt => (OverflowingIntOp::Mul, true),
+            _ => return None,
+        })
+    }
+
     pub(crate) fn c_builtin_name(self) -> &'static str {
         match self {
             OverflowingIntOp::Add => "__builtin_add_overflow",
@@ -33,7 +47,7 @@ impl OverflowingIntOp {
     }
 }
 
-/// Resolve which MIR definition is the binary's entry-point
+/// Resolve which definition is the binary's entry-point
 pub(crate) fn resolve_main_id(selected_main: Option<TopLevelName>) -> Option<mir::DefinitionId> {
     selected_main.and_then(|name| mir::builder::lookup_entry_point_id(&name))
 }

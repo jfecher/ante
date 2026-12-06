@@ -1,5 +1,5 @@
 import Std.C.malloc, realloc, memcpy, free, calloc
-import Std.Mem.Type, null, forget
+import Std.Mem.Type, null, dangling, forget
 import Std.Slice.module, type
 
 export Vec, empty, of, is_empty, len, extend, capacity, reserve, push, pop, get, get_unchecked,
@@ -33,14 +33,25 @@ extend (vec: mut Vec t) (stream: s) {Stream s t e}: Unit can Panic, e, Mutate 'v
 /// Reserve space for `numElems` more elements in `v`. The new slots are uninitialized.
 reserve (v: mut Vec t) (numElems: Usz): Unit can Panic, Mutate 'v =
     if v.len + numElems > v.cap then
-        size = (v.cap + numElems) * size_of (MkType: Type t)
-        ptr = realloc v.data size
+        elem_size = size_of (MkType: Type t)
+        if elem_size == 0 then
+            v.data := dangling ()
+        else
+            ptr = realloc v.data ((v.cap + numElems) * elem_size)
 
-        if ptr == null () then
-            panic "Error in reserving more elements for Vec"
+            if ptr == null () then
+                panic "Error in reserving more elements for Vec"
 
-        v.data := ptr
+            v.data := ptr
         v.cap := v.cap + numElems
+
+allocate (n: Usz): Ptr t =
+    elem_size = size_of (MkType: Type t)
+    if elem_size == 0 then dangling () else malloc (n * elem_size)
+
+deallocate (data: Ptr t): Unit =
+    if size_of (MkType: Type t) != 0 then
+        free data
 
 /// Push an element onto the end of the vector.
 /// Resizes if necessary.
@@ -236,7 +247,7 @@ merge_sort (data: Ptr t) (n: Usz) (cmp: fn (ref t) (ref t) [env] -> Bool) {Drop 
     if n <= run_len then return ()
 
     elem_size = size_of (MkType: Type t)
-    buffer: Ptr t = malloc (n * elem_size)
+    buffer: Ptr t = allocate n
     var src = data
     var dst = buffer
     var width = run_len
@@ -254,7 +265,7 @@ merge_sort (data: Ptr t) (n: Usz) (cmp: fn (ref t) (ref t) [env] -> Bool) {Drop 
 
     if src != data then
         memcpy data src (n * elem_size)
-    free buffer
+    deallocate buffer
 
 /// Sort the vector in place using `cmp` to compare elements.
 sort_by (v: mut Vec t) (cmp: fn (ref t) (ref t) [env] -> Bool) {Drop env pure}: Unit can Mutate 'v! =
@@ -292,7 +303,7 @@ chunks (v: ref 'v Vec t) (n: Usz) = move fn () can Emit (Slice 'v! t) ->
 permutations (v: ref 'v Vec t) = move fn () can Emit (Slice 'v! t) ->
     n = v.len
     elem_size = size_of (MkType: Type t)
-    buffer: Ptr t = malloc (n * elem_size)
+    buffer: Ptr t = allocate n
     memcpy buffer v.data (n * elem_size)
     counters: Ptr Usz = calloc n (size_of (MkType: Type Usz))
 
@@ -312,7 +323,7 @@ permutations (v: ref 'v Vec t) = move fn () can Emit (Slice 'v! t) ->
             array_insert counters i 0
             i += 1
 
-    free buffer
+    deallocate buffer
     free counters
 
 impl print_vec {p: Display t e}: Display (Vec t) e with
@@ -347,10 +358,10 @@ impl stream_vec: Stream (Vec a) a pure with
 
         // Every element was moved out, so only the buffer is left to free
         if vec.cap != 0 then
-            free vec.data
+            deallocate vec.data
         forget vec
 
-impl stream_ref_vec: Stream (ref Vec a) (ref a) pure with
+impl stream_ref_vec: Stream (ref 'v Vec a) (ref 'v! a) pure with
     stream vec =
         for i in 0 .. vec.len do
             emit (get_unchecked vec i)
@@ -360,7 +371,7 @@ impl clone_vec {Clone t}: Clone (Vec t) with
         if v.len == 0 then
             return empty ()
 
-        data: Ptr t = malloc (v.len * size_of (MkType: Type t))
+        data: Ptr t = allocate v.len
         for i in 0 .. v.len do
             array_insert data i (clone (get_unchecked v i))
         Vec data v.len v.len
@@ -371,7 +382,7 @@ impl drop_vec {Drop t e}: Drop (Vec t) e with
             for i in 0 .. v.len do
                 elem = offset v.data i
                 drop (deref_ptr elem)
-            free v.data
+            deallocate v.data
 
 impl eq_vec {Eq t e}: Eq (Vec t) e with
     (==) l r =

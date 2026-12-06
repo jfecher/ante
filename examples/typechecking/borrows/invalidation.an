@@ -1,5 +1,4 @@
-import Std.Collections.Vec.module, type
-import Std.Fail.type
+import Std.Collections.Vec
 
 use (_x: ref t): Unit = ()
 
@@ -147,100 +146,100 @@ reassigned_then_mutated_in_one_branch (v: mut Vec I32) (c: Bool) =
 // args: --check --no-color
 // expected exit status: 1
 // expected stderr:
-// examples/typechecking/borrows/invalidation.an:10:9
-//  8 |     elem = get a 1
-//  9 |     clear a	// note: elem may be invalidated by this mutation
+// examples/typechecking/borrows/invalidation.an:9:9
+//  7 |     elem = get a 1
+//  8 |     clear a	// note: elem may be invalidated by this mutation
 //    |     -------
-// 10 |     use elem	// error: elem may have been invalidated by an earlier mutation
+//  9 |     use elem	// error: elem may have been invalidated by an earlier mutation
 //    |         ^^^^
 // 
-// examples/typechecking/borrows/invalidation.an:14:9
-// 12 |     s = if b is Some s then s else panic ""
-// 13 |     b := None	// note: s may be invalidated by this mutation
+// examples/typechecking/borrows/invalidation.an:13:9
+// 11 |     s = if b is Some s then s else panic ""
+// 12 |     b := None	// note: s may be invalidated by this mutation
 //    |     ---------
-// 14 |     use s	// error: s may have been invalidated by an earlier mutation
+// 13 |     use s	// error: s may have been invalidated by an earlier mutation
 //    |         ^
 // 
-// examples/typechecking/borrows/invalidation.an:31:9
-// 30 |     clear v	// note: b may be invalidated by this mutation
+// examples/typechecking/borrows/invalidation.an:30:9
+// 29 |     clear v	// note: b may be invalidated by this mutation
 //    |     -------
-// 31 |     use b	// error: b may have been invalidated by an earlier mutation
+// 30 |     use b	// error: b may have been invalidated by an earlier mutation
 //    |         ^
 // 
-// examples/typechecking/borrows/invalidation.an:36:5
-// 34 |     s = if b is Some s then s else panic ""
-// 35 |     b := None	// note: s may be invalidated by this mutation
+// examples/typechecking/borrows/invalidation.an:35:5
+// 33 |     s = if b is Some s then s else panic ""
+// 34 |     b := None	// note: s may be invalidated by this mutation
 //    |     ---------
-// 36 |     s := "dangling"	// error: s may have been invalidated by an earlier mutation
+// 35 |     s := "dangling"	// error: s may have been invalidated by an earlier mutation
 //    |     ^
 // 
-// examples/typechecking/borrows/invalidation.an:41:10
-// 39 |     p = if b is Some p then p else panic ""
-// 40 |     b := None	// note: p may be invalidated by this mutation
+// examples/typechecking/borrows/invalidation.an:40:10
+// 38 |     p = if b is Some p then p else panic ""
+// 39 |     b := None	// note: p may be invalidated by this mutation
 //    |     ---------
-// 41 |     use p.first	// error: p may have been invalidated by an earlier mutation
+// 40 |     use p.first	// error: p may have been invalidated by an earlier mutation
 //    |          ^^^^^^
 // 
-// examples/typechecking/borrows/invalidation.an:46:9
-// 44 |     s = if b is Some s then s else panic ""
-// 45 |     if c then b := None	// note: s may be invalidated by this mutation
+// examples/typechecking/borrows/invalidation.an:45:9
+// 43 |     s = if b is Some s then s else panic ""
+// 44 |     if c then b := None	// note: s may be invalidated by this mutation
 //    |               ---------
-// 46 |     use s	// error: s may have been invalidated by an earlier mutation
+// 45 |     use s	// error: s may have been invalidated by an earlier mutation
 //    |         ^
 // 
-// examples/typechecking/borrows/invalidation.an:58:9
-// 56 |     first = get v 0
-// 57 |     push v 4	// note: first may be invalidated by this mutation
+// examples/typechecking/borrows/invalidation.an:57:9
+// 55 |     first = get v 0
+// 56 |     push v 4	// note: first may be invalidated by this mutation
 //    |     --------
-// 58 |     use first	// error: first may have been invalidated by an earlier mutation
+// 57 |     use first	// error: first may have been invalidated by an earlier mutation
 //    |         ^^^^^
 // 
-// examples/typechecking/borrows/invalidation.an:66:9
-// 64 |     first = get v 0
-// 65 |     clear_v ()	// note: first may be invalidated by this mutation
+// examples/typechecking/borrows/invalidation.an:65:9
+// 63 |     first = get v 0
+// 64 |     clear_v ()	// note: first may be invalidated by this mutation
 //    |     ----------
-// 66 |     use first	// error: first may have been invalidated by an earlier mutation
+// 65 |     use first	// error: first may have been invalidated by an earlier mutation
 //    |         ^^^^^
 // 
-// examples/typechecking/borrows/invalidation.an:92:9
-// 90 |     a = get v 0
-// 91 |     apply do clear v	// note: a may be invalidated by this mutation
+// examples/typechecking/borrows/invalidation.an:91:9
+// 89 |     a = get v 0
+// 90 |     apply do clear v	// note: a may be invalidated by this mutation
 //    |     ----------------
-// 92 |     use a	// error: a may have been invalidated by an earlier mutation
+// 91 |     use a	// error: a may have been invalidated by an earlier mutation
 //    |         ^
 // 
-// examples/typechecking/borrows/invalidation.an:95:5
-// 94 | missing_mutate (v: mut 'v Vec I32): Unit can Panic =
-// 95 |     push v 1	// error: This can perform Mutate 'v, Panic but only Panic is allowed here
+// examples/typechecking/borrows/invalidation.an:94:5
+// 93 | missing_mutate (v: mut 'v Vec I32): Unit can Panic =
+// 94 |     push v 1	// error: This can perform Mutate 'v, Panic but only Panic is allowed here
 //    |     ^^^^
 // 
-// examples/typechecking/borrows/invalidation.an:102:5
-// 101 | elided_missing_mutate (v: mut Vec I32): Unit can Panic =
-// 102 |     push v 1	// error: This can perform Mutate 'v, Panic but only Panic is allowed here
+// examples/typechecking/borrows/invalidation.an:101:5
+// 100 | elided_missing_mutate (v: mut Vec I32): Unit can Panic =
+// 101 |     push v 1	// error: This can perform Mutate 'v, Panic but only Panic is allowed here
 //     |     ^^^^
 // 
-// examples/typechecking/borrows/invalidation.an:113:9
-// 111 |     first = get v 0
-// 112 |     clear_inferred (mut v)	// note: first may be invalidated by this mutation
+// examples/typechecking/borrows/invalidation.an:112:9
+// 110 |     first = get v 0
+// 111 |     clear_inferred (mut v)	// note: first may be invalidated by this mutation
 //     |     ---------------------
-// 113 |     use first	// error: first may have been invalidated by an earlier mutation
+// 112 |     use first	// error: first may have been invalidated by an earlier mutation
 //     |         ^^^^^
 // 
-// examples/typechecking/borrows/invalidation.an:127:13
-// 124 |     pair = get v 0, 5
-// 125 |     clear v	// note: pair.first may be invalidated by this mutation
+// examples/typechecking/borrows/invalidation.an:126:13
+// 123 |     pair = get v 0, 5
+// 124 |     clear v	// note: pair.first may be invalidated by this mutation
 //     |     -------
-// 126 |     use pair.second
-// 127 |     use pair.first	// error: pair.first may have been invalidated by an earlier mutation
+// 125 |     use pair.second
+// 126 |     use pair.first	// error: pair.first may have been invalidated by an earlier mutation
 //     |             ^^^^^^
 // 
-// examples/typechecking/borrows/invalidation.an:145:9
-// 141 |         first := get v 0
-// 142 |         clear v	// note: first may be invalidated by this mutation
+// examples/typechecking/borrows/invalidation.an:144:9
+// 140 |         first := get v 0
+// 141 |         clear v	// note: first may be invalidated by this mutation
 //     |         -------
-// 143 |     else
-// 144 |         first := get v 1
-// 145 |     use first	// error: first may have been invalidated by an earlier mutation
+// 142 |     else
+// 143 |         first := get v 1
+// 144 |     use first	// error: first may have been invalidated by an earlier mutation
 //     |         ^^^^^
 // 
 // Found 14 errors and 0 warnings

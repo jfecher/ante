@@ -724,7 +724,7 @@ impl<'a> CstDisplay<'a> {
         match kind {
             ReferenceKind::Ref => write!(f, "ref"),
             ReferenceKind::Mut => write!(f, "mut"),
-            ReferenceKind::Read => write!(f, "read"),
+            ReferenceKind::Imm => write!(f, "imm"),
         }
     }
 
@@ -907,6 +907,10 @@ impl<'a> CstDisplay<'a> {
             Expr::Break => write!(f, "break"),
             Expr::Continue => write!(f, "continue"),
             Expr::Chain(_) | Expr::Fallthrough => unreachable!("only created by desugaring"),
+            Expr::ReturnPoint(point) => {
+                write!(f, "return_point ")?;
+                self.fmt_expr(point.body, context, f)
+            },
             Expr::Return(return_) => {
                 write!(f, "return ")?;
                 self.fmt_expr(return_.expression, context, f)
@@ -1114,6 +1118,10 @@ impl<'a> CstDisplay<'a> {
     fn fmt_declaration(
         &self, declaration: &Declaration, context: &impl IdStore, f: &mut Formatter,
     ) -> std::fmt::Result {
+        match declaration.resume {
+            crate::parser::cst::ResumeKind::Scoped => (),
+            crate::parser::cst::ResumeKind::Once => write!(f, "once ")?,
+        }
         self.fmt_name(declaration.name, context, f)?;
         write!(f, ": ")?;
         self.fmt_type(&declaration.typ, context, f)

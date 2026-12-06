@@ -1,5 +1,5 @@
 import Std.C.malloc, memcpy, free
-import Std.Mem.Type, null, forget
+import Std.Mem.Type, null, dangling, forget
 
 export Deque, empty, of, with_capacity, is_empty, len, capacity, reserve,
     push_back, push_front, pop_back, pop_front, front, back, get, clear, extend,
@@ -19,7 +19,7 @@ empty () = Deque (null ()) 0 0 0
 with_capacity (cap: Usz): Deque t =
     if cap == 0 then return empty ()
     Deque with
-        data = malloc (cap * size_of (MkType: Type t))
+        data = allocate cap
         head = 0
         len = 0
         cap
@@ -47,6 +47,14 @@ physical_index (d: ref Deque t) (i: Usz): Usz =
 slot (d: ref Deque t) (i: Usz): Ptr t =
     offset d.data (physical_index d i)
 
+allocate (n: Usz): Ptr t =
+    elem_size = size_of (MkType: Type t)
+    if elem_size == 0 then dangling () else malloc (n * elem_size)
+
+deallocate (data: Ptr t): Unit =
+    if size_of (MkType: Type t) != 0 then
+        free data
+
 /// Reserve space for at least `additional` more elements, moving the
 /// elements to the front of a new buffer if it must grow.
 reserve (d: mut Deque t) (additional: Usz): Unit can Panic, Mutate 'd =
@@ -56,7 +64,7 @@ reserve (d: mut Deque t) (additional: Usz): Unit can Panic, Mutate 'd =
     doubled = d.cap * 2
     new_cap = if needed > doubled then needed else if doubled < 4 then 4 else doubled
     elem_size = size_of (MkType: Type t)
-    new_data: Ptr t = malloc (new_cap * elem_size)
+    new_data: Ptr t = allocate new_cap
     if new_data == null () then
         panic "Error in reserving more elements for Deque"
 
@@ -66,7 +74,7 @@ reserve (d: mut Deque t) (additional: Usz): Unit can Panic, Mutate 'd =
         memcpy (offset new_data first_part) d.data ((d.len - first_part) * elem_size)
 
     if d.cap != 0 then
-        free d.data
+        deallocate d.data
 
     d.data := new_data
     d.head := 0
@@ -152,10 +160,10 @@ impl stream_deque: Stream (Deque a) a pure with
 
         // Every element was moved out, so only the buffer is left to free
         if d.cap != 0 then
-            free d.data
+            deallocate d.data
         forget d
 
-impl stream_ref_deque: Stream (ref Deque a) (ref a) pure with
+impl stream_ref_deque: Stream (ref 'd Deque a) (ref 'd! a) pure with
     stream d =
         for i in 0 .. d.len do
             emit (ptr_to_ref (slot d i))
@@ -185,4 +193,4 @@ impl drop_deque {Drop t e}: Drop (Deque t) e with
         if d.cap != 0 then
             for i in 0 .. d.len do
                 drop (deref_ptr (slot d i))
-            free d.data
+            deallocate d.data

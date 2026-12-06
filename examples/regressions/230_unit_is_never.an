@@ -1,6 +1,6 @@
 import Std.Throw.type, throw
 
-unit_neverizer {Throw Never} =
+unit_neverizer (): Unit can Throw Never =
     throw ()
 
 main () =
@@ -12,18 +12,10 @@ main () =
 // args: --check --no-color
 // expected exit status: 1
 // expected stderr:
-// examples/regressions/230_unit_is_never.an:3:17
-//   | // error: This is an effect and cannot be used as an ordinary type
-// 3 | unit_neverizer {Throw Never} =
-//   |                 ^^^^^^^^^^^
-// 4 |     throw ()
+// examples/regressions/230_unit_is_never.an:4:5
+// 3 | unit_neverizer (): Unit can Throw Never =
+// 4 |     throw ()	// error: This can perform Throw Unit but only Throw Never is allowed here
+//   |     ^^^^^
 // 
-// examples/regressions/230_unit_is_never.an:8:9
-//  7 |     handle
-//    |         // error: No implicit found for type Throw Never required by unit_neverizer
-//  8 |         unit_neverizer ()
-//    |         ^^^^^^^^^^^^^^
-//  9 |         println "through!"
-// 
-// Found 2 errors and 0 warnings
+// Found 1 error and 0 warnings
 

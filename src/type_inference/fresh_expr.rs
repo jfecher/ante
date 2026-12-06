@@ -54,7 +54,7 @@ pub struct ExtendedTopLevelContext {
     /// The final code should resemble `{ match_var = ...; decision_tree }`
     decision_trees: BTreeMap<ExprId, (ExprId, DecisionTree)>,
 
-    /// Each member access expression translates to a tuple access in the MIR
+    /// Each member access expression translates to a tuple access in Mir
     /// so the type checker records which field index into the type the member
     /// access refers to to avoid later passes having to repeat this work.
     member_access_indices: BTreeMap<ExprId, u32>,
@@ -93,16 +93,21 @@ pub struct ExtendedTopLevelContext {
     moved_captures: FxHashMap<ExprId, BTreeSet<NameId>>,
 
     /// Function values coerced to a wider effect row, mapped to the function type they were
-    /// coerced to. The MIR builder wraps each in a closure of that type capturing the original.
+    /// coerced to. The Mir builder wraps each in a closure of that type capturing the original.
     function_coercions: FxHashMap<ExprId, Type>,
 
     /// Each trait dictionary coerced to wider effect args, mapped to the trait type it was coerced
-    /// to and how the MIR builder adapts it to that type
+    /// to and how the Mir builder adapts it to that type
     dictionary_coercions: FxHashMap<ExprId, (Type, DictionaryCoercion)>,
 
-    /// Expressions for trait dictionaries that have no written impl. The MIR builder builds these
+    /// Expressions for trait dictionaries that have no written impl. The Mir builder builds these
     /// itself.
     builtin_dictionaries: FxHashMap<ExprId, BuiltinDictionary>,
+
+    /// The resume of each handler branch which uses it as a value, meaning in any way other than
+    /// calling it directly in the branch. Only an operation declared `once` allows this. The body
+    /// of a handle with such a branch runs in a coroutine.
+    value_resumes: FxHashSet<NameId>,
 
     drops: Drops,
 
@@ -124,6 +129,14 @@ pub enum BuiltinDictionary {
     /// `Drop f e` for a function `f`, which only owns its environment. The impl data is the
     /// environment's `Drop` dictionary, which is also the value of this expression.
     DropEnvironment(ExprId),
+
+    /// `Drop r e` for the resume r of a handler. Dropping it without calling it gives up the rest
+    /// of the handled computation. It has no impl data.
+    DropResume,
+
+    /// `Drop ResumeEnv e`, for a resume whose environment is dropped as that of any closure,
+    /// such as one stored in a type generic over its environment. It has no impl data.
+    DropResumeEnvironment,
 }
 
 /// Where a list of drops in [Drops] is run
@@ -140,6 +153,9 @@ pub enum DropSlot {
     BeforeCall(ExprId),
     /// When the `if` has no `else` and its condition is false
     Otherwise(ExprId),
+    /// When the call or handle expression unwinds, which happens when a handler case it reached
+    /// exits. The function then leaves from here and everything it still owns has to be dropped.
+    OnAbort(ExprId),
 }
 
 /// Drops inserted by the borrow checker for values going out of scope. Each drop is an ordinary
@@ -249,6 +265,7 @@ impl ExtendedTopLevelContext {
             function_coercions: Default::default(),
             dictionary_coercions: Default::default(),
             builtin_dictionaries: Default::default(),
+            value_resumes: Default::default(),
             drops: Default::default(),
             entry_point: None,
         }
@@ -549,6 +566,15 @@ impl ExtendedTopLevelContext {
 
     pub fn drops(&self) -> &Drops {
         &self.drops
+    }
+
+    /// True if the handler branch whose resume has the given name uses it as a value
+    pub fn resume_is_value(&self, name: NameId) -> bool {
+        self.value_resumes.contains(&name)
+    }
+
+    pub(crate) fn mark_resume_value(&mut self, name: NameId) {
+        self.value_resumes.insert(name);
     }
 
     pub(crate) fn drops_mut(&mut self) -> &mut Drops {

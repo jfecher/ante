@@ -20,7 +20,7 @@ use crate::{
     },
 };
 
-/// How the mir builder adapts a trait dictionary coerced to wider effect args
+/// How the Mir builder adapts a trait dictionary coerced to wider effect args
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DictionaryCoercion {
     pub source: CoercionSource,
@@ -35,7 +35,7 @@ pub enum CoercionSource {
     /// The dictionary was created from the given impl, instantiated with the given bindings. Each
     /// method whose effects changed is adapted by a function calling that impl's method directly.
     /// The bindings are in the order of the generics of the impl's generalized type, which are also
-    /// the generics the mir builder makes each of the impl's methods generic over.
+    /// the generics the Mir builder makes each of the impl's methods generic over.
     Direct { impl_name: TopLevelName, bindings: Vec<Type> },
 
     /// It is unknown which impl the dictionary was created from, so the coerced dictionary's impl
@@ -90,7 +90,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
     /// Check `actual <: expected` where, if both are the same trait, the trait dictionary `actual` may
     /// have narrower effect args than `expected`. Every other relation compares a dictionary's effect
-    /// args exactly, so this may only be used where the coercion is recorded for the mir builder.
+    /// args exactly, so this may only be used where the coercion is recorded for the Mir builder.
     pub(super) fn subtype_widening(
         &self, actual: &Type, expected: &Type, new_bindings: &mut TypeBindings,
     ) -> Result<(), ()> {

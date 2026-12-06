@@ -1,0 +1,50 @@
+
+classify (c: Char): I32 =
+    match c
+    | '#' -> 1
+    | '.' | ' ' -> 2
+    | '\n' -> 3
+    | 'é' -> 4
+    | 'ÿ' -> 5
+    | _ -> 0
+
+i8 (x: I8): I32 = match x | -128 -> 1 | -1 -> 2 | _ -> 0
+i16 (x: I16): I32 = match x | -32768 -> 1 | -1 -> 2 | _ -> 0
+i32 (x: I32): I32 = match x | -2147483648 -> 1 | -1 -> 2 | _ -> 0
+i64 (x: I64): I32 = match x | -9223372036854775808 -> 1 | -1 -> 2 | _ -> 0
+
+main () =
+    chars "#. \nx" |> map classify |> iter println
+
+    println (classify 'é', classify 'ÿ')
+
+    c = 'v'
+    match ref c
+    | '^' -> println "up"
+    | 'v' -> println "down"
+    | _ -> println "other"
+
+    match ('a', 'b')
+    | ('a', 'c') -> println "ac"
+    | ('a', 'b') -> println "ab"
+    | _ -> println "neither"
+
+    println (i8 (-128), i8 (-1), i8 127)
+    println (i16 (-32768), i16 (-1), i16 128)
+    println (i32 (-2147483648), i32 (-1), i32 32768)
+    println (i64 (-9223372036854775808), i64 (-1), i64 2147483648)
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 1
+// 2
+// 2
+// 3
+// 0
+// 4, 5
+// down
+// ab
+// 1, 2, 0
+// 1, 2, 0
+// 1, 2, 0
+// 1, 2, 0

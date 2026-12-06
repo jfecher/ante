@@ -8,8 +8,11 @@ use inkwell::{
     module::{Linkage, Module},
     passes::PassBuilderOptions,
     targets::{CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetMachine},
-    types::{BasicType, BasicTypeEnum, FunctionType, IntType, StructType},
-    values::{AggregateValue, BasicValue, BasicValueEnum, FunctionValue, GlobalValue, PhiValue, PointerValue},
+    types::{BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FunctionType, IntType, StructType},
+    values::{
+        AggregateValue, BasicValue, BasicValueEnum, FunctionValue, GlobalValue, InstructionOpcode, InstructionValue,
+        PhiValue, PointerValue,
+    },
 };
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use rustc_hash::FxHashMap;
@@ -24,9 +27,10 @@ use crate::{
     incremental::Db,
     iterator_extensions::mapvec,
     lexer::token::{FloatKind, IntegerKind},
-    mir::{self, BlockId, DefinitionId, FloatConstant, InstructionId, PrimitiveType, TerminatorInstruction},
+    mir::{
+        self, BinaryOp, Callee, ContId, DefinitionId, Expr, ExprId, FloatConstant, Prim, PrimitiveType, UnaryOp, Var,
+    },
     parser::ids::TopLevelName,
-    vecmap::VecMap,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,37 +51,42 @@ pub fn codegen_llvm(
 ) -> Option<CodegenLlvmResult> {
     // Whole-program for now; ideally `CodegenLlvmResult` could be split per item.
     // NOTE: Monomorphization being whole-program essentially prevents the above comment
-    let mir = crate::timings::time_phase("Lowering generics", show_time, || mir::lower_generics(compiler, generics));
+    let program = crate::timings::time_phase("Lowering generics", show_time, || {
+        mir::pipeline::lower_generics(compiler, generics, show_time)
+    });
     crate::timings::time_phase("LLVM codegen", show_time, || {
-        codegen_llvm_for_mir(&mir, opt_level, emit_ir, show_time, selected_main)
+        codegen_llvm_for_program(&program, opt_level, emit_ir, show_time, selected_main)
     })
 }
 
-/// LLVM IR generation & object emission on a monomorphized [mir::Mir].
+/// LLVM IR generation & object emission for a [mir::Program] without generics.
 /// If `emit_ir` is set, the textual IR is printed to stdout.
-pub(crate) fn codegen_llvm_for_mir(
-    mir: &mir::Mir, opt_level: OptLevel, emit_ir: bool, show_time: bool, selected_main: Option<TopLevelName>,
+pub(crate) fn codegen_llvm_for_program(
+    program: &mir::Program, opt_level: OptLevel, emit_ir: bool, show_time: bool, selected_main: Option<TopLevelName>,
 ) -> Option<CodegenLlvmResult> {
     let main_id = super::resolve_main_id(selected_main);
     initialize_native_target();
-    assert!(mir.externals.is_empty(), "All Mir compilation units should be linked");
+    assert!(program.externals.is_empty(), "every compilation unit should be linked");
 
     // Unoptimized builds are split into parallel modules, optimized builds are a single module
     // so LLVM can do whole-program optimizations.
     let partitions = if opt_level == OptLevel::O0 && !emit_ir { partition_count() } else { 1 };
     if partitions > 1 {
-        let parts = partition(mir, partitions);
+        let parts = partition(program, partitions);
         let objects = crate::timings::time_phase("Object emission", show_time, || {
-            parts.par_iter().map(|part| codegen_partition(mir, part, main_id)).collect()
+            parts.par_iter().map(|part| codegen_partition(program, part, main_id)).collect()
         });
         return Some(CodegenLlvmResult { objects, runtime_linked: false });
     }
 
-    let name = &mir.definitions.iter().next().map_or("_", |(_, function)| &function.name);
+    let name = &program.definitions.iter().next().map_or("_", |(_, function)| &function.name);
     let llvm = inkwell::context::Context::create();
     let target_machine = native_target_machine(opt_level);
-    let module = build_module(&llvm, mir, &target_machine, name, main_id, mir.definitions.keys().copied());
+    let module = build_module(&llvm, program, &target_machine, name, main_id, program.definitions.keys().copied());
     internalize_definitions(&module.module);
+    if opt_level != OptLevel::O0 {
+        keep_large_functions_out_of_line(&module);
+    }
 
     let runtime_linked = opt_level != OptLevel::O0
         // Avoid linking the runtime if `--emit ir` is set so we don't emit that as part of it
@@ -116,6 +125,30 @@ fn internalize_definitions(module: &inkwell::module::Module) {
     }
 }
 
+/// Functions with more instructions than this, not counting stack slots, are kept out of line
+/// where [mir::Program::called_outside_loops] allows
+const MAX_INLINED_INSTRUCTIONS: usize = 150;
+
+/// LLVM inlines a function into its last caller whatever its size, since that removes the
+/// function. A program calling many large functions once each, such as a test driver, then
+/// becomes a single huge function, on which LLVM's optimizations take superlinear time. LLVM has
+/// no limit on how much a caller may grow, unlike GCC's large-function-growth, so such large
+/// functions are kept out of line instead.
+fn keep_large_functions_out_of_line(module: &ModuleContext) {
+    let noinline = module.enum_attribute("noinline");
+    for id in module.program.called_outside_loops() {
+        let Some(CodegenValue::Function(function)) = module.definitions.get(&id) else { continue };
+        let mut instructions = 0;
+        for block in function.get_basic_block_iter() {
+            let is_counted = |instruction: &InstructionValue| instruction.get_opcode() != InstructionOpcode::Alloca;
+            instructions += block.get_instructions().filter(is_counted).count();
+        }
+        if instructions > MAX_INLINED_INSTRUCTIONS {
+            function.add_attribute(AttributeLoc::Function, noinline);
+        }
+    }
+}
+
 /// Link the aminicoro runtime's LLVM bitcode into `module` so the optimizer can inline its
 /// helpers into the program. This is important for perf of effect handlers.
 ///
@@ -143,12 +176,12 @@ fn link_runtime_bitcode(module: &Module) -> bool {
 
 /// Build a module defining only `ids`
 fn build_module<'ctx>(
-    llvm: &'ctx inkwell::context::Context, mir: &'ctx mir::Mir, target_machine: &TargetMachine, name: &str,
+    llvm: &'ctx inkwell::context::Context, program: &'ctx mir::Program, target_machine: &TargetMachine, name: &str,
     main_id: Option<DefinitionId>, ids: impl IntoIterator<Item = DefinitionId>,
 ) -> ModuleContext<'ctx> {
-    let mut module = ModuleContext::new(llvm, mir, target_machine, name, main_id);
+    let mut module = ModuleContext::new(llvm, program, target_machine, name, main_id);
     for id in ids {
-        module.codegen_function(&mir.definitions[&id], id);
+        module.codegen_function(&program.definitions[&id], id);
     }
     module.codegen_main_wrapper();
 
@@ -170,8 +203,8 @@ fn partition_count() -> usize {
 }
 
 /// Split the definitions into `count` groups of about the same number of instructions
-fn partition(mir: &mir::Mir, count: usize) -> Vec<Vec<DefinitionId>> {
-    let mut definitions = mapvec(&mir.definitions, |(id, definition)| (*id, definition.instructions.len() + 1));
+fn partition(program: &mir::Program, count: usize) -> Vec<Vec<DefinitionId>> {
+    let mut definitions = mapvec(&program.definitions, |(id, definition)| (*id, definition.exprs.len() + 1));
 
     // Largest first so it balances well
     definitions.sort_unstable_by_key(|(id, size)| (std::cmp::Reverse(*size), id.0));
@@ -184,11 +217,11 @@ fn partition(mir: &mir::Mir, count: usize) -> Vec<Vec<DefinitionId>> {
     parts.into_iter().map(|(_, ids)| ids).filter(|ids| !ids.is_empty()).collect()
 }
 
-fn codegen_partition(mir: &mir::Mir, part: &[DefinitionId], main_id: Option<DefinitionId>) -> Arc<Vec<u8>> {
+fn codegen_partition(program: &mir::Program, part: &[DefinitionId], main_id: Option<DefinitionId>) -> Arc<Vec<u8>> {
     let llvm = inkwell::context::Context::create();
     let name = format!("part{}", part[0]);
     let target_machine = native_target_machine(OptLevel::O0);
-    let module = build_module(&llvm, mir, &target_machine, &name, main_id, part.iter().copied());
+    let module = build_module(&llvm, program, &target_machine, &name, main_id, part.iter().copied());
     emit_object(&module, &target_machine)
 }
 
@@ -257,9 +290,10 @@ struct ModuleContext<'ctx> {
     module: Module<'ctx>,
     builder: Builder<'ctx>,
 
-    mir: &'ctx mir::Mir,
+    program: &'ctx mir::Program,
 
-    blocks: VecMap<BlockId, BasicBlock<'ctx>>,
+    /// The block of each local continuation in scope
+    conts: FxHashMap<ContId, BasicBlock<'ctx>>,
 
     current_function: Option<DefinitionId>,
     current_function_value: Option<FunctionValue<'ctx>>,
@@ -273,9 +307,9 @@ struct ModuleContext<'ctx> {
     main_id: Option<DefinitionId>,
 
     definitions: FxHashMap<DefinitionId, CodegenValue<'ctx>>,
-    values: FxHashMap<mir::Value, BasicValueEnum<'ctx>>,
+    values: FxHashMap<Var, BasicValueEnum<'ctx>>,
 
-    /// The storage holding each global whose address was taken with [mir::Instruction::GlobalAddress]
+    /// The storage holding each global whose address was taken with [Prim::GlobalAddress]
     /// TODO: Should we store all globals and just rely on llvm to inline/remove those that never
     /// have their address taken?
     global_addresses: FxHashMap<DefinitionId, PointerValue<'ctx>>,
@@ -283,25 +317,22 @@ struct ModuleContext<'ctx> {
     /// See [Self::copy_function]
     copy_function: Option<FunctionValue<'ctx>>,
 
-    /// Block arguments are added here to later insert them as PHI values.
-    ///
-    /// Maps merge_block to a vec of each incoming block along with the arguments it branches with.
-    incoming: FxHashMap<BlockId, Vec<(BasicBlock<'ctx>, BasicValueEnum<'ctx>)>>,
-
-    /// PHI nodes created for each block's parameter. Filled in after all blocks are processed,
-    /// so that back edges from later-processed blocks are included.
-    phi_nodes: FxHashMap<BlockId, PhiValue<'ctx>>,
+    /// The phi of each continuation parameter. A jump to the continuation adds its arguments.
+    phis: FxHashMap<Var, PhiValue<'ctx>>,
 
     /// The integer type the size of a pointer, which is costly to look up
     pointer_sized_int: IntType<'ctx>,
 
     /// Positioned by [Self::entry_alloca] at the start of the current function
     alloca_builder: Builder<'ctx>,
+
+    /// The struct type of each named type converted so far in this module
+    named_types: std::cell::RefCell<FxHashMap<mir::TypeId, StructType<'ctx>>>,
 }
 
 impl<'ctx> ModuleContext<'ctx> {
     fn new(
-        llvm: &'ctx inkwell::context::Context, mir: &'ctx mir::Mir, target_machine: &TargetMachine, name: &str,
+        llvm: &'ctx inkwell::context::Context, program: &'ctx mir::Program, target_machine: &TargetMachine, name: &str,
         main_id: Option<DefinitionId>,
     ) -> Self {
         let module = llvm.create_module(name);
@@ -314,7 +345,7 @@ impl<'ctx> ModuleContext<'ctx> {
             pointer_sized_int,
             llvm,
             module,
-            mir,
+            program,
             current_function: None,
             current_function_value: None,
             ante_main: None,
@@ -325,9 +356,9 @@ impl<'ctx> ModuleContext<'ctx> {
             copy_function: None,
             builder: llvm.create_builder(),
             alloca_builder: llvm.create_builder(),
-            blocks: Default::default(),
-            incoming: Default::default(),
-            phi_nodes: Default::default(),
+            conts: Default::default(),
+            phis: Default::default(),
+            named_types: Default::default(),
         }
     }
 
@@ -336,12 +367,12 @@ impl<'ctx> ModuleContext<'ctx> {
     }
 
     fn codegen_global(&mut self, global: &mir::Definition, id: mir::DefinitionId) {
-        let value = constant::evaluate_global(self.mir, global, self.ptr_size());
+        let value = constant::evaluate_global(self.program, global, self.ptr_size());
         let codegen_value = if self.needs_stored_value(&value) {
             let image = self.lower_constant_image(&value, &global.typ);
             let storage = self.private_constant(&image, &format!("{id}_stored"));
 
-            storage.set_alignment(global.typ.align_in_bytes(self.ptr_size()));
+            storage.set_alignment(self.program.types.align_of(&global.typ, self.ptr_size()));
             CodegenValue::Stored {
                 pointer: storage.as_pointer_value(),
                 typ: self.convert_type(&global.typ),
@@ -357,7 +388,7 @@ impl<'ctx> ModuleContext<'ctx> {
     fn needs_stored_value(&mut self, value: &ConstantValue) -> bool {
         match value {
             ConstantValue::Reinterpret { .. } => true,
-            ConstantValue::Tuple(values) => values.iter().any(|value| self.needs_stored_value(value)),
+            ConstantValue::Tuple { fields: values, .. } => values.iter().any(|value| self.needs_stored_value(value)),
             ConstantValue::Array { elements, .. } => elements.iter().any(|value| self.needs_stored_value(value)),
             ConstantValue::Definition(id) => matches!(self.codegen_value_for(*id), CodegenValue::Stored { .. }),
             _ => false,
@@ -371,24 +402,25 @@ impl<'ctx> ModuleContext<'ctx> {
             return self.lower_constant(value);
         }
         let ptr_size = self.ptr_size();
-        let size = typ.size_in_bytes(ptr_size);
-        match (value, typ) {
+        let types = &self.program.types;
+        let size = types.size_of(typ, ptr_size);
+        match (value, types.unfold(typ).kind()) {
             (ConstantValue::Reinterpret { value, from, .. }, _) => {
                 let image = self.lower_constant_image(value, from);
-                let from_size = from.size_in_bytes(ptr_size);
+                let from_size = types.size_of(from, ptr_size);
                 self.packed_image(vec![(0, from_size, image)], size.max(from_size))
             },
-            (ConstantValue::Tuple(values), mir::Type::Tuple(fields)) => {
-                let offsets = mir::Type::field_offsets(fields, ptr_size);
+            (ConstantValue::Tuple { fields: values, .. }, mir::TypeKind::Tuple(fields)) => {
+                let offsets = types.field_offsets(fields, ptr_size);
                 let parts = values.iter().zip(fields.iter()).zip(offsets);
                 let parts = mapvec(parts, |((value, field), offset)| {
-                    (offset, field.size_in_bytes(ptr_size), self.lower_constant_image(value, field))
+                    (offset, types.size_of(field, ptr_size), self.lower_constant_image(value, field))
                 });
                 self.packed_image(parts, size)
             },
-            (ConstantValue::Array { elements, .. }, mir::Type::Array { element, .. }) => {
-                let stride = element.stride(ptr_size);
-                let element_size = element.size_in_bytes(ptr_size);
+            (ConstantValue::Array { elements, .. }, mir::TypeKind::Array { element, .. }) => {
+                let stride = types.stride(element, ptr_size);
+                let element_size = types.size_of(element, ptr_size);
                 let parts = mapvec(elements.iter().enumerate(), |(i, value)| {
                     (i as u32 * stride, element_size, self.lower_constant_image(value, element))
                 });
@@ -430,19 +462,13 @@ impl<'ctx> ModuleContext<'ctx> {
     /// Render a folded [ConstantValue] into an inkwell constant
     fn lower_constant(&mut self, value: &ConstantValue) -> BasicValueEnum<'ctx> {
         match value {
-            ConstantValue::Unit => self.unit_value(),
-            ConstantValue::Bool(b) => self.llvm.bool_type().const_int(*b as u64, false).into(),
-            ConstantValue::Char(c) => self.llvm.i8_type().const_int(*c as u64, false).into(),
-            ConstantValue::Int(constant) => {
-                let kind = constant.kind();
-                self.convert_integer_kind(kind).const_int(constant.as_u64(), kind.is_signed()).into()
-            },
-            ConstantValue::Float(FloatConstant::F32(v)) => self.llvm.f32_type().const_float(v.0).into(),
-            ConstantValue::Float(FloatConstant::F64(v)) => self.llvm.f64_type().const_float(v.0).into(),
-            ConstantValue::Tuple(values) if values.is_empty() => self.unit_value(),
-            ConstantValue::Tuple(values) => {
-                let fields = mapvec(values, |v| self.lower_constant(v));
-                self.llvm.const_struct(&fields, false).into()
+            ConstantValue::Bool(b) => self.lookup_value(&mir::Value::Bool(*b)),
+            ConstantValue::Char(c) => self.lookup_value(&mir::Value::Char(*c)),
+            ConstantValue::Int(constant) => self.lookup_value(&mir::Value::Integer(*constant)),
+            ConstantValue::Float(float) => self.lookup_value(&mir::Value::Float(*float)),
+            ConstantValue::Tuple { fields, typ } => {
+                let fields = mapvec(fields, |v| self.lower_constant(v));
+                self.convert_type(typ).into_struct_type().const_named_struct(&fields).into()
             },
             ConstantValue::Array { elements, element_type } => {
                 let values = mapvec(elements, |v| self.lower_constant(v));
@@ -458,20 +484,7 @@ impl<'ctx> ModuleContext<'ctx> {
                 .codegen_value_for(*id)
                 .into_basic_value()
                 .expect("a stored global is lowered with lower_constant_image"),
-            ConstantValue::Extern { name, typ } => match self.convert_function_type(typ) {
-                Some(fn_type) => {
-                    let fn_val =
-                        self.module.get_function(name).unwrap_or_else(|| self.module.add_function(name, fn_type, None));
-                    fn_val.as_global_value().as_pointer_value().into()
-                },
-                None => {
-                    let global = self
-                        .module
-                        .get_global(name)
-                        .unwrap_or_else(|| self.module.add_global(self.convert_type(typ), None, name));
-                    global.as_pointer_value().into()
-                },
-            },
+            ConstantValue::Extern { name, typ } => self.extern_value(name, typ),
             ConstantValue::Shared { value, typ, cell } => {
                 // No malloc in a constant initializer, so back the value with a global instead.
                 // Every module referencing the cell builds this backing under the same name, so
@@ -482,7 +495,7 @@ impl<'ctx> ModuleContext<'ctx> {
                 }
                 let init_value = self.lower_constant_image(value, typ);
                 let backing = self.module.add_global(init_value.get_type(), None, &name);
-                backing.set_alignment(typ.align_in_bytes(self.ptr_size()));
+                backing.set_alignment(self.program.types.align_of(typ, self.ptr_size()));
                 backing.set_linkage(Linkage::WeakAny);
                 backing.set_initializer(&init_value);
                 backing.as_pointer_value().into()
@@ -529,29 +542,126 @@ impl<'ctx> ModuleContext<'ctx> {
         self.current_function = Some(id);
         self.current_function_value = Some(function_value);
 
-        self.create_blocks(function, function_value);
-
-        for i in 0..function.blocks[BlockId::ENTRY_BLOCK].parameter_types.len() as u32 {
-            let value = mir::Value::Parameter(BlockId::ENTRY_BLOCK, i);
-            let llvm_value = function_value.get_nth_param(i).unwrap();
-            self.values.insert(value, llvm_value);
+        for (i, parameter) in function.parameters.iter().enumerate() {
+            self.values.insert(*parameter, function_value.get_nth_param(i as u32).unwrap());
         }
-
-        for block in function.topological_sort() {
-            self.codegen_block(block, function);
-        }
-
-        // Done after all blocks are processed so back-edge sources are included.
-        for (block_id, phi) in self.phi_nodes.drain() {
-            let Some(incoming) = self.incoming.remove(&block_id) else { continue };
-            for (pred_block, value) in incoming {
-                phi.add_incoming(&[(&value, pred_block)]);
-            }
-        }
+        self.codegen_body(function, function_value);
 
         self.values.clear();
-        self.blocks.clear();
-        self.incoming.clear();
+        self.conts.clear();
+        self.phis.clear();
+    }
+
+    /// Each local continuation is a block whose parameters are phis, and a jump to it adds its
+    /// arguments to them
+    fn codegen_body(&mut self, function: &mir::Definition, function_value: FunctionValue<'ctx>) {
+        let entry = self.llvm.append_basic_block(function_value, "");
+        let mut pending = vec![(function.body, entry)];
+        while let Some((mut expr, block)) = pending.pop() {
+            self.builder.position_at_end(block);
+            loop {
+                match &function.exprs[expr] {
+                    Expr::Let { var, value, rest } => {
+                        if let Some(value) = self.codegen_prim(function, *var, value) {
+                            self.values.insert(*var, value);
+                        }
+                        expr = *rest;
+                    },
+                    Expr::Call { result, callee, arguments, unwind, rest, .. } => {
+                        assert!(unwind.is_none(), "unwinding is lowered before codegen");
+                        let Callee::Function(callee) = callee else {
+                            unreachable!("closure calls and handlers are lowered before codegen")
+                        };
+                        // A function value is an opaque pointer, so the call's own types give its signature
+                        let result_type = &function.vars[*result].typ;
+                        let callee_value = self.lookup_value(callee).into_pointer_value();
+                        let argument_values = mapvec(arguments, |arg| self.lookup_value(arg));
+                        let parameters = mapvec(&argument_values, |argument| argument.get_type().into());
+                        let typ = self.function_type(result_type, &parameters);
+                        let argument_values = mapvec(argument_values, |argument| argument.into());
+                        let call = self.builder.build_indirect_call(typ, callee_value, &argument_values, "").unwrap();
+                        if *result_type != mir::Type::UNIT {
+                            self.values.insert(*result, call.try_as_basic_value().unwrap_basic());
+                        }
+                        expr = *rest;
+                    },
+                    Expr::LetCont { conts, rest } => {
+                        let current = self.builder.get_insert_block().unwrap();
+                        for cont in conts {
+                            let data = &function.conts[*cont];
+                            let block = self.llvm.append_basic_block(function_value, "");
+                            self.builder.position_at_end(block);
+                            for parameter in &data.parameters {
+                                let typ = self.convert_type(&function.vars[*parameter].typ);
+                                let phi = self.builder.build_phi(typ, "").unwrap();
+                                self.values.insert(*parameter, phi.as_basic_value());
+                                self.phis.insert(*parameter, phi);
+                            }
+                            self.conts.insert(*cont, block);
+                            pending.push((data.body.expect("a local continuation has a body"), block));
+                        }
+                        self.builder.position_at_end(current);
+                        expr = *rest;
+                    },
+                    Expr::Jump { cont, arguments } if *cont == ContId::RETURN => {
+                        let value = arguments.first().map(|argument| self.lookup_value(argument));
+                        self.builder.build_return(value.as_ref().map(|value| value as &dyn BasicValue)).unwrap();
+                        break;
+                    },
+                    Expr::Jump { cont, arguments } => {
+                        let target = self.conts[cont];
+                        for (parameter, argument) in function.conts[*cont].parameters.iter().zip(arguments) {
+                            // Looking up a value can emit a load, so the current block is only
+                            // known afterward
+                            let argument = self.lookup_value(argument);
+                            let current = self.builder.get_insert_block().unwrap();
+                            self.phis[parameter].add_incoming(&[(&argument, current)]);
+                        }
+                        self.builder.build_unconditional_branch(target).unwrap();
+                        break;
+                    },
+                    Expr::If { condition, then, else_ } => {
+                        let condition = self.lookup_value(condition).into_int_value();
+                        let then = self.branch_target(function, function_value, *then, &mut pending);
+                        let else_ = self.branch_target(function, function_value, *else_, &mut pending);
+                        self.builder.build_conditional_branch(condition, then, else_).unwrap();
+                        break;
+                    },
+                    Expr::Switch { value, cases, default } => {
+                        let value = self.lookup_value(value).into_int_value();
+                        let cases = mapvec(cases, |(case, body)| {
+                            let block = self.branch_target(function, function_value, *body, &mut pending);
+                            (truncated_constant(value.get_type(), *case), block)
+                        });
+                        let default = self.branch_target(function, function_value, *default, &mut pending);
+                        self.builder.build_switch(value, default, &cases).unwrap();
+                        break;
+                    },
+                    Expr::Unreachable => {
+                        self.builder.build_unreachable().unwrap();
+                        break;
+                    },
+                    Expr::Handle { .. } => unreachable!("handlers are lowered before codegen"),
+                }
+            }
+        }
+    }
+
+    /// The block a branch running the given expression goes to. A jump passing no arguments
+    /// needs no block of its own.
+    fn branch_target(
+        &mut self, function: &mir::Definition, function_value: FunctionValue<'ctx>, expr: ExprId,
+        pending: &mut Vec<(ExprId, BasicBlock<'ctx>)>,
+    ) -> BasicBlock<'ctx> {
+        if let Expr::Jump { cont, arguments } = &function.exprs[expr]
+            && arguments.is_empty()
+            && let Some(block) = self.conts.get(cont)
+        {
+            return *block;
+        }
+        let block = self.llvm.append_basic_block(function_value, "");
+        pending.push((expr, block));
+        block
     }
 
     /// Emit a `main (argc, argv): I32` wrapper around the source `main` that
@@ -563,7 +673,6 @@ impl<'ctx> ModuleContext<'ctx> {
 
         let i32_type = self.llvm.i32_type();
         let ptr_type = self.llvm.ptr_type(AddressSpace::default());
-        let unit_type = self.convert_primitive_type(PrimitiveType::Unit).into_struct_type();
 
         // Module-local globals holding argc/argv for the lifetime of the process.
         let argc_global = self.module.add_global(i32_type, None, "ante_argc");
@@ -576,20 +685,17 @@ impl<'ctx> ModuleContext<'ctx> {
 
         // Accessors used by `Std.Env`. If the program imported `Env.args`,
         // codegen has already declared `ante_get_argc` / `ante_get_argv` as
-        // externs (signature `fn (Unit) -> X` ~ `i32 ({})` / `ptr ({})`).
+        // externs. Their signature is `fn Unit -> X` with the unit parameter erased, which
+        // gives `i32 ()` and `ptr ()`.
         // Reuse those declarations so the names line up; otherwise add fresh
         // declarations with the matching signature.
-        let getc = self.module.get_function("ante_get_argc").unwrap_or_else(|| {
-            self.module.add_function("ante_get_argc", i32_type.fn_type(&[unit_type.into()], false), None)
-        });
+        let getc = self.function("ante_get_argc", i32_type.fn_type(&[], false));
         let bb = self.llvm.append_basic_block(getc, "");
         self.builder.position_at_end(bb);
         let v = self.builder.build_load(i32_type, argc_global.as_pointer_value(), "").unwrap();
         self.builder.build_return(Some(&v)).unwrap();
 
-        let getv = self.module.get_function("ante_get_argv").unwrap_or_else(|| {
-            self.module.add_function("ante_get_argv", ptr_type.fn_type(&[unit_type.into()], false), None)
-        });
+        let getv = self.function("ante_get_argv", ptr_type.fn_type(&[], false));
         let bb = self.llvm.append_basic_block(getv, "");
         self.builder.position_at_end(bb);
         let v = self.builder.build_load(ptr_type, argv_global.as_pointer_value(), "").unwrap();
@@ -613,66 +719,49 @@ impl<'ctx> ModuleContext<'ctx> {
         self.builder.build_return(Some(&i32_type.const_int(0, false))).unwrap();
     }
 
-    fn create_blocks(&mut self, function: &mir::Definition, function_value: FunctionValue<'ctx>) {
-        for (block_id, _) in function.blocks.iter() {
-            let block = self.llvm.append_basic_block(function_value, "");
-            self.blocks.push_existing(block_id, block);
-        }
-    }
-
-    fn codegen_block(&mut self, block_id: BlockId, function: &mir::Definition) {
-        let llvm_block = self.blocks[block_id];
-        self.builder.position_at_end(llvm_block);
-        let block = &function.blocks[block_id];
-
-        // PHI incomings are filled in by `codegen_function` after every block is processed.
-        if block_id != BlockId::ENTRY_BLOCK {
-            for (parameter, parameter_type) in block.parameters(block_id) {
-                let parameter_type = self.convert_type(&parameter_type);
-                let phi = self.builder.build_phi(parameter_type, "").unwrap();
-                self.values.insert(parameter, phi.as_basic_value());
-                self.phi_nodes.insert(block_id, phi);
-            }
-        }
-
-        for instruction_id in block.instructions.iter().copied() {
-            self.codegen_instruction(function, instruction_id);
-        }
-
-        let terminator = block.terminator.as_ref().expect("Incomplete MIR: missing block terminator");
-        self.codegen_terminator(terminator);
-    }
-
     fn convert_type(&self, typ: &mir::Type) -> BasicTypeEnum<'ctx> {
-        match typ {
-            mir::Type::Primitive(primitive_type) => self.convert_primitive_type(*primitive_type),
-            mir::Type::Tuple(fields) if fields.is_empty() => self.unit_type().into(),
-            mir::Type::Tuple(fields) => {
+        match typ.kind() {
+            mir::TypeKind::Primitive(primitive_type) => self.convert_primitive_type(*primitive_type),
+            mir::TypeKind::Tuple(fields) => {
                 let fields = mapvec(fields.iter(), |typ| self.convert_type(typ));
                 let struct_type = self.llvm.struct_type(&fields, false);
                 BasicTypeEnum::StructType(struct_type)
             },
             // After `lower_closures`, every Function type is a raw fn ptr; closures
             // are explicit Tuples handled by the `Tuple` arm above.
-            mir::Type::Function(_) => self.llvm.ptr_type(AddressSpace::default()).into(),
-            mir::Type::Union(_) => self.llvm.ptr_type(AddressSpace::default()).into(),
-            mir::Type::Array { length, element } => {
-                let length = match length.as_ref() {
-                    mir::Type::U32(n) => *n,
+            mir::TypeKind::Function(_) => self.llvm.ptr_type(AddressSpace::default()).into(),
+            mir::TypeKind::Union(_) => self.llvm.ptr_type(AddressSpace::default()).into(),
+            mir::TypeKind::Array { length, element } => {
+                let length = match length.kind() {
+                    mir::TypeKind::U32(n) => *n,
                     other => panic!("LLVM codegen: Array with non-constant length {other}"),
                 };
                 self.convert_type(element).array_type(length).into()
             },
-            mir::Type::U32(_) => self.llvm.struct_type(&[], false).into(),
-            mir::Type::Generic(_) => self.llvm.ptr_type(AddressSpace::default()).into(),
-            mir::Type::Evidence(_) => unreachable!("evidence is lowered before codegen"),
+            mir::TypeKind::U32(_) => self.llvm.struct_type(&[], false).into(),
+            mir::TypeKind::Generic(_) => self.llvm.ptr_type(AddressSpace::default()).into(),
+            mir::TypeKind::Evidence(_) => unreachable!("evidence is lowered before codegen"),
+            mir::TypeKind::Named(named) => self.named_struct_type(named.id, &named.name, typ).into(),
+            mir::TypeKind::Apply(..) => unreachable!("type constructors are applied before codegen"),
         }
+    }
+
+    /// The struct type of a named type. It is declared before its body is converted, which may
+    /// refer back to it.
+    fn named_struct_type(&self, id: mir::TypeId, name: &str, typ: &mir::Type) -> StructType<'ctx> {
+        if let Some(struct_type) = self.named_types.borrow().get(&id) {
+            return *struct_type;
+        }
+        let struct_type = self.llvm.opaque_struct_type(name);
+        self.named_types.borrow_mut().insert(id, struct_type);
+        let fields = mapvec(self.program.types.fields(typ), |field| self.convert_type(&field));
+        struct_type.set_body(&fields, false);
+        struct_type
     }
 
     fn convert_primitive_type(&self, primitive_type: PrimitiveType) -> BasicTypeEnum<'ctx> {
         match primitive_type {
-            PrimitiveType::Error => unreachable!("Cannot codegen llvm with errors"),
-            PrimitiveType::Unit => self.unit_type().into(),
+            PrimitiveType::Unit => unreachable!("unit values are erased before codegen"),
             PrimitiveType::Bool => self.llvm.bool_type().into(),
             PrimitiveType::Pointer => self.llvm.ptr_type(AddressSpace::default()).into(),
             PrimitiveType::Char => self.llvm.i8_type().into(),
@@ -697,19 +786,29 @@ impl<'ctx> ModuleContext<'ctx> {
     /// When passed to [Self::convert_type], function types are translated to pointers by default,
     /// necessitating this function when an actual function type is required.
     fn convert_function_type(&self, typ: &mir::Type) -> Option<inkwell::types::FunctionType<'ctx>> {
-        let mir::Type::Function(function_type) = typ else {
+        let mir::TypeKind::Function(function_type) = typ.kind() else {
             return None;
         };
 
-        let return_type = self.convert_type(&function_type.return_type);
         let parameters = mapvec(&function_type.parameters, |parameter| self.convert_type(parameter).into());
-        Some(return_type.fn_type(&parameters, false))
+        Some(self.function_type(&function_type.return_type, &parameters))
+    }
+
+    /// The type of a function returning the given type, which is void if it returns nothing
+    fn function_type(
+        &self, return_type: &mir::Type, parameters: &[BasicMetadataTypeEnum<'ctx>],
+    ) -> inkwell::types::FunctionType<'ctx> {
+        if *return_type == mir::Type::UNIT {
+            self.llvm.void_type().fn_type(parameters, false)
+        } else {
+            self.convert_type(return_type).fn_type(parameters, false)
+        }
     }
 
     /// Returns the name of the given [DefinitionId].
-    /// As long as the [DefinitionId] is referenced in `self.mir`, this should never panic.
+    /// As long as the [DefinitionId] is referenced in `self.program`, this should never panic.
     fn get_name(&self, id: DefinitionId) -> &'ctx str {
-        self.mir.get_name(id).unwrap().as_ref()
+        self.program.definitions[&id].name.as_ref()
     }
 
     fn function_name(&self, id: DefinitionId) -> String {
@@ -725,9 +824,10 @@ impl<'ctx> ModuleContext<'ctx> {
             return *existing;
         }
 
-        let def = self.mir.definitions.get(&id).expect("codegen_value_for: definition not found").clone();
+        let program = self.program;
+        let def = program.definitions.get(&id).expect("codegen_value_for: definition not found");
         if def.is_global() {
-            self.codegen_global(&def, id);
+            self.codegen_global(def, id);
         } else {
             // Forward-declare the function with the mangled name `codegen_function`
             // to avoid colliding with C extern names.
@@ -742,10 +842,9 @@ impl<'ctx> ModuleContext<'ctx> {
 
     fn lookup_value(&mut self, value: &mir::Value) -> BasicValueEnum<'ctx> {
         match value {
-            mir::Value::Error => unreachable!("Error value encountered during llvm codegen"),
-            mir::Value::Unit => self.unit_value(),
+            mir::Value::Unit => unreachable!("unit values are erased before codegen"),
             mir::Value::Bool(value) => self.llvm.bool_type().const_int(*value as u64, false).into(),
-            mir::Value::Char(value) => self.llvm.i8_type().const_int(*value as u64, false).into(),
+            mir::Value::Char(value) => truncated_constant(self.llvm.i8_type(), *value as u64).into(),
             mir::Value::Integer(constant) => {
                 let kind = constant.kind();
                 let typ = self.convert_integer_kind(kind);
@@ -753,8 +852,8 @@ impl<'ctx> ModuleContext<'ctx> {
             },
             mir::Value::Float(FloatConstant::F32(value)) => self.llvm.f32_type().const_float(value.0).into(),
             mir::Value::Float(FloatConstant::F64(value)) => self.llvm.f64_type().const_float(value.0).into(),
-            mir::Value::InstructionResult(_) | mir::Value::Parameter(..) => {
-                *self.values.get(value).unwrap_or_else(|| panic!("llvm codegen: mir value is not cached: {value}"))
+            mir::Value::Var(var) => {
+                *self.values.get(var).unwrap_or_else(|| panic!("llvm codegen: {var:?} is used before it is bound"))
             },
             mir::Value::Definition(id) => self.definition_value(*id),
         }
@@ -820,8 +919,7 @@ impl<'ctx> ModuleContext<'ctx> {
         }
 
         // LLVM's FastISel handles a plain call but not the intrinsic with a runtime size
-        let memmove =
-            self.module.get_function("memmove").unwrap_or_else(|| self.module.add_function("memmove", fn_type, None));
+        let memmove = self.function("memmove", fn_type);
         let arguments = [destination.into(), source.into(), size.into()];
         let function_pointer = memmove.as_global_value().as_pointer_value();
         self.builder.build_indirect_call(fn_type, function_pointer, &arguments, "").unwrap();
@@ -833,65 +931,38 @@ impl<'ctx> ModuleContext<'ctx> {
         function
     }
 
-    fn unit_type(&self) -> StructType<'ctx> {
-        self.llvm.struct_type(&[self.llvm.i8_type().into()], false)
-    }
-
-    fn unit_value(&self) -> BasicValueEnum<'ctx> {
-        self.unit_type().const_zero().into()
-    }
-
     fn enum_attribute(&self, name: &str) -> Attribute {
         self.llvm.create_enum_attribute(Attribute::get_named_enum_kind_id(name), 0)
     }
 
-    /// Declare a C runtime function with the given attribute
-    fn runtime_function(&self, name: &str, fn_type: FunctionType<'ctx>, attribute: &str) -> FunctionValue<'ctx> {
-        self.module.get_function(name).unwrap_or_else(|| {
-            let function = self.module.add_function(name, fn_type, None);
-            function.add_attribute(AttributeLoc::Function, self.enum_attribute(attribute));
-            function
-        })
-    }
-
-    fn codegen_instruction(&mut self, function: &mir::Definition, id: mir::InstructionId) {
-        let result = match &function.instructions[id] {
-            mir::Instruction::Call { function: function_value, arguments } => {
-                let fn_type = self.mir.type_of_value(function_value, function);
-                let typ = self.convert_function_type(&fn_type).unwrap();
-                let function = self.lookup_value(function_value).into_pointer_value();
-                let arguments = mapvec(arguments, |arg| self.lookup_value(arg).into());
-                self.builder
-                    .build_indirect_call(typ, function, &arguments, "")
-                    .unwrap()
-                    .try_as_basic_value()
-                    .unwrap_basic()
+    /// The value of a primitive, or None for one with no result such as a store
+    fn codegen_prim(&mut self, function: &mir::Definition, var: Var, prim: &Prim) -> Option<BasicValueEnum<'ctx>> {
+        let result_type = &function.vars[var].typ;
+        Some(match prim {
+            Prim::Binary(op, a, b) => self.codegen_binary(function, result_type, *op, a, b),
+            Prim::Unary(op, value) => self.codegen_unary(result_type, *op, value),
+            Prim::LookupEvidence { .. } | Prim::RestEvidence { .. } | Prim::MakeEvidence(_) => {
+                unreachable!("evidence remaining in LLVM codegen")
             },
-            mir::Instruction::Perform { .. } => {
-                unreachable!("Instruction::Perform remaining in LLVM codegen")
+            Prim::PackClosure { .. } | Prim::ClosureEnvironment(_) => {
+                unreachable!("closure remaining in LLVM codegen")
             },
-            mir::Instruction::Handle { .. } => {
-                unreachable!("Instruction::Handle remaining LLVM codegen")
+            Prim::ReifyResume => {
+                unreachable!("handler remaining in LLVM codegen")
             },
-            mir::Instruction::Capability => {
-                unreachable!("Instruction::Capability remaining in LLVM codegen")
+            Prim::Undefined => Self::undef_value(self.convert_type(result_type)),
+            // LLVM's fast instruction selection, which unoptimized builds rely on, gives up on
+            // a reference to a thread-local variable. The runtime's accessor is inlined when optimizing.
+            Prim::UnwindMarker => {
+                let pointer = self.convert_type(result_type);
+                let accessor = self.function("ante_abort_marker", pointer.fn_type(&[], false));
+                self.builder.build_direct_call(accessor, &[], "").unwrap().try_as_basic_value().unwrap_basic()
             },
-            mir::Instruction::LookupEvidence { .. }
-            | mir::Instruction::RestEvidence { .. }
-            | mir::Instruction::MakeEvidence(_) => {
-                unreachable!("evidence instruction remaining in LLVM codegen")
-            },
-            mir::Instruction::CallClosure { .. } => {
-                unreachable!("Instruction::CallClosure remaining in LLVM codegen")
-            },
-            mir::Instruction::PackClosure { .. } | mir::Instruction::ClosureEnvironment(_) => {
-                unreachable!("closure instruction remaining in LLVM codegen")
-            },
-            mir::Instruction::IndexTuple { tuple, index } => {
+            Prim::IndexTuple { tuple, index } => {
                 let tuple = self.lookup_value(tuple).into_struct_value();
                 self.builder.build_extract_value(tuple, *index, "").unwrap()
             },
-            mir::Instruction::MakeBytes(bytes) => {
+            Prim::MakeBytes(bytes) => {
                 let bytes_data = self.llvm.const_string(bytes, false);
                 // Llvm doesn't rename across modules so we mangle this with the current function id.
                 let name = format!("{}_bytes", self.current_function.unwrap());
@@ -899,33 +970,25 @@ impl<'ctx> ModuleContext<'ctx> {
                 global.set_initializer(&bytes_data);
                 global.as_pointer_value().into()
             },
-            mir::Instruction::MakeTuple(fields) => self.make_tuple(fields),
-            mir::Instruction::MakeArray(elements) => {
-                let result_type = self.convert_type(function.instruction_result_type(id)).into_array_type();
+            Prim::MakeTuple(fields) => self.make_tuple(fields, result_type),
+            Prim::MakeArray(elements) => {
+                let result_type = self.convert_type(result_type).into_array_type();
                 self.make_array(result_type, elements)
             },
-            mir::Instruction::StackAlloc { value, .. } => {
+            Prim::StackAlloc { value, .. } => {
                 let value = self.lookup_value(value);
                 let alloca = self.entry_alloca(value.get_type());
                 self.builder.build_store(alloca, value).unwrap();
                 alloca.into()
             },
-            mir::Instruction::StackAllocUninit(typ) => {
-                let typ = self.convert_type(typ);
-                let alloca = self.entry_alloca(typ);
-                // Windows requires jmp_bufs to be 16-byte aligned
-                let instruction = alloca.as_instruction().unwrap();
-                let alignment = instruction.get_alignment().unwrap().max(mir::MAX_ALIGNMENT);
-                instruction.set_alignment(alignment).unwrap();
-                alloca.into()
-            },
-            mir::Instruction::StackAllocBytes(size) => {
+            Prim::StackAllocUninit(typ) => self.entry_alloca(self.convert_type(typ)).into(),
+            Prim::StackAllocBytes(size) => {
                 let size = self.lookup_value(size).into_int_value();
                 let alloca = self.builder.build_array_alloca(self.llvm.i8_type(), size, "").unwrap();
                 alloca.as_instruction().unwrap().set_alignment(mir::MAX_ALIGNMENT).unwrap();
                 alloca.into()
             },
-            mir::Instruction::GlobalAddress(global) => match self.global_addresses.get(global) {
+            Prim::GlobalAddress(global) => match self.global_addresses.get(global) {
                 Some(address) => (*address).into(),
                 None => {
                     let address = match self.codegen_value_for(*global) {
@@ -939,7 +1002,7 @@ impl<'ctx> ModuleContext<'ctx> {
                     address.into()
                 },
             },
-            mir::Instruction::MemCopy { destination, source, size } => {
+            Prim::MemCopy { destination, source, size } => {
                 let destination = self.lookup_value(destination).into_pointer_value();
                 let source = self.lookup_value(source).into_pointer_value();
                 let size = self.lookup_value(size).into_int_value();
@@ -951,238 +1014,53 @@ impl<'ctx> ModuleContext<'ctx> {
                     let arguments = [destination.into(), source.into(), size.into()];
                     self.builder.build_direct_call(copy, &arguments, "").unwrap();
                 }
-                self.unit_value()
+                return None;
             },
-            mir::Instruction::PointerOffset { pointer, offset } => {
+            Prim::PointerOffset { pointer, offset } => {
                 let pointer = self.lookup_value(pointer).into_pointer_value();
                 let offset = self.lookup_value(offset).into_int_value();
                 let i8_type = self.llvm.i8_type();
                 unsafe { self.builder.build_in_bounds_gep(i8_type, pointer, &[offset], "").unwrap().into() }
             },
-            mir::Instruction::AllocShared(value) => {
+            Prim::AllocShared(value) => {
                 let value = self.lookup_value(value);
                 let ptr = self.builder.build_malloc(value.get_type(), "").unwrap();
                 self.builder.build_store(ptr, value).unwrap();
                 ptr.into()
             },
-            mir::Instruction::Transmute(value) => self.transmute(value, function, id),
-            mir::Instruction::Id(value) => self.lookup_value(value),
-            mir::Instruction::Instantiate(..) => {
-                unreachable!("Instruction::Instantiate remaining in the code during llvm codegen")
-            },
-            mir::Instruction::AddInt(a, b) => {
-                let a = self.lookup_value(a).into_int_value();
-                let b = self.lookup_value(b).into_int_value();
-                self.builder.build_int_add(a, b, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::OverflowingAddInt(a, b) => self.overflowing_int_op(function, a, b, OverflowingIntOp::Add),
-            mir::Instruction::TrappingAddInt(a, b) => self.trapping_int_op(function, a, b, OverflowingIntOp::Add),
-            mir::Instruction::AddFloat(a, b) => {
-                let a = self.lookup_value(a).into_float_value();
-                let b = self.lookup_value(b).into_float_value();
-                self.builder.build_float_add(a, b, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::SubInt(a, b) => {
-                let a = self.lookup_value(a).into_int_value();
-                let b = self.lookup_value(b).into_int_value();
-                self.builder.build_int_sub(a, b, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::OverflowingSubInt(a, b) => self.overflowing_int_op(function, a, b, OverflowingIntOp::Sub),
-            mir::Instruction::TrappingSubInt(a, b) => self.trapping_int_op(function, a, b, OverflowingIntOp::Sub),
-            mir::Instruction::SubFloat(a, b) => {
-                let a = self.lookup_value(a).into_float_value();
-                let b = self.lookup_value(b).into_float_value();
-                self.builder.build_float_sub(a, b, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::MulInt(a, b) => {
-                let a = self.lookup_value(a).into_int_value();
-                let b = self.lookup_value(b).into_int_value();
-                self.builder.build_int_mul(a, b, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::OverflowingMulInt(a, b) => self.overflowing_int_op(function, a, b, OverflowingIntOp::Mul),
-            mir::Instruction::TrappingMulInt(a, b) => self.trapping_int_op(function, a, b, OverflowingIntOp::Mul),
-            mir::Instruction::MulFloat(a, b) => {
-                let a = self.lookup_value(a).into_float_value();
-                let b = self.lookup_value(b).into_float_value();
-                self.builder.build_float_mul(a, b, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::DivSigned(a, b) => {
-                let a = self.lookup_value(a).into_int_value();
-                let b = self.lookup_value(b).into_int_value();
-                self.builder.build_int_signed_div(a, b, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::DivUnsigned(a, b) => {
-                let a = self.lookup_value(a).into_int_value();
-                let b = self.lookup_value(b).into_int_value();
-                self.builder.build_int_unsigned_div(a, b, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::DivFloat(a, b) => {
-                let a = self.lookup_value(a).into_float_value();
-                let b = self.lookup_value(b).into_float_value();
-                self.builder.build_float_div(a, b, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::ModSigned(a, b) => {
-                // `srem` truncates, so adjust a nonzero remainder to take the sign of the divisor for floored modulo
-                let a = self.lookup_value(a).into_int_value();
-                let b = self.lookup_value(b).into_int_value();
-                let remainder = self.builder.build_int_signed_rem(a, b, "").unwrap();
-                let zero = remainder.get_type().const_zero();
-                let nonzero = self.builder.build_int_compare(IntPredicate::NE, remainder, zero, "").unwrap();
-                let sign_bits = self.builder.build_xor(remainder, b, "").unwrap();
-                let signs_differ = self.builder.build_int_compare(IntPredicate::SLT, sign_bits, zero, "").unwrap();
-                let adjust = self.builder.build_and(nonzero, signs_differ, "").unwrap();
-                let adjusted = self.builder.build_int_add(remainder, b, "").unwrap();
-                self.builder.build_select(adjust, adjusted, remainder, "").unwrap()
-            },
-            mir::Instruction::ModUnsigned(a, b) => {
-                let a = self.lookup_value(a).into_int_value();
-                let b = self.lookup_value(b).into_int_value();
-                self.builder.build_int_unsigned_rem(a, b, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::ModFloat(a, b) => {
-                let a = self.lookup_value(a).into_float_value();
-                let b = self.lookup_value(b).into_float_value();
-                self.builder.build_float_rem(a, b, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::LessSigned(a, b) => {
-                let a = self.lookup_value(a).into_int_value();
-                let b = self.lookup_value(b).into_int_value();
-                self.builder.build_int_compare(IntPredicate::SLT, a, b, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::LessUnsigned(a, b) => {
-                let a = self.lookup_value(a).into_int_value();
-                let b = self.lookup_value(b).into_int_value();
-                self.builder.build_int_compare(IntPredicate::ULT, a, b, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::LessFloat(a, b) => {
-                let a = self.lookup_value(a).into_float_value();
-                let b = self.lookup_value(b).into_float_value();
-                self.builder.build_float_compare(FloatPredicate::OLT, a, b, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::EqInt(a, b) => {
-                let a = self.lookup_value(a).into_int_value();
-                let b = self.lookup_value(b).into_int_value();
-                self.builder.build_int_compare(IntPredicate::EQ, a, b, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::EqFloat(a, b) => {
-                let a = self.lookup_value(a).into_float_value();
-                let b = self.lookup_value(b).into_float_value();
-                self.builder.build_float_compare(FloatPredicate::OEQ, a, b, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::BitwiseAnd(a, b) => {
-                let a = self.lookup_value(a).into_int_value();
-                let b = self.lookup_value(b).into_int_value();
-                self.builder.build_and(a, b, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::BitwiseOr(a, b) => {
-                let a = self.lookup_value(a).into_int_value();
-                let b = self.lookup_value(b).into_int_value();
-                self.builder.build_or(a, b, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::BitwiseXor(a, b) => {
-                let a = self.lookup_value(a).into_int_value();
-                let b = self.lookup_value(b).into_int_value();
-                self.builder.build_xor(a, b, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::BitwiseShl(a, b) => {
-                let a = self.lookup_value(a).into_int_value();
-                let b = self.lookup_value(b).into_int_value();
-                self.builder.build_left_shift(a, b, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::BitwiseShr(a, b) => {
-                let a = self.lookup_value(a).into_int_value();
-                let b = self.lookup_value(b).into_int_value();
-                let sign_extend = function.instruction_result_type(id).is_signed_int();
-                self.builder.build_right_shift(a, b, sign_extend, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::BitwiseNot(value) => {
-                let value = self.lookup_value(value).into_int_value();
-                self.builder.build_not(value, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::SignExtend(value) => {
-                let value = self.lookup_value(value).into_int_value();
-                let int_type = self.convert_type(function.instruction_result_type(id)).into_int_type();
-                self.builder.build_int_s_extend(value, int_type, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::ZeroExtend(value) => {
-                let value = self.lookup_value(value).into_int_value();
-                let int_type = self.convert_type(function.instruction_result_type(id)).into_int_type();
-                self.builder.build_int_z_extend(value, int_type, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::SignedToFloat(value) => {
-                let value = self.lookup_value(value).into_int_value();
-                let float_type = self.convert_type(function.instruction_result_type(id)).into_float_type();
-                self.builder.build_signed_int_to_float(value, float_type, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::UnsignedToFloat(value) => {
-                let value = self.lookup_value(value).into_int_value();
-                let float_type = self.convert_type(function.instruction_result_type(id)).into_float_type();
-                self.builder.build_unsigned_int_to_float(value, float_type, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::FloatToSigned(value) => {
-                let value = self.lookup_value(value).into_float_value();
-                let int_type = self.convert_type(function.instruction_result_type(id)).into_int_type();
-                self.builder.build_float_to_signed_int(value, int_type, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::FloatToUnsigned(value) => {
-                let value = self.lookup_value(value).into_float_value();
-                let int_type = self.convert_type(function.instruction_result_type(id)).into_int_type();
-                self.builder.build_float_to_unsigned_int(value, int_type, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::FloatPromote(value) => {
-                let value = self.lookup_value(value).into_float_value();
-                let float_type = self.convert_type(function.instruction_result_type(id)).into_float_type();
-                self.builder.build_float_cast(value, float_type, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::FloatDemote(value) => {
-                let value = self.lookup_value(value).into_float_value();
-                let float_type = self.convert_type(function.instruction_result_type(id)).into_float_type();
-                self.builder.build_float_cast(value, float_type, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::Truncate(value) => {
-                let value = self.lookup_value(value).into_int_value();
-                let int_type = self.convert_type(function.instruction_result_type(id)).into_int_type();
-                self.builder.build_int_truncate(value, int_type, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::Deref(value) => {
-                let value = self.lookup_value(value).into_pointer_value();
-                let result_type = self.convert_type(function.instruction_result_type(id));
-                self.builder.build_load(result_type, value, "").unwrap().as_basic_value_enum()
-            },
-            mir::Instruction::Store { pointer, value } => {
+            Prim::Instantiate(..) => unreachable!("Instantiate remaining in LLVM codegen"),
+            Prim::Store { pointer, value } => {
                 let pointer = self.lookup_value(pointer).into_pointer_value();
                 let value = self.lookup_value(value);
                 self.builder.build_store(pointer, value).unwrap();
-                self.unit_value()
+                return None;
             },
-            mir::Instruction::GetFieldPtr { struct_ptr, struct_type, index } => {
+            Prim::GetFieldPtr { struct_ptr, struct_type, index } => {
                 let struct_ptr = self.lookup_value(struct_ptr).into_pointer_value();
                 let struct_llvm_type = self.convert_type(struct_type).into_struct_type();
                 self.builder.build_struct_gep(struct_llvm_type, struct_ptr, *index, "").unwrap().into()
             },
-            mir::Instruction::SizeOf(_) => todo!("SizeOf should be removed by monomorphization"),
-            mir::Instruction::ArrayLen(_) => todo!("ArrayLen should be removed by monomorphization"),
-            mir::Instruction::AtomicLoad { pointer, ordering } => {
+            Prim::SizeOf(_) | Prim::ArrayLen(_) => unreachable!("sizes are constants once generics are removed"),
+            Prim::AtomicLoad { pointer, ordering } => {
                 // An atomic load is expressed as `atomicrmw or ptr, 0`, which reads and returns
                 // the current value. This avoids the separate-instruction alignment/ordering setup.
                 let ptr = self.lookup_value(pointer).into_pointer_value();
-                let result_type = self.convert_type(function.instruction_result_type(id)).into_int_type();
-                let zero = result_type.const_zero();
+                let zero = self.convert_type(result_type).into_int_type().const_zero();
                 self.builder
                     .build_atomicrmw(inkwell::AtomicRMWBinOp::Or, ptr, zero, to_llvm_ordering(*ordering))
                     .unwrap()
                     .as_basic_value_enum()
             },
-            mir::Instruction::AtomicStore { pointer, value, ordering } => {
+            Prim::AtomicStore { pointer, value, ordering } => {
                 // An atomic store is expressed as `atomicrmw xchg`, discarding the previous value.
                 let ptr = self.lookup_value(pointer).into_pointer_value();
                 let value = self.lookup_value(value).into_int_value();
                 self.builder
                     .build_atomicrmw(inkwell::AtomicRMWBinOp::Xchg, ptr, value, to_llvm_ordering(*ordering))
                     .unwrap();
-                self.unit_value()
+                return None;
             },
-            mir::Instruction::AtomicRmw { op, pointer, value, ordering } => {
+            Prim::AtomicRmw { op, pointer, value, ordering } => {
                 let ptr = self.lookup_value(pointer).into_pointer_value();
                 let value = self.lookup_value(value).into_int_value();
                 self.builder
@@ -1190,7 +1068,7 @@ impl<'ctx> ModuleContext<'ctx> {
                     .unwrap()
                     .as_basic_value_enum()
             },
-            mir::Instruction::AtomicCmpxchg { pointer, expected, desired, success, failure } => {
+            Prim::AtomicCmpxchg { pointer, expected, desired, success, failure } => {
                 let ptr = self.lookup_value(pointer).into_pointer_value();
                 let expected = self.lookup_value(expected).into_int_value();
                 let desired = self.lookup_value(desired).into_int_value();
@@ -1201,66 +1079,114 @@ impl<'ctx> ModuleContext<'ctx> {
                 // cmpxchg yields `{ old_value, success_flag }`; return the previous value.
                 self.builder.build_extract_value(result, 0, "").unwrap()
             },
-            mir::Instruction::SetJmp(buffer) => {
-                let ptr_type = self.llvm.ptr_type(AddressSpace::default());
-                // On Windows_setjmp takes a second frame argument
-                let windows = cfg!(target_os = "windows");
-                let params: &[_] = if windows { &[ptr_type.into(), ptr_type.into()] } else { &[ptr_type.into()] };
-                let fn_type = self.llvm.i32_type().fn_type(params, false);
-                // Without `returns_twice`, llvm optimizations may delete stores made before a longjmp back
-                let setjmp = self.runtime_function("_setjmp", fn_type, "returns_twice");
-                let buffer = self.lookup_value(buffer);
-                let null = ptr_type.const_null();
-                let arguments: &[_] = if windows { &[buffer.into(), null.into()] } else { &[buffer.into()] };
-                let call = self.builder.build_direct_call(setjmp, arguments, "").unwrap();
-                call.add_attribute(AttributeLoc::Function, self.enum_attribute("returns_twice"));
-                call.try_as_basic_value().unwrap_basic()
-            },
-            mir::Instruction::LongJmp { buffer, coroutine } => {
-                let ptr_type = self.llvm.ptr_type(AddressSpace::default());
-                let i32_type = self.llvm.i32_type();
-                let params = [ptr_type.into(), ptr_type.into(), i32_type.into()];
-                let fn_type = self.llvm.void_type().fn_type(&params, false);
-                let longjmp = self.runtime_function("mco_abort_longjmp", fn_type, "noreturn");
-                let arguments = [
-                    self.lookup_value(buffer).into(),
-                    self.lookup_value(coroutine).into(),
-                    i32_type.const_int(1, false).into(),
-                ];
-                let call = self.builder.build_direct_call(longjmp, &arguments, "").unwrap();
-                call.add_attribute(AttributeLoc::Function, self.enum_attribute("noreturn"));
-                self.unit_value()
-            },
-            mir::Instruction::Extern(name) => {
-                let typ = function.instruction_result_type(id);
-                match self.convert_function_type(typ) {
-                    Some(fn_type) => {
-                        let fn_val = self
-                            .module
-                            .get_function(name)
-                            .unwrap_or_else(|| self.module.add_function(name, fn_type, None));
-                        fn_val.as_global_value().as_pointer_value().into()
-                    },
-                    None => {
-                        let global = self
-                            .module
-                            .get_global(name)
-                            .unwrap_or_else(|| self.module.add_global(self.convert_type(typ), None, name));
-                        global.as_pointer_value().into()
-                    },
-                }
-            },
+            Prim::Extern(name) => self.extern_value(name, result_type),
+        })
+    }
+
+    fn codegen_binary(
+        &mut self, function: &mir::Definition, result_type: &mir::Type, op: BinaryOp, a: &mir::Value, b: &mir::Value,
+    ) -> BasicValueEnum<'ctx> {
+        use BinaryOp::*;
+        match OverflowingIntOp::of(op) {
+            Some((operation, true)) => return self.trapping_int_op(function, a, b, operation),
+            Some((operation, false)) => return self.overflowing_int_op(function, a, b, operation),
+            None => (),
+        }
+        let (a, b) = (self.lookup_value(a), self.lookup_value(b));
+        let builder = &self.builder;
+        if matches!(op, AddFloat | SubFloat | MulFloat | DivFloat | ModFloat | LessFloat | EqFloat) {
+            let (a, b) = (a.into_float_value(), b.into_float_value());
+            return match op {
+                AddFloat => builder.build_float_add(a, b, "").unwrap().into(),
+                SubFloat => builder.build_float_sub(a, b, "").unwrap().into(),
+                MulFloat => builder.build_float_mul(a, b, "").unwrap().into(),
+                DivFloat => builder.build_float_div(a, b, "").unwrap().into(),
+                ModFloat => builder.build_float_rem(a, b, "").unwrap().into(),
+                LessFloat => builder.build_float_compare(FloatPredicate::OLT, a, b, "").unwrap().into(),
+                EqFloat => builder.build_float_compare(FloatPredicate::OEQ, a, b, "").unwrap().into(),
+                _ => unreachable!(),
+            };
+        }
+        if let (EqInt, BasicValueEnum::PointerValue(a)) = (op, a) {
+            return builder.build_int_compare(IntPredicate::EQ, a, b.into_pointer_value(), "").unwrap().into();
+        }
+        let (a, b) = (a.into_int_value(), b.into_int_value());
+        if op == ModSigned {
+            // srem truncates, so adjust a nonzero remainder to take the sign of the divisor for floored modulo
+            let remainder = builder.build_int_signed_rem(a, b, "").unwrap();
+            let zero = remainder.get_type().const_zero();
+            let nonzero = builder.build_int_compare(IntPredicate::NE, remainder, zero, "").unwrap();
+            let sign_bits = builder.build_xor(remainder, b, "").unwrap();
+            let signs_differ = builder.build_int_compare(IntPredicate::SLT, sign_bits, zero, "").unwrap();
+            let adjust = builder.build_and(nonzero, signs_differ, "").unwrap();
+            let adjusted = builder.build_int_add(remainder, b, "").unwrap();
+            return builder.build_select(adjust, adjusted, remainder, "").unwrap();
+        }
+        let result = match op {
+            AddInt => builder.build_int_add(a, b, ""),
+            SubInt => builder.build_int_sub(a, b, ""),
+            MulInt => builder.build_int_mul(a, b, ""),
+            DivSigned => builder.build_int_signed_div(a, b, ""),
+            DivUnsigned => builder.build_int_unsigned_div(a, b, ""),
+            ModUnsigned => builder.build_int_unsigned_rem(a, b, ""),
+            LessSigned => builder.build_int_compare(IntPredicate::SLT, a, b, ""),
+            LessUnsigned => builder.build_int_compare(IntPredicate::ULT, a, b, ""),
+            EqInt => builder.build_int_compare(IntPredicate::EQ, a, b, ""),
+            BitwiseAnd => builder.build_and(a, b, ""),
+            BitwiseOr => builder.build_or(a, b, ""),
+            BitwiseXor => builder.build_xor(a, b, ""),
+            BitwiseShl => builder.build_left_shift(a, b, ""),
+            BitwiseShr => builder.build_right_shift(a, b, result_type.is_signed_int(), ""),
+            _ => unreachable!("handled above"),
         };
-        self.values.insert(mir::Value::InstructionResult(id), result);
+        result.unwrap().into()
+    }
+
+    fn codegen_unary(&mut self, result_type: &mir::Type, op: UnaryOp, value: &mir::Value) -> BasicValueEnum<'ctx> {
+        if op == UnaryOp::Transmute {
+            return self.transmute(value, result_type);
+        }
+        let value = self.lookup_value(value);
+        let typ = self.convert_type(result_type);
+        let builder = &self.builder;
+        match op {
+            UnaryOp::BitwiseNot => builder.build_not(value.into_int_value(), "").unwrap().into(),
+            UnaryOp::SignExtend => {
+                builder.build_int_s_extend(value.into_int_value(), typ.into_int_type(), "").unwrap().into()
+            },
+            UnaryOp::ZeroExtend => {
+                builder.build_int_z_extend(value.into_int_value(), typ.into_int_type(), "").unwrap().into()
+            },
+            UnaryOp::SignedToFloat => {
+                builder.build_signed_int_to_float(value.into_int_value(), typ.into_float_type(), "").unwrap().into()
+            },
+            UnaryOp::UnsignedToFloat => {
+                builder.build_unsigned_int_to_float(value.into_int_value(), typ.into_float_type(), "").unwrap().into()
+            },
+            UnaryOp::FloatToSigned => {
+                builder.build_float_to_signed_int(value.into_float_value(), typ.into_int_type(), "").unwrap().into()
+            },
+            UnaryOp::FloatToUnsigned => {
+                builder.build_float_to_unsigned_int(value.into_float_value(), typ.into_int_type(), "").unwrap().into()
+            },
+            UnaryOp::FloatPromote | UnaryOp::FloatDemote => {
+                builder.build_float_cast(value.into_float_value(), typ.into_float_type(), "").unwrap().into()
+            },
+            UnaryOp::Truncate => {
+                builder.build_int_truncate(value.into_int_value(), typ.into_int_type(), "").unwrap().into()
+            },
+            UnaryOp::Deref => builder.build_load(typ, value.into_pointer_value(), "").unwrap(),
+            UnaryOp::Transmute => unreachable!("handled above"),
+        }
     }
 
     fn overflowing_int_op(
         &mut self, function: &mir::Definition, a: &mir::Value, b: &mir::Value, op: OverflowingIntOp,
     ) -> BasicValueEnum<'ctx> {
-        let a_type = function.type_of_value(a, &self.mir.externals, &self.mir.definitions);
-        let signedness = match a_type {
-            mir::Type::Primitive(mir::PrimitiveType::Int(kind)) if kind.is_signed() => "s",
-            mir::Type::Primitive(mir::PrimitiveType::Int(_)) => "u",
+        let a_type = self.program.type_of(function, a);
+        let signedness = match a_type.kind() {
+            mir::TypeKind::Primitive(PrimitiveType::Int(kind)) if kind.is_signed() => "s",
+            mir::TypeKind::Primitive(PrimitiveType::Int(_)) => "u",
             other => panic!("overflowing_int_op expected integer operand, got {other}"),
         };
 
@@ -1271,10 +1197,7 @@ impl<'ctx> ModuleContext<'ctx> {
         let fn_type = overflow_type.fn_type(&[int_type.into(), int_type.into()], false);
         let intrinsic_name =
             format!("llvm.{signedness}{}.with.overflow.i{}", op.llvm_name_part(), int_type.get_bit_width());
-        let intrinsic = self
-            .module
-            .get_function(&intrinsic_name)
-            .unwrap_or_else(|| self.module.add_function(&intrinsic_name, fn_type, None));
+        let intrinsic = self.function(&intrinsic_name, fn_type);
 
         self.builder.build_call(intrinsic, &[a.into(), b.into()], "").unwrap().try_as_basic_value().basic().unwrap()
     }
@@ -1340,15 +1263,65 @@ impl<'ctx> ModuleContext<'ctx> {
         function
     }
 
-    /// A pointer to the external function `name`, declaring it with `typ` if this module hasn't yet
-    fn declared_function(&self, name: &str, typ: FunctionType<'ctx>) -> PointerValue<'ctx> {
-        let function = self.module.get_function(name).unwrap_or_else(|| self.module.add_function(name, typ, None));
-        function.as_global_value().as_pointer_value()
+    /// The function with the given name, declaring it with the given type if this module hasn't yet
+    fn function(&self, name: &str, typ: FunctionType<'ctx>) -> FunctionValue<'ctx> {
+        self.module.get_function(name).unwrap_or_else(|| self.module.add_function(name, typ, None))
     }
 
-    fn transmute(&mut self, value: &mir::Value, function: &mir::Definition, id: InstructionId) -> BasicValueEnum<'ctx> {
-        let result_type = self.convert_type(function.instruction_result_type(id));
+    /// A pointer to the external function with the given name, declaring it if needed
+    fn declared_function(&self, name: &str, typ: FunctionType<'ctx>) -> PointerValue<'ctx> {
+        self.function(name, typ).as_global_value().as_pointer_value()
+    }
+
+    /// The address of the external function or global with the given name and type
+    fn extern_value(&self, name: &str, typ: &mir::Type) -> BasicValueEnum<'ctx> {
+        match self.convert_function_type(typ) {
+            Some(fn_type) => self.declared_function(name, fn_type).into(),
+            None => {
+                let global = self
+                    .module
+                    .get_global(name)
+                    .unwrap_or_else(|| self.module.add_global(self.convert_type(typ), None, name));
+                global.as_pointer_value().into()
+            },
+        }
+    }
+
+    fn transmute(&mut self, value: &mir::Value, result_type: &mir::Type) -> BasicValueEnum<'ctx> {
+        let result_type = self.convert_type(result_type);
         let value = self.lookup_value(value);
+        // Another name for the same value
+        if value.get_type() == result_type {
+            return value;
+        }
+        // A cast is used where one does the job, since going through memory costs a stack slot
+        // which the optimizer has to remove again and which stays in unoptimized builds
+        let pointer_bits = self.pointer_sized_int.get_bit_width();
+        let bits = |typ: BasicTypeEnum| match typ {
+            BasicTypeEnum::IntType(int) => Some(int.get_bit_width()),
+            BasicTypeEnum::FloatType(float) if float == self.llvm.f32_type() => Some(32),
+            BasicTypeEnum::FloatType(float) if float == self.llvm.f64_type() => Some(64),
+            _ => None,
+        };
+        let builder = &self.builder;
+        match (value, result_type) {
+            (BasicValueEnum::PointerValue(pointer), BasicTypeEnum::IntType(int))
+                if int.get_bit_width() == pointer_bits =>
+            {
+                return builder.build_ptr_to_int(pointer, int, "").unwrap().into();
+            },
+            (BasicValueEnum::IntValue(int), BasicTypeEnum::PointerType(pointer))
+                if int.get_type().get_bit_width() == pointer_bits =>
+            {
+                return builder.build_int_to_ptr(int, pointer, "").unwrap().into();
+            },
+            (BasicValueEnum::IntValue(_) | BasicValueEnum::FloatValue(_), _)
+                if bits(result_type).is_some() && bits(value.get_type()) == bits(result_type) =>
+            {
+                return builder.build_bit_cast(value, result_type, "").unwrap();
+            },
+            _ => (),
+        }
         let alloca = self.entry_alloca(value.get_type());
         self.builder.build_store(alloca, value).unwrap();
         self.builder.build_load(result_type, alloca, "").unwrap()
@@ -1364,21 +1337,26 @@ impl<'ctx> ModuleContext<'ctx> {
         self.alloca_builder.build_alloca(typ, "").unwrap()
     }
 
-    fn make_tuple(&mut self, fields: &[mir::Value]) -> BasicValueEnum<'ctx> {
+    /// The tuple or named struct of the given type holding the given fields
+    fn make_tuple(&mut self, fields: &[mir::Value], typ: &mir::Type) -> BasicValueEnum<'ctx> {
         let fields = mapvec(fields, |field| self.lookup_value(field));
-        if fields.is_empty() {
-            return self.unit_value();
-        }
         let const_fields =
             mapvec(&fields, |field| if field.is_const() { *field } else { Self::undef_value(field.get_type()) });
-        let mut tuple = self.llvm.const_struct(&const_fields, false).as_aggregate_value_enum();
+        let struct_type = self.convert_type(typ).into_struct_type();
+        let seed = struct_type.const_named_struct(&const_fields).as_aggregate_value_enum();
+        self.fill_aggregate(seed, fields)
+    }
 
-        for (i, field) in fields.into_iter().enumerate() {
-            if !field.is_const() {
-                tuple = self.builder.build_insert_value(tuple, field, i as u32, "").unwrap();
+    /// Inserts each value which is not a constant into an aggregate already holding the constants
+    fn fill_aggregate(
+        &self, mut aggregate: inkwell::values::AggregateValueEnum<'ctx>, values: Vec<BasicValueEnum<'ctx>>,
+    ) -> BasicValueEnum<'ctx> {
+        for (i, value) in values.into_iter().enumerate() {
+            if !value.is_const() {
+                aggregate = self.builder.build_insert_value(aggregate, value, i as u32, "").unwrap();
             }
         }
-        tuple.as_basic_value_enum()
+        aggregate.as_basic_value_enum()
     }
 
     fn make_array(
@@ -1387,14 +1365,8 @@ impl<'ctx> ModuleContext<'ctx> {
         let element_type = array_type.get_element_type();
         let values = mapvec(elements, |e| self.lookup_value(e));
         let seed = mapvec(&values, |v| if v.is_const() { *v } else { Self::undef_value(element_type) });
-        let mut array = Self::const_array_of(array_type, &seed).as_aggregate_value_enum();
-
-        for (i, value) in values.into_iter().enumerate() {
-            if !value.is_const() {
-                array = self.builder.build_insert_value(array, value, i as u32, "").unwrap();
-            }
-        }
-        array.as_basic_value_enum()
+        let seed = Self::const_array_of(array_type, &seed).as_aggregate_value_enum();
+        self.fill_aggregate(seed, values)
     }
 
     /// Build an LLVM constant array of `array_type` with the given element values. Inkwell's
@@ -1446,68 +1418,19 @@ impl<'ctx> ModuleContext<'ctx> {
             BasicTypeEnum::ScalableVectorType(vector) => vector.get_undef().into(),
         }
     }
-
-    fn remember_incoming(&mut self, target: BlockId, argument: &Option<mir::Value>) {
-        if let Some(argument) = argument {
-            let current_block = self.builder.get_insert_block().unwrap();
-            let argument = self.lookup_value(argument);
-            self.incoming.entry(target).or_default().push((current_block, argument));
-        }
-    }
-
-    fn codegen_terminator(&mut self, terminator: &TerminatorInstruction) {
-        match terminator {
-            TerminatorInstruction::Jmp((target_id, argument)) => {
-                let target = self.blocks[*target_id];
-                // remember_incoming can emit load instructions so it needs to be
-                // called before we insert the terminator instruction
-                self.remember_incoming(*target_id, argument);
-                self.builder.build_unconditional_branch(target).unwrap();
-            },
-            TerminatorInstruction::If { condition, then, else_, end: _ } => {
-                let condition = self.lookup_value(condition).into_int_value();
-
-                let then_target = self.blocks[then.0];
-                let else_target = self.blocks[else_.0];
-
-                self.remember_incoming(then.0, &then.1);
-                self.remember_incoming(else_.0, &else_.1);
-
-                self.builder.build_conditional_branch(condition, then_target, else_target).unwrap();
-            },
-            TerminatorInstruction::Switch { int_value, cases, else_, end: _ } => {
-                let int_value = self.lookup_value(int_value).into_int_value();
-
-                let cases = mapvec(cases.iter(), |(case_value, target)| {
-                    let (case_block, case_args) = target;
-                    self.remember_incoming(*case_block, case_args);
-                    let case_block = self.blocks[*case_block];
-                    let int_value = int_value.get_type().const_int(*case_value, false);
-                    (int_value, case_block)
-                });
-
-                let (else_block, else_args) = else_;
-                self.remember_incoming(*else_block, else_args);
-                let else_block = self.blocks[*else_block];
-
-                self.builder.build_switch(int_value, else_block, &cases).unwrap();
-            },
-            TerminatorInstruction::Unreachable => {
-                self.builder.build_unreachable().unwrap();
-            },
-            TerminatorInstruction::Return(value) => {
-                let value = self.lookup_value(value);
-                self.builder.build_return(Some(&value)).unwrap();
-            },
-            TerminatorInstruction::Result(_) => {
-                unreachable!("Result terminator encountered during function codegen")
-            },
-        }
-    }
 }
 
-fn to_llvm_ordering(ordering: crate::mir::AtomicOrdering) -> inkwell::AtomicOrdering {
-    use crate::mir::AtomicOrdering as O;
+/// The constant of the given type holding the low bits of the given integer. LLVM does not
+/// truncate a constant itself. Bits beyond the type's width are kept, and what the constant
+/// then compares equal to is undefined.
+fn truncated_constant(typ: inkwell::types::IntType, bits: u64) -> inkwell::values::IntValue {
+    let width = typ.get_bit_width();
+    let mask = if width >= u64::BITS { u64::MAX } else { (1 << width) - 1 };
+    typ.const_int(bits & mask, false)
+}
+
+fn to_llvm_ordering(ordering: mir::AtomicOrdering) -> inkwell::AtomicOrdering {
+    use mir::AtomicOrdering as O;
     match ordering {
         O::Relaxed => inkwell::AtomicOrdering::Monotonic,
         O::Acquire => inkwell::AtomicOrdering::Acquire,
@@ -1517,8 +1440,8 @@ fn to_llvm_ordering(ordering: crate::mir::AtomicOrdering) -> inkwell::AtomicOrde
     }
 }
 
-fn to_llvm_rmw(op: crate::mir::AtomicRmwOp) -> inkwell::AtomicRMWBinOp {
-    use crate::mir::AtomicRmwOp as Op;
+fn to_llvm_rmw(op: mir::AtomicRmwOp) -> inkwell::AtomicRMWBinOp {
+    use mir::AtomicRmwOp as Op;
     match op {
         Op::Xchg => inkwell::AtomicRMWBinOp::Xchg,
         Op::Add => inkwell::AtomicRMWBinOp::Add,

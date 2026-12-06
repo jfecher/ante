@@ -1,16 +1,14 @@
 //! The layouts of types in terms of the generics in scope. A static type's layout is a constant,
 //! and a dynamic type's is read from the type info table or computed in the prologue.
 
+use crate::mir::TypeKind;
 use std::sync::Arc;
 
 use crate::{
     iterator_extensions::mapvec,
     mir::{
-        Instruction, Type, Value,
-        existentialization::{
-            builder::{At, FunctionBuilder, Op},
-            types::is_dynamic,
-        },
+        Prim, Type, UnaryOp, Value,
+        existentialization::builder::{At, FunctionBuilder, Op},
     },
 };
 
@@ -24,26 +22,29 @@ pub(crate) struct Layout {
 impl FunctionBuilder<'_> {
     /// The size and alignment of `typ`, in terms of the generics in scope
     pub(crate) fn layout(&mut self, typ: &Type) -> Layout {
-        if !is_dynamic(typ) {
+        if !self.shared.types.is_dynamic(typ) {
             let (size, align) = self.shared.types.static_layout(typ);
             return Layout { size: Op::Const(size as u64), align_mask: Op::Const(align as u64 - 1) };
         }
-        if matches!(typ, Type::Tuple(_) | Type::Function(_)) {
+        if let TypeKind::Named(_) = typ.kind() {
+            return self.layout(&self.shared.types.named.unfold(typ));
+        }
+        if matches!(typ.kind(), TypeKind::Tuple(_) | TypeKind::Function(_)) {
             return self.tuple_layout(typ).0;
         }
         if let Some(layout) = self.cache.layouts.get(typ) {
             return *layout;
         }
         if let Some((layout, _)) = self.key_layout(typ) {
-            self.cache.layouts.insert(typ.clone(), layout);
+            self.cache.layouts.insert(*typ, layout);
             return layout;
         }
-        let layout = match typ {
-            Type::Generic(generic) => {
+        let layout = match typ.kind() {
+            TypeKind::Generic(generic) => {
                 let (size, align) = self.generic_size_align(generic.0);
                 Layout { size, align_mask: self.sub(align, Op::Const(1)) }
             },
-            Type::Union(variants) => {
+            TypeKind::Union(variants) => {
                 // Mirrors `find_largest_variant`: the largest size rounded up to the largest alignment
                 let mut largest = self.layout(&variants[0]);
                 for variant in &variants[1..] {
@@ -55,18 +56,34 @@ impl FunctionBuilder<'_> {
                 }
                 Layout { size: self.align_up(largest.size, largest.align_mask), ..largest }
             },
-            Type::Array { length, element } => {
+            TypeKind::Array { length, element } => {
                 let stride = self.stride(element);
                 let align_mask = self.layout(element).align_mask;
                 let length = self.array_length(length);
-                Layout { size: self.mul(stride, length), align_mask }
+                // The only layout which may turn out to be zero-sized with a larger alignment.
+                // Every other one is built from these and from constant layouts.
+                let layout = Layout { size: self.mul(stride, length), align_mask };
+                self.zero_sized_aligned_to_one(layout)
             },
-            Type::Primitive(_) | Type::U32(_) | Type::Evidence(_) | Type::Tuple(_) | Type::Function(_) => {
+            TypeKind::Primitive(_)
+            | TypeKind::U32(_)
+            | TypeKind::Evidence(_)
+            | TypeKind::Tuple(_)
+            | TypeKind::Function(_)
+            | TypeKind::Named(_) => {
                 unreachable!("handled above")
             },
+            TypeKind::Apply(..) => unreachable!("type constructor generics are specialized before existentialization"),
         };
-        self.cache.layouts.insert(typ.clone(), layout);
+        self.cache.layouts.insert(*typ, layout);
         layout
+    }
+
+    /// The layout aligned to 1 if its size turns out to be 0, as static layouts are for zero-sized
+    /// types
+    fn zero_sized_aligned_to_one(&mut self, layout: Layout) -> Layout {
+        let empty = self.less_mask(layout.size, Op::Const(1));
+        Layout { align_mask: self.select(empty, Op::Const(0), layout.align_mask), ..layout }
     }
 
     /// The distance between consecutive array elements of type `element`
@@ -75,20 +92,22 @@ impl FunctionBuilder<'_> {
         self.align_up(layout.size, layout.align_mask)
     }
 
-    /// The layout and field offsets of a tuple or function value, mirroring [Type::size_in_bytes]
+    /// The layout and field offsets of a tuple, named type or function value, mirroring how
+    /// static types are laid out
     pub(super) fn tuple_layout(&mut self, typ: &Type) -> (Layout, Arc<Vec<Op>>) {
         if let Some((layout, offsets)) = self.cache.tuples.get(typ) {
             return (*layout, offsets.clone());
         }
         if let Some((layout, offsets)) = self.key_layout(typ) {
             let offsets = Arc::new(offsets);
-            self.cache.tuples.insert(typ.clone(), (layout, offsets.clone()));
+            self.cache.tuples.insert(*typ, (layout, offsets.clone()));
             return (layout, offsets);
         }
         let function_fields;
-        let fields = match typ {
-            Type::Tuple(fields) => fields.as_slice(),
-            Type::Function(function) => {
+        let unfolded = self.shared.types.named.unfold(typ);
+        let fields = match unfolded.kind() {
+            TypeKind::Tuple(fields) => fields.as_slice(),
+            TypeKind::Function(function) => {
                 function_fields = self.shared.types.function_value_fields(function);
                 &function_fields
             },
@@ -96,7 +115,6 @@ impl FunctionBuilder<'_> {
         };
         let mut offset = Op::Const(0);
         let mut align_mask = Op::Const(0);
-        let mut nonempty = false;
         let mut offsets = Vec::with_capacity(fields.len());
         for field in fields {
             let field = self.layout(field);
@@ -104,17 +122,11 @@ impl FunctionBuilder<'_> {
             offsets.push(offset);
             offset = self.add(offset, field.size);
             align_mask = self.or(align_mask, field.align_mask);
-            nonempty |= matches!(field.size, Op::Const(size) if size > 0);
         }
-        let mut size = self.align_up(offset, align_mask);
-        // An empty struct still takes up a byte
-        if !nonempty {
-            let empty = self.less_mask(size, Op::Const(1));
-            size = self.select(empty, Op::Const(1), size);
-        }
+        let size = self.align_up(offset, align_mask);
         let layout = Layout { size, align_mask };
         let offsets = Arc::new(offsets);
-        self.cache.tuples.insert(typ.clone(), (layout, offsets.clone()));
+        self.cache.tuples.insert(*typ, (layout, offsets.clone()));
         (layout, offsets)
     }
 
@@ -124,9 +136,9 @@ impl FunctionBuilder<'_> {
     }
 
     pub(crate) fn array_length(&mut self, length: &Type) -> Op {
-        match length {
-            Type::U32(length) => Op::Const(*length as u64),
-            Type::Generic(generic) => self.generic_size_align(generic.0).0,
+        match length.kind() {
+            TypeKind::U32(length) => Op::Const(*length as u64),
+            TypeKind::Generic(generic) => self.generic_size_align(generic.0).0,
             other => panic!("existentialization: `{other}` is not an array length"),
         }
     }
@@ -150,9 +162,9 @@ impl FunctionBuilder<'_> {
         if let Some(value) = table.reads.get(&field) {
             return *value;
         }
-        let (pointer, offset, typ) = (table.pointer, table.layout.offsets[field], table.layout.fields[field].clone());
+        let (pointer, offset, typ) = (table.pointer, table.layout.offsets[field], table.layout.fields[field]);
         let pointer = self.offset_at(At::Prologue, pointer, Op::Const(offset.into()));
-        let value = self.emit_prologue(Instruction::Deref(pointer), typ);
+        let value = self.emit_prologue(Prim::Unary(UnaryOp::Deref, pointer), typ);
         self.table.as_mut().unwrap().reads.insert(field, value);
         value
     }

@@ -6,7 +6,7 @@ bad (m: Maybe I32): I32 =
 main () =
     println (bad (Maybe.Some 7))
 
-// args: --delete-binary --no-color
+// args: --check --no-color
 // expected exit status: 1
 // expected stderr:
 // examples/nameresolution/or_pattern_mismatch.an:4:16

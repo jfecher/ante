@@ -44,6 +44,10 @@ struct DeferredClosureCheck {
 
     /// Implicits to find once the check has decided the lambda's environment
     dependents: Vec<Dependent>,
+
+    /// Effect rows of the lambda's body to discharge once its implicits are resolved, along with
+    /// the lambda's type
+    delayed_effects: Option<(Vec<Type>, Shared<FunctionType>)>,
 }
 
 /// An implicit whose type mentions the environment of a closure which isn't decided yet.
@@ -57,12 +61,39 @@ struct Dependent {
     error: Diagnostic,
 }
 
+/// Bounds an implicit search whose candidates have requirements of their own.
+///
+/// A requirement smaller than the goal it was found for is free. A chain of these ends without
+/// any help since each one is smaller than the last, as when dropping a closure drops every
+/// closure it captured. Any other requirement uses up fuel so that an impl requiring itself
+/// for a type which is no smaller cannot be searched for forever.
+#[derive(Clone, Copy)]
+struct SearchFuel {
+    remaining: u32,
+    /// The size of the goal whose requirements are being searched for
+    goal_size: usize,
+}
+
+impl SearchFuel {
+    /// The fuel left for the requirements of `goal`, or `None` if `goal` itself can't be afforded
+    fn spend_on(self, goal: &Type) -> Option<SearchFuel> {
+        let mut goal_size = 0;
+        goal.for_each_subterm(&TypeBindings::default(), &mut |_, _| goal_size += 1);
+        let remaining = if goal_size < self.goal_size { self.remaining } else { self.remaining - 1 };
+        (remaining > 0).then_some(SearchFuel { remaining, goal_size })
+    }
+}
+
 /// An impl the compiler provides, see [TypeChecker::builtin_impl]
 enum BuiltinImpl {
     Copy,
     DropNothing,
     /// Drops a function by dropping its environment. The type here is the environment's type.
     DropEnvironment(Type),
+    /// Drops a handler's resume without calling it
+    DropResume,
+    /// Drops the environment of a handler's resume
+    DropResumeEnvironment,
 }
 
 #[derive(Default, Clone)]
@@ -141,11 +172,18 @@ impl DelayedImplicit {
 impl ImplicitsContext {
     pub(super) fn push_deferred_closure_check(
         &mut self, lambda: ExprId, environment: Type, self_name: Option<NameId>, is_move: bool,
-        implicits_in_scope: Vec<NameId>,
+        implicits_in_scope: Vec<NameId>, delayed_effects: Option<(Vec<Type>, Shared<FunctionType>)>,
     ) {
         let dependents = Vec::new();
-        let check = DeferredClosureCheck { lambda, environment, self_name, is_move, implicits_in_scope, dependents };
-        self.deferred_closure_checks.push(check)
+        self.deferred_closure_checks.push(DeferredClosureCheck {
+            lambda,
+            environment,
+            self_name,
+            is_move,
+            implicits_in_scope,
+            dependents,
+            delayed_effects,
+        })
     }
 
     fn extend(&mut self, other: ImplicitsContext) {
@@ -485,22 +523,21 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             self.try_default_float_to_f64(type_variable, location);
         }
 
-        // Phase 2: retry phase 1 failures now that ints & floats are defaulted
-        let mut pending = failed_implicits;
+        // Phase 2 retries the failures of phase 1 now that ints and floats are defaulted. This is a
+        // fixpoint too since an implicit found now can decide the types another is waiting on.
+        let mut closures = closures;
+        let mut failed_implicits = failed_implicits;
         loop {
-            let before = pending.len();
-            pending.retain(|(implicit, _)| self.find_implicit_value(*implicit, &implicits_in_scope).is_err());
-            if pending.is_empty() || pending.len() == before {
+            let before = failed_implicits.len();
+            failed_implicits.retain(|(implicit, _)| self.find_implicit_value(*implicit, &implicits_in_scope).is_err());
+            if failed_implicits.is_empty() || failed_implicits.len() == before {
                 break;
             }
         }
-
-        let mut closures = closures;
-        for (implicit, original_error) in pending {
+        for (implicit, error) in failed_implicits {
             // Impls for closures, such as `Copy` or `Drop`, depend on the closure's environment.
             // If the environment isn't decided yet we wait until it is to resolve this implicit.
-            let dependent =
-                Dependent { implicit, error: original_error, implicits_in_scope: implicits_in_scope.clone() };
+            let dependent = Dependent { implicit, error, implicits_in_scope: implicits_in_scope.clone() };
             if let Some(dependent) = self.wait_for_closure_environment(dependent, &mut closures) {
                 self.report_missing_implicit(dependent);
             }
@@ -865,6 +902,9 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// that was waiting on it. `pending` holds every implicit waiting on a closure environment,
     /// not just this closure's.
     fn run_closure_check(&mut self, check: DeferredClosureCheck, pending: &[PendingImplicit]) {
+        if let Some((effects, function)) = check.delayed_effects {
+            self.discharge_delayed_effects(effects, &function, check.lambda);
+        }
         let visible = self.collect_implicits_in_scope();
         let mut implicits_in_scope = check.implicits_in_scope;
         implicits_in_scope.retain(|name| !visible.contains(name));
@@ -949,9 +989,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     fn find_implicit_value(
         &mut self, implicit: DelayedImplicit, implicits_in_local_scope: &[NameId],
     ) -> Result<(), ImplicitError> {
-        // TODO: This prevents infinite recursion but still slows us down when searching for an implicit
-        // N levels deep. We could check for `Type::ERROR` object/implicit types to help catch this early.
-        let arbitrary_recursion_limit = 8;
+        let fuel = SearchFuel { remaining: 8, goal_size: usize::MAX };
         let mut found = TypeBindings::default();
 
         // Local implicits' types may still be refined, so only searches without them are cached
@@ -968,7 +1006,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             implicits_in_local_scope,
             &mut found,
             &mut cacheable,
-            arbitrary_recursion_limit,
+            fuel,
         );
 
         if result.is_ok() {
@@ -986,10 +1024,11 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
     fn find_implicit_value_inner(
         &mut self, implicit: DelayedImplicit, implicits_in_local_scope: &[NameId], type_bindings: &mut TypeBindings,
-        cacheable: &mut bool, fuel: u32,
+        cacheable: &mut bool, goal_fuel: SearchFuel,
     ) -> Result<(), ImplicitError> {
         let target_type = self.expr_types[&implicit.destination].clone();
         let target_type = target_type.follow_all_two(&self.bindings, type_bindings);
+        let Some(fuel) = goal_fuel.spend_on(&target_type) else { return Err(ImplicitError::NotFound(target_type)) };
 
         let parameter_index = implicit.parameter_index;
         let function = implicit.source;
@@ -1111,7 +1150,13 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         // Impls for both `fn` and `once fn` match a closure that isn't decided to be either yet.
         // We can always make it a `once fn` since that only gives up calling it more than once.
         if candidates.len() > 1 && self.decide_once(&target_type) {
-            return self.find_implicit_value_inner(implicit, implicits_in_local_scope, type_bindings, cacheable, fuel);
+            return self.find_implicit_value_inner(
+                implicit,
+                implicits_in_local_scope,
+                type_bindings,
+                cacheable,
+                goal_fuel,
+            );
         }
 
         // No impl was written for this type, but it may not need one
@@ -1178,7 +1223,17 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// For number literals without a type yet, which would otherwise unify with every impl:
     /// - `Drop t e`, since whichever number type it is given is `Copy` and owns nothing
     fn builtin_impl(&mut self, target: &Type, locator: ExprId, in_scope: &[NameId]) -> Option<BuiltinImpl> {
+        let is_resume = |this: &mut Self, subject: &Type| {
+            matches!(this.follow_type(subject), Type::Function(function)
+                if function.environment.is_resume_env(&this.bindings))
+        };
         let (is_copy, subject) = self.copy_or_drop_subject(target)?;
+        if subject.is_resume_env(&self.bindings) {
+            return (!is_copy).then_some(BuiltinImpl::DropResumeEnvironment);
+        }
+        if !is_copy && is_resume(self, &subject) {
+            return Some(BuiltinImpl::DropResume);
+        }
         if !is_copy && self.is_unresolved_literal(&subject) {
             return Some(BuiltinImpl::DropNothing);
         }
@@ -1244,7 +1299,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// Fill in `implicit`, of the trait type `target`, with the compiler-provided dictionary `builtin`
     fn provide_builtin_dictionary(
         &mut self, builtin: BuiltinImpl, target: Type, implicit: DelayedImplicit, implicits_in_local_scope: &[NameId],
-        type_bindings: &mut TypeBindings, cacheable: &mut bool, fuel: u32,
+        type_bindings: &mut TypeBindings, cacheable: &mut bool, fuel: SearchFuel,
     ) -> Result<(), ImplicitError> {
         let destination = implicit.destination;
         let location = destination.locate(self);
@@ -1252,11 +1307,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             return Err(ImplicitError::NotFound(target));
         };
 
+        let without_impl_data = |builtin| (Type::UNIT, cst::Expr::Literal(cst::Literal::Unit), builtin);
         let (impl_data, expr, builtin) = match builtin {
-            BuiltinImpl::Copy => (Type::UNIT, cst::Expr::Literal(cst::Literal::Unit), BuiltinDictionary::Copy),
-            BuiltinImpl::DropNothing => {
-                (Type::UNIT, cst::Expr::Literal(cst::Literal::Unit), BuiltinDictionary::DropNothing)
-            },
+            BuiltinImpl::Copy => without_impl_data(BuiltinDictionary::Copy),
+            BuiltinImpl::DropNothing => without_impl_data(BuiltinDictionary::DropNothing),
+            BuiltinImpl::DropResume => without_impl_data(BuiltinDictionary::DropResume),
+            BuiltinImpl::DropResumeEnvironment => without_impl_data(BuiltinDictionary::DropResumeEnvironment),
             BuiltinImpl::DropEnvironment(environment) => {
                 // The same trait but for the function's environment, with an impl we have yet to find
                 let environment =
@@ -1264,16 +1320,9 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 let Some(environment_type) = environment else { return Err(ImplicitError::NotFound(target)) };
                 let environment = self.push_expr(cst::Expr::Error, environment_type.clone(), location.clone());
                 let requirement = DelayedImplicit::new(implicit.source, environment, implicit.parameter_index);
-                if fuel == 0
-                    || self
-                        .find_implicit_value_inner(
-                            requirement,
-                            implicits_in_local_scope,
-                            type_bindings,
-                            cacheable,
-                            fuel - 1,
-                        )
-                        .is_err()
+                if self
+                    .find_implicit_value_inner(requirement, implicits_in_local_scope, type_bindings, cacheable, fuel)
+                    .is_err()
                 {
                     return Err(ImplicitError::NotFound(target));
                 }
@@ -1337,11 +1386,9 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     fn check_implicit_candidate(
         &mut self, implicit_type: Type, instantiation_bindings: Option<Vec<Type>>, target_type: &Type, name: Name,
         origin: Origin, candidates: &mut Vec<Candidate>, parameter_index: usize, function: ExprId,
-        implicits_in_local_scope: &[NameId], type_bindings: &TypeBindings, cacheable: &mut bool, fuel: u32,
+        implicits_in_local_scope: &[NameId], type_bindings: &TypeBindings, cacheable: &mut bool, fuel: SearchFuel,
     ) {
         match self.implicit_type_matches(&implicit_type, target_type, type_bindings) {
-            // Prevent infinite recursion
-            _ if fuel == 0 => (),
             ImplicitMatch::NoMatch => (),
             ImplicitMatch::MatchedAsIs(type_bindings) => {
                 candidates.push(Candidate {
@@ -1370,7 +1417,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                                 implicits_in_local_scope,
                                 &mut type_bindings,
                                 cacheable,
-                                fuel - 1,
+                                fuel,
                             )
                             .is_ok()
                         {
@@ -1670,7 +1717,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let variable = cst::Expr::Variable(path);
 
         // Row subtyping may have accepted a dictionary whose trait effect args are narrower than
-        // the parameter's. The mir builder should adapt the dictionary to the parameter's type.
+        // the parameter's. The Mir builder should adapt the dictionary to the parameter's type.
         let target_type = &self.expr_types[&destination];
         let dictionary_target = may_widen.then(|| target_type.clone());
 
@@ -1681,7 +1728,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         context.insert_path_origin(path, candidate.origin);
 
         // And remember the generic instantiation (if there was one) of any generic implicits
-        // so the mir-builder can pick this up and mark it for monomorphization.
+        // so the Mir builder can pick this up and mark it for monomorphization.
         if let Some(bindings) = candidate.instantiation_bindings {
             context.insert_instantiation(path, bindings);
         }

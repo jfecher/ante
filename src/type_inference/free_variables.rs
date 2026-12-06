@@ -13,6 +13,7 @@ use crate::{
     type_inference::{
         TypeChecker,
         errors::TypeErrorKind,
+        fresh_expr::ExtendedTopLevelContext,
         types::{PrimitiveType, Type},
     },
 };
@@ -21,7 +22,7 @@ impl TypeChecker<'_, '_> {
     /// Finds the environment type for the given lambda. This involves finding the free variables
     /// within the lambda. This will unify the given `expected_environment_type` with the actual
     /// environment type found but will not actually perform closure conversion. Closure conversion
-    /// is instead done while building the initial `Mir`.
+    /// is instead done while building the initial Mir.
     ///
     /// `pending` holds implicits that can only be found once this environment is decided, such as
     /// an impl for the lambda itself, along with the local implicits visible to each. Since an
@@ -31,11 +32,7 @@ impl TypeChecker<'_, '_> {
         &mut self, id: ExprId, expected_environment_type: &Type, self_name: Option<NameId>, is_move: bool,
         pending: &[PendingImplicit],
     ) {
-        let mut context = self.lambda_free_vars_context(id);
-        if let Some(name) = self_name {
-            context.defined_in_fn.insert(name);
-        }
-        context.find_free_variables(id, self);
+        let mut context = self.lambda_free_vars(id, self_name);
 
         for implicit in pending {
             if context.exprs.contains(&implicit.source) {
@@ -56,7 +53,12 @@ impl TypeChecker<'_, '_> {
             self.moved_captures(id, &context.free_vars)
         };
 
-        self.capture_drop_impls(&mut context, is_move, &moved);
+        // The captures the lambda may drop. These are the ones it captures by value and, for a loop
+        // condition or body, the ones a return within it may drop.
+        let by_value = if is_move { &context.free_vars } else { &moved };
+        let loop_return = self.item.loop_return_captures.get(&id).into_iter().flatten();
+        let dropped = by_value.iter().chain(loop_return).copied().collect::<Vec<_>>();
+        self.capture_drop_impls(&mut context, dropped);
 
         // The body or a branch of a `handle` may need to capture more once it is borrow checked, so
         // we leave its environment to [Self::bind_handle_environment]
@@ -90,9 +92,43 @@ impl TypeChecker<'_, '_> {
         matches!(self.resolved_expr(id).as_ref(), cst::Expr::Lambda(lambda) if lambda.is_loop_part())
     }
 
+    /// A return in the given loop condition or body may drop what the function it returns from
+    /// still owns. A loop part only captures by reference, so we have it capture each local of that
+    /// function in scope which may need to be dropped, along with whatever that function captures.
+    /// We have to do this here since drops are only inserted once the loop part is borrow checked,
+    /// after its environment is decided.
+    pub(super) fn capture_for_loop_return(&mut self, loop_part: ExprId) {
+        if self.item.loop_return_captures.contains_key(&loop_part) {
+            return;
+        }
+        let Some(function) = &self.current_function else { return };
+        let (function, self_name) = (function.lambda, function.self_name);
+
+        let mut patterns = Vec::new();
+        patterns_in_scope_at(self.current_extended_context(), function, loop_part, &mut patterns);
+        let mut locals = FreeVars::default();
+        for pattern in patterns {
+            locals.declare_pattern(pattern, self);
+        }
+
+        let captures = self.lambda_free_vars(function, self_name);
+
+        // The resume of a handle branch around the loop part may only be called there
+        let is_resume = |typ: &Type| match self.follow_type(typ) {
+            Type::Function(function) => function.environment.is_resume_env(&self.bindings),
+            _ => false,
+        };
+        let needs_drop = |typ: &Type| !self.is_trivially_copy(typ) && !is_resume(typ);
+        let names = locals.defined_in_fn.into_iter().chain(captures.free_vars);
+        let names = names.filter(|name| self.name_types.get(name).is_none_or(needs_drop));
+        let names = names.collect();
+        self.item.loop_return_captures.insert(loop_part, names);
+    }
+
     /// Returns the environment type of the lambda `id` capturing `free_vars`. A `move` closure
-    /// captures everything by value. Other closures capture what their body may move by value,
-    /// a `var` by mutable reference, and everything else by read-only reference.
+    /// captures everything by value. Other closures capture what their body may move and each
+    /// reference it uses by value, a var by mutable reference, and everything else by read-only
+    /// reference.
     fn environment_type(
         &mut self, id: ExprId, free_vars: &BTreeSet<NameId>, is_move: bool, moved: &BTreeSet<NameId>,
     ) -> Type {
@@ -164,25 +200,46 @@ impl TypeChecker<'_, '_> {
         self.item.impl_.as_ref().is_some_and(|impl_| impl_.methods.contains(&lambda))
     }
 
-    /// An empty [FreeVars] context for finding the free variables of the lambda `id`. An impl's
-    /// method reads the impl's parameters from the impl's data instead of capturing them.
-    pub(super) fn lambda_free_vars_context(&self, id: ExprId) -> FreeVars {
+    /// Find the free variables of the given lambda, which may refer to itself by self_name. An
+    /// impl's method reads the impl's parameters from the impl's data instead of capturing them.
+    pub(super) fn lambda_free_vars(&self, id: ExprId, self_name: Option<NameId>) -> FreeVars {
         let mut context = FreeVars::default();
         if self.is_impl_method(id) {
             for parameter in self.current_impl_parameters() {
                 context.declare_pattern(parameter.pattern, self);
             }
         }
+        context.defined_in_fn.extend(self_name);
+        context.find_free_variables(id, self);
         context
     }
 
-    /// True if the given branch of a Handle expression references its `resume` variable.
-    pub(super) fn handler_branch_uses_resume(&self, resume_name: NameId, branch: ExprId) -> bool {
+    /// How the given branch of a handle expression uses its resume variable, along with
+    /// each expression using it as a value
+    pub(super) fn handler_branch_resume_use(&self, resume_name: NameId, branch: ExprId) -> (BranchResume, Vec<ExprId>) {
         let cst::Expr::Lambda(lambda) = &self.current_extended_context()[branch] else { unreachable!() };
-        let mut context = FreeVars::default();
+        let mut context = FreeVars { resume: Some(resume_name), ..FreeVars::default() };
         context.find_free_variables(lambda.body, self);
-        context.free_vars.contains(&resume_name)
+        let resume_use = if !context.resume_values.is_empty() || context.resume_called_in_handle {
+            BranchResume::Value
+        } else if context.resume_is_called {
+            BranchResume::Called
+        } else {
+            BranchResume::Unused
+        };
+        (resume_use, context.resume_values)
     }
+}
+
+/// What a handler branch does with its resume
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BranchResume {
+    Unused,
+    /// Only ever called, directly in the branch
+    Called,
+    /// Used any other way, such as being passed along, stored, captured by a closure, or called
+    /// inside one or inside the body or a branch of a nested handle
+    Value,
 }
 
 /// An implicit that can't be found until a lambda's environment is decided. See
@@ -207,6 +264,20 @@ pub(super) struct FreeVars {
 
     /// Every expression searched
     pub(super) exprs: Vec<ExprId>,
+
+    /// The resume of the handler branch being searched, if its uses are of interest
+    resume: Option<NameId>,
+    /// The number of lambdas between the branch and the expression being searched
+    lambda_depth: usize,
+    /// How many of those lambdas are closures rather than the body or a branch of a handle
+    closure_depth: usize,
+    resume_is_called: bool,
+    /// True if resume is called inside the body or a branch of a nested handle. These are
+    /// closures we call in place, so this is allowed wherever calling resume directly is, but
+    /// resume is still captured.
+    resume_called_in_handle: bool,
+    /// Each use of resume other than calling it directly in its branch or a nested handle
+    resume_values: Vec<ExprId>,
 }
 
 impl FreeVars {
@@ -228,7 +299,12 @@ impl FreeVars {
             },
             cst::Expr::MemberAccess(access) => self.find_free_variables(access.object, checker),
             cst::Expr::Call(call) => {
-                self.find_free_variables(call.function, checker);
+                if self.closure_depth == 0 && self.is_resume(call.function, checker) {
+                    self.resume_is_called |= self.lambda_depth == 0;
+                    self.resume_called_in_handle |= self.lambda_depth != 0;
+                } else {
+                    self.find_free_variables(call.function, checker);
+                }
                 for argument in call.arguments.iter() {
                     self.find_free_variables(argument.expr, checker);
                 }
@@ -237,7 +313,18 @@ impl FreeVars {
                 for parameter in lambda.parameters.iter() {
                     self.declare_pattern(parameter.pattern, checker);
                 }
+                let closure = usize::from(lambda.kind != cst::LambdaKind::Handle);
+                self.lambda_depth += 1;
+                self.closure_depth += closure;
                 self.find_free_variables(lambda.body, checker);
+                self.lambda_depth -= 1;
+                self.closure_depth -= closure;
+                // A loop condition or body may capture more than it mentions
+                if let Some(captures) = checker.item.loop_return_captures.get(&expr) {
+                    for name in captures {
+                        self.check_name(*name);
+                    }
+                }
             },
             cst::Expr::If(if_) => {
                 self.find_free_variables(if_.condition, checker);
@@ -285,6 +372,7 @@ impl FreeVars {
             },
             cst::Expr::Quoted(_) => (),
             cst::Expr::Return(return_) => self.find_free_variables(return_.expression, checker),
+            cst::Expr::ReturnPoint(point) => self.find_free_variables(point.body, checker),
             cst::Expr::Assignment(assignment) => {
                 self.find_free_variables(assignment.lhs, checker);
                 self.find_free_variables(assignment.rhs, checker);
@@ -339,11 +427,21 @@ impl FreeVars {
     }
 
     fn find_free_variable(&mut self, path: PathId, expr: ExprId, checker: &TypeChecker) {
+        if self.is_resume(expr, checker) {
+            self.resume_values.push(expr);
+        }
         if let Some(Origin::Local(name)) = checker.path_origin(path)
             && self.check_name(name)
         {
             self.use_sites.entry(name).or_insert(expr);
         }
+    }
+
+    /// True if the given expression is the resume variable being looked for
+    fn is_resume(&self, expr: ExprId, checker: &TypeChecker) -> bool {
+        let cst::Expr::Variable(path) = &checker.current_extended_context()[expr] else { return false };
+        self.resume.is_some()
+            && matches!(checker.path_origin(*path), Some(Origin::Local(name)) if Some(name) == self.resume)
     }
 
     /// Returns true if `name` is free
@@ -361,4 +459,44 @@ fn make_env_type(free_vars: impl ExactSizeIterator<Item = Type>) -> Type {
         return Type::Primitive(PrimitiveType::NoClosureEnv);
     }
     Type::Tuple(Shared::new(free_vars.collect()))
+}
+
+/// Push each pattern within the expression whose names are in scope at the target. Returns false
+/// without pushing anything if the target isn't within the expression.
+fn patterns_in_scope_at(
+    context: &ExtendedTopLevelContext, expr: ExprId, target: ExprId, patterns: &mut Vec<PatternId>,
+) -> bool {
+    if expr == target {
+        return true;
+    }
+    let start = patterns.len();
+    let found = match &context[expr] {
+        cst::Expr::Sequence(items) => items.iter().any(|item| {
+            let found = patterns_in_scope_at(context, item.expr, target, patterns);
+            if !found && let cst::Expr::Definition(definition) = &context[item.expr] {
+                patterns.push(definition.pattern);
+            }
+            found
+        }),
+        cst::Expr::Lambda(lambda) => {
+            patterns.extend(lambda.parameters.iter().map(|parameter| parameter.pattern));
+            patterns_in_scope_at(context, lambda.body, target, patterns)
+        },
+        cst::Expr::Match(match_) => {
+            patterns_in_scope_at(context, match_.expression, target, patterns)
+                || match_.cases.iter().any(|(pattern, branch)| {
+                    patterns.push(*pattern);
+                    let found = patterns_in_scope_at(context, *branch, target, patterns);
+                    if !found {
+                        patterns.pop();
+                    }
+                    found
+                })
+        },
+        other => other.children().into_iter().any(|child| patterns_in_scope_at(context, child, target, patterns)),
+    };
+    if !found {
+        patterns.truncate(start);
+    }
+    found
 }

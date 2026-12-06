@@ -1,0 +1,139 @@
+//! The passes run between type checking and code generation, in order
+use inc_complete::DbGet;
+
+use super::{Program, builder, cycles::Cycles};
+use crate::{
+    cli::GenericsStrategy,
+    incremental::{
+        GetCrateGraph, GetItem, GetItemRaw, GetTypeBody, OverflowChecks, Parse, TargetPointerSize, TypeCheck,
+    },
+    parser::ids::TopLevelId,
+    timings::time_subphase,
+};
+
+/// Builds the whole program and lowers its effects. Generics and unwinding are still to be
+/// lowered. Also returns true if some resume is used as a value.
+pub(crate) fn build_optimized<Db>(compiler: &Db, show_time: bool) -> (Program, bool)
+where
+    Db: DbGet<TypeCheck>
+        + DbGet<GetItem>
+        + DbGet<GetItemRaw>
+        + DbGet<GetTypeBody>
+        + DbGet<GetCrateGraph>
+        + DbGet<Parse>
+        + DbGet<OverflowChecks>
+        + Sync,
+{
+    let mut program =
+        time_subphase("build", show_time, || builder::build_program(compiler, collect_all_items(compiler)));
+    let resume_values = program.lower_effects(show_time);
+    (program, resume_values)
+}
+
+/// Builds the whole program and lowers its effects and generics away with the given strategy,
+/// after which it is ready for code generation
+pub(crate) fn lower_generics<Db>(compiler: &Db, strategy: GenericsStrategy, show_time: bool) -> Program
+where
+    Db: DbGet<TypeCheck>
+        + DbGet<GetItem>
+        + DbGet<GetItemRaw>
+        + DbGet<GetTypeBody>
+        + DbGet<GetCrateGraph>
+        + DbGet<Parse>
+        + DbGet<TargetPointerSize>
+        + DbGet<OverflowChecks>
+        + Sync,
+{
+    let ptr_size = TargetPointerSize.get(compiler);
+    let (mut program, resume_values) = build_optimized(compiler, show_time);
+    let pass = |program, label, f: &dyn Fn(Program) -> Program| time_subphase(label, show_time, || f(program));
+    program = match strategy {
+        GenericsStrategy::Mono => pass(program, "monomorphize", &Program::monomorphize),
+        GenericsStrategy::Existential => pass(program, "specialize rows", &Program::specialize_rows),
+    };
+    program = pass(program, "lower unwinding", &|program| program.lower_unwinding(resume_values));
+    program = pass(program, "lower evidence", &Program::lower_evidence);
+    program = pass(program, "runtime globals", &|program| program.lower_runtime_globals(strategy));
+    match strategy {
+        GenericsStrategy::Mono => {
+            program = pass(program, "largest variants", &|program| program.select_largest_variants(ptr_size));
+            program = pass(program, "lower closures", &Program::lower_closures);
+        },
+        GenericsStrategy::Existential => {
+            program = pass(program, "existentialize", &|program| program.existentialize(ptr_size));
+        },
+    }
+    program = pass(program, "erase zero-sized", &Program::erase_zero_sized);
+
+    #[cfg(debug_assertions)]
+    program.assert_valid(strategy == GenericsStrategy::Mono);
+
+    program
+}
+
+/// Collect all items in the program.
+/// This is discouraged since it limits parallelism but required for certain passes like
+/// monomorphization which need access to the entire program.
+pub(crate) fn collect_all_items<Db>(compiler: &Db) -> Vec<TopLevelId>
+where
+    Db: DbGet<GetCrateGraph> + DbGet<Parse>,
+{
+    let mut items = Vec::new();
+    for crate_ in GetCrateGraph.get(compiler).values() {
+        for file in crate_.source_files().values() {
+            let parse = Parse(*file).get(compiler);
+            items.extend(parse.cst.top_level_items.iter().map(|item| item.id));
+        }
+    }
+    items
+}
+
+impl Program {
+    /// Lowers every handle expression, so that only functions are left. Leaving a handle is
+    /// still explicit unwinding. Needs the whole program at once.
+    /// Returns true if some resume is used as a value.
+    pub(crate) fn lower_effects(&mut self, show_time: bool) -> bool {
+        let time = |label, f: &mut dyn FnMut()| time_subphase(label, show_time, f);
+        self.remove_unreachable_definitions();
+
+        // Inlining a function which may recurse would only expose another call to inline
+        let cycles = Cycles::new(self);
+        let recursive = self.definitions.keys().copied().filter(|id| cycles.is_recursive(*id)).collect();
+        time("inline hof", &mut || self.inline_higher_order_functions(|a, b| cycles.same(a, b)));
+        let cases = self.classify_cases();
+        let resume_values = cases.any_resume_value();
+        time("inline handlers", &mut || self.inline_local_handlers(&cases, &recursive));
+        // Inlining leaves definitions nothing calls any more, with handle expressions of their own
+        self.remove_unreachable_definitions();
+        time("lower handlers", &mut || self.lower_handlers(&cases));
+        // Before unwinding is lowered, so that a call which is inlined needs no check after it
+        time("inline small", &mut || self.inline_small_functions());
+        // What inlining left unused would otherwise be copied by every instance
+        time("fold frame tests and compact", &mut || {
+            self.for_each_definition_mut(|definition| {
+                if definition.fold_frame_tests() {
+                    definition.simplify();
+                } else {
+                    definition.remove_unused_bindings();
+                }
+                definition.compact_all();
+            })
+        });
+        resume_values
+    }
+
+    /// Lowers the unwinding which is still explicit once every handle is lowered. The more is
+    /// known of each definition's generics by now, the fewer of its calls need a check.
+    /// The resume_values flag is true if some resume is used as a value.
+    pub(crate) fn lower_unwinding(mut self, resume_values: bool) -> Program {
+        use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
+        let types = &self.types;
+        self.definitions.par_iter_mut().for_each(|(_, definition)| {
+            if definition.lower_unwind(types, resume_values) {
+                definition.remove_unused_bindings();
+                definition.compact();
+            }
+        });
+        self
+    }
+}

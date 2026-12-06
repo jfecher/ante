@@ -1,8 +1,0 @@
-main () =
-    foo = "hi there"
-    stuff () = println foo
-    stuff ()
-
-// args: --delete-binary --no-color
-// expected stdout: hi there
-

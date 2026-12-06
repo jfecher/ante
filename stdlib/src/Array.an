@@ -2,9 +2,7 @@ import Std.Mem.Type, transmute
 import Std.Slice.module, type
 
 array_len (_array: ref Array n t): Usz =
-    size_t = size_of (MkType : Type t)
-    if size_t == 0 then 0 else
-        size_of (MkType : Type (Array n t)) / size_t
+    intrinsic "ArrayLen" (MkType : Type (Array n t))
 
 /// Unsafe get without bounds-checking
 array_get_unchecked (array: ref Array n t) (i: Usz): ref t =

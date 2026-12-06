@@ -34,7 +34,7 @@ main () =
 //     handle fn () [(f: once fn Unit [_] -> Unit can Count)] ->
 //         (f: once fn Unit [_] -> Unit can Count) ()
 //         0
-//     | (count: fn Unit -> Unit can Count) () -> fn () (resume: fn Unit [ResumeEnv] -> I32 is pure) -> (add_i32: Add I32 add_i32).+ 1 ((resume: fn Unit [ResumeEnv] -> I32 is pure) ())
+//     | (count: fn Unit -> Unit can Count) () -> fn () (resume: once fn Unit [ResumeEnv] -> I32 is pure) -> (add_i32: Add I32 add_i32).+ 1 ((resume: once fn Unit [ResumeEnv] -> I32 is pure) ())
 // 
 // (main: fn Unit -> Unit is pure) () =
 //     (handle_count: fn (once fn Unit -> Unit can Count) -> I32 is pure) (foo: fn Unit -> Unit can Count)

@@ -1,10 +1,8 @@
 // Regression test: The abort optimization used to fail at runtime when aborting from
 // within the handler to another effect.
-// 
+//
 // Used to crash with:
 //   mco_coro_suspend: Assertion `res == MCO_SUCCESS' failed
-import Std.Stream.Emit, emit
-import Std.Fail.fail, try
 
 // Std.Stream.foldr isn't effect polymorphic at time of writing, but it should be.
 // For now we have this copy
@@ -17,7 +15,7 @@ foldr (gen: once fn Unit => Unit can Emit a, e) (initial: b) (f: fn a b [env] ->
         rest = resume ()
         f value rest
 
-main () =
+two_deep () =
     gen = do
         result = try do
             gen2 = do
@@ -35,7 +33,35 @@ main () =
 
     foldr gen 0 (+) |> println
 
+// The same scenario but three coroutine stacks deep, so the abort must destroy an
+// intermediate coroutine mid-unwind.
+three_deep () =
+    gen0 = do
+        result = try do
+            gen1 = do
+                emit 100
+                gen2 = do
+                    emit 200
+                    // The abort must unwind through and free gen1's coroutine on its way back to `try`
+                    fail ()
+
+                ignore (foldr gen2 0 (+))
+            foldr gen1 0 (+)
+        println result
+        emit 7
+        emit 35
+
+    total = foldr gen0 0 (+)
+    println total
+
+main () =
+    two_deep ()
+    three_deep ()
+
 // args: --delete-binary --no-color
 // expected stdout:
 // None
 // 42
+// None
+// 42
+

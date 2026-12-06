@@ -248,6 +248,7 @@ fn collect_expressions_to_desugar(expr: ExprId, context: &DesugarContext, to_des
         Expr::Reference(reference) => collect_expressions_to_desugar(reference.rhs, context, to_desugar),
         Expr::TypeAnnotation(annotation) => collect_expressions_to_desugar(annotation.lhs, context, to_desugar),
         Expr::Return(return_) => collect_expressions_to_desugar(return_.expression, context, to_desugar),
+        Expr::ReturnPoint(point) => collect_expressions_to_desugar(point.body, context, to_desugar),
         Expr::Sequence(sequence) => {
             for item in sequence {
                 collect_expressions_to_desugar(item.expr, context, to_desugar);
@@ -310,6 +311,7 @@ fn collect_expressions_to_desugar(expr: ExprId, context: &DesugarContext, to_des
             for case in handle.cases.iter() {
                 collect_expressions_to_desugar(case.1, context, to_desugar);
             }
+            to_desugar.push(ExprDesugar::Handle(expr));
         },
         Expr::Constructor(constructor) => {
             for field in constructor.fields.iter() {
@@ -460,76 +462,79 @@ fn desugar_while(expr: ExprId, context: &mut DesugarContext) {
 
 /// Sets `expr` to `loop_call`, the call a loop was desugared into.
 ///
-/// The condition and body of a loop are closures, so a `return` inside one would only return from
-/// the closure. To return from the enclosing function instead, we have the `return` perform an
-/// effect: `Std.EarlyReturn.early_return e`. Type inference still checks it as a `return` first
-/// before turning it into that call. `break` and `continue` don't need this since they are already
-/// effects handled by the loop function. If the loop has any `return`s, we wrap it to turn the
-/// effect back into a `return` from the enclosing function:
-/// ```text
-/// match
-///     handle
-///         loop_call
-///         None
-///     | early_return x -> Some x
-/// | Some x -> return x
-/// | None -> ()
-/// ```
-/// Loops are desugared innermost first. So a `return` in a nested loop becomes the `return x`
-/// above, which is now inside the outer loop's body, causing the outer loop to be wrapped in turn.
+/// The condition and body of a loop are closures, so a return inside one would only return from
+/// the closure. If the loop has any returns, we wrap it to return from the enclosing function
+/// instead. Break and continue don't need this since they are already effects handled by the
+/// loop function.
 fn desugar_loop_call(expr: ExprId, loop_call: cst::Call, has_return: bool, context: &mut DesugarContext) {
-    let location = context.expr_location(expr).clone();
     let call = Expr::Call(loop_call);
-
-    if !has_return {
+    if has_return {
+        let location = context.expr_location(expr).clone();
+        let call = context.push_expr(call, location);
+        wrap_return_point(expr, call, context);
+    } else {
         context.set_expr(expr, call);
-        return;
     }
+}
 
-    let call = context.push_expr(call, location.clone());
-    let none = std_variable(&["Std", "Prelude", "Maybe", "None"], &location, context);
-    let items =
-        vec![SequenceItem { expr: call, comments: Vec::new() }, SequenceItem { expr: none, comments: Vec::new() }];
-    let handled = context.push_expr(Expr::Sequence(items), location.clone());
-    let unit = context.push_pattern(Pattern::Literal(Literal::Unit), location.clone());
-    let kind = cst::LambdaKind::LoopReturnHandler;
-    let handled = push_lambda(vec![Parameter::new(unit)], handled, kind, &location, context);
+/// The body and branches of a handle expression are lambdas, so a return inside one would only
+/// return from the lambda. If any have a return, we wrap the handle to return from the enclosing
+/// function instead.
+fn desugar_handle(expr: ExprId, context: &mut DesugarContext) {
+    if non_local_returns(expr, false, false, context) {
+        let location = context.expr_location(expr).clone();
+        let handle = context.push_expr(context[expr].clone(), location);
+        wrap_return_point(expr, handle, context);
+    }
+}
 
-    // `| early_return x -> Some x`
-    let returned = Arc::new("returned".to_string());
-    let parameter = context.push_name(returned.clone(), location.clone());
-    let parameter = context.push_pattern(Pattern::Variable(parameter), location.clone());
-    let resume_name = context.push_name(Arc::new("resume".to_string()), location.clone());
-    let resume = context.push_pattern(Pattern::Variable(resume_name), location.clone());
+/// Sets the expression to a [cst::ReturnPoint] evaluating the loop call or handle it was
+/// desugared into. Each return within the lambdas of that inner expression returns to the point.
+///
+/// Loops and handles are desugared innermost first, so a nested one is already a return point
+/// which this one is the point around.
+fn wrap_return_point(expr: ExprId, inner: ExprId, context: &mut DesugarContext) {
+    let location = context.expr_location(expr).clone();
+    let returned = context.push_name(Arc::new("$returned".to_string()), location);
+    non_local_returns(inner, true, false, context);
+    context.set_expr(expr, Expr::ReturnPoint(cst::ReturnPoint { returned, body: inner, non_local: false }));
+}
 
-    let some = std_variable(&["Std", "Prelude", "Maybe", "Some"], &location, context);
-    let argument = push_variable(Path::ident(returned.clone(), location.clone()), &location, context);
-    let branch = Expr::Call(cst::Call { function: some, arguments: vec![Argument::explicit(argument)] });
-    let branch = context.push_expr(branch, location.clone());
-    let parameters = vec![Parameter::new(parameter), Parameter::new(resume)];
-    let branch = push_lambda(parameters, branch, cst::LambdaKind::Function, &location, context);
-
-    let early_return = std_path(&["Std", "EarlyReturn", "early_return"], &location, context);
-    let pattern = cst::HandlePattern { function: early_return, args: vec![parameter], resume_name };
-    let handler_name = context.push_name(Arc::new("$handler".to_string()), location.clone());
-    let handle = Expr::Handle(cst::Handle { handler_name, expression: handled, cases: vec![(pattern, branch)] });
-    let handle = context.push_expr(handle, location.clone());
-
-    // `| Some x -> return x`
-    let name = context.push_name(returned.clone(), location.clone());
-    let name = context.push_pattern(Pattern::Variable(name), location.clone());
-    let some = std_path(&["Std", "Prelude", "Maybe", "Some"], &location, context);
-    let some = context.push_pattern(Pattern::Constructor(some, vec![name]), location.clone());
-    let expression = push_variable(Path::ident(returned, location.clone()), &location, context);
-    let return_ = context.push_expr(Expr::Return(cst::Return { expression }), location.clone());
-
-    // `| None -> ()`
-    let none = std_path(&["Std", "Prelude", "Maybe", "None"], &location, context);
-    let none = context.push_pattern(Pattern::Constructor(none, Vec::new()), location.clone());
-    let unit = context.push_expr(Expr::Literal(Literal::Unit), location);
-
-    let cases = vec![(some, return_), (none, unit)];
-    context.set_expr(expr, Expr::Match(cst::Match { expression: handle, cases }));
+/// Finds each return within a loop or handle lambda in the expression which isn't non-local yet,
+/// along with each such return point, and makes them non-local if asked to mark them. The
+/// in_lambda flag is true if the expression is already within such a lambda. Returns true if
+/// there were any.
+///
+/// We stop at any other lambda since a return there returns from that lambda.
+fn non_local_returns(expr: ExprId, mark: bool, in_lambda: bool, context: &mut DesugarContext) -> bool {
+    match context[expr].clone() {
+        Expr::Lambda(lambda) => {
+            lambda.kind != cst::LambdaKind::Function && non_local_returns(lambda.body, mark, true, context)
+        },
+        Expr::Return(mut return_) if in_lambda && !return_.non_local => {
+            non_local_returns(return_.expression, mark, in_lambda, context);
+            if mark {
+                return_.non_local = true;
+                context.set_expr(expr, Expr::Return(return_));
+            }
+            true
+        },
+        Expr::ReturnPoint(mut return_point) if in_lambda && !return_point.non_local => {
+            non_local_returns(return_point.body, mark, in_lambda, context);
+            if mark {
+                return_point.non_local = true;
+                context.set_expr(expr, Expr::ReturnPoint(return_point));
+            }
+            true
+        },
+        other => {
+            let mut found = false;
+            for child in other.children() {
+                found |= non_local_returns(child, mark, in_lambda, context);
+            }
+            found
+        },
+    }
 }
 
 fn std_path(components: &[&str], location: &Location, context: &mut DesugarContext) -> PathId {
@@ -554,16 +559,10 @@ fn push_lambda(
     context.push_expr(Expr::Lambda(lambda), location.clone())
 }
 
-/// True if `expr` (the condition or body of a loop) contains a `return`.
-///
-/// Lambdas are not searched since a `return` in a lambda returns from that lambda. This includes
-/// the body and branches of a `handle`.
-fn contains_return(expr: ExprId, context: &DesugarContext) -> bool {
-    match &context[expr] {
-        Expr::Return(_) => true,
-        Expr::Lambda(_) | Expr::Handle(_) => false,
-        other => other.children().into_iter().any(|child| contains_return(child, context)),
-    }
+/// True if the expression, which will become a loop condition or body, contains a return which
+/// needs a [cst::ReturnPoint]
+fn contains_return(expr: ExprId, context: &mut DesugarContext) -> bool {
+    non_local_returns(expr, false, true, context)
 }
 
 /// `break` and `continue` desugar to calls to the `Std.Stream.Loop` operations of the same name.
@@ -694,6 +693,9 @@ enum ExprDesugar {
     /// `while c do body` desugars to `(while) (fn () -> c) (fn () -> body)`
     While(ExprId),
 
+    /// A handle containing a return is wrapped in a [cst::ReturnPoint]
+    Handle(ExprId),
+
     /// `break` desugars to `Std.Stream.(break) ()`, and `continue` to `Std.Stream.(continue) ()`
     LoopJump(ExprId),
 
@@ -786,6 +788,7 @@ impl ExprDesugar {
             ExprDesugar::Loop(expr) => desugar_loop(expr, context),
             ExprDesugar::For(expr) => desugar_for(expr, context),
             ExprDesugar::While(expr) => desugar_while(expr, context),
+            ExprDesugar::Handle(expr) => desugar_handle(expr, context),
             ExprDesugar::LoopJump(expr) => desugar_loop_jump(expr, context),
             ExprDesugar::StringInterpolation(expr) => desugar_string_interpolation(expr, context),
             ExprDesugar::IfWithIs(expr) => desugar_if_with_is(expr, context),

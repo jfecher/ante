@@ -1,3 +1,4 @@
+
 // Dropping a value performs the effects of its `Drop` impl where it goes out of scope
 type Noisy = id: I32
 
@@ -16,23 +17,59 @@ inferred () =
 
 only_pure (f: fn Unit -> Unit is pure): Unit = f ()
 
-main () =
+pass_inferred () =
     only_pure inferred
+
+// The body and branches of a `handle` run as part of the function they are in, so a drop
+// within one may only perform the effects that function can
+quiet_handle (): Unit is pure =
+    handle
+        _n = Noisy 1
+        ()
+    | fail () -> ()
+
+quiet_branch (f: once fn Unit => Unit can Fail): Unit is pure =
+    handle f ()
+    | fail () ->
+        _n = Noisy 2
+        ()
+
+loud (f: once fn Unit => Unit can Fail): Unit can Print =
+    handle f ()
+    | fail () ->
+        _n = Noisy 3
+        ()
+
+main () = ()
 
 // args: --check --no-color
 // expected exit status: 1
 // expected stderr:
-// examples/typechecking/drops/drop_effects.an:8:5
-//  7 | quiet (): Unit is pure =
+// examples/typechecking/drops/drop_effects.an:9:5
+//  8 | quiet (): Unit is pure =
 //    |     // error: _noisy is dropped when it goes out of scope, but dropping a Noisy performs Print which this function cannot
-//  8 |     _noisy = Noisy 1
+//  9 |     _noisy = Noisy 1
 //    |     ^^^^^^
 // 
-// examples/typechecking/drops/drop_effects.an:20:15
-// 19 | main () =
+// examples/typechecking/drops/drop_effects.an:21:15
+// 20 | pass_inferred () =
 //    |     // error: Argument 1 has type fn Unit -> Unit can Print but fn Unit -> Unit is pure was expected
-// 20 |     only_pure inferred
+// 21 |     only_pure inferred
 //    |               ^^^^^^^^
 // 
-// Found 2 errors and 0 warnings
+// examples/typechecking/drops/drop_effects.an:27:9
+// 26 |     handle
+//    |         // error: _n is dropped when it goes out of scope, but dropping a Noisy performs Print which this function cannot
+// 27 |         _n = Noisy 1
+//    |         ^^
+// 28 |         ()
+// 
+// examples/typechecking/drops/drop_effects.an:34:9
+// 33 |     | fail () ->
+//    |         // error: _n is dropped when it goes out of scope, but dropping a Noisy performs Print which this function cannot
+// 34 |         _n = Noisy 2
+//    |         ^^
+// 35 |         ()
+// 
+// Found 4 errors and 0 warnings
 

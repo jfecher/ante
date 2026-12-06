@@ -1,13 +1,5 @@
-import Std.Math.sqrt, pow, floor, ceil, abs
-import Std.Math.checked_add, checked_sub, checked_mul, checked_num_i32
-import Std.Math.checked_add_i8, checked_add_i16, checked_add_i32, checked_add_i64, checked_add_isz
-import Std.Math.checked_add_u8, checked_add_u16, checked_add_u32, checked_add_u64, checked_add_usz
-import Std.Math.checked_sub_i8, checked_sub_i16, checked_sub_i32, checked_sub_i64, checked_sub_isz
-import Std.Math.checked_sub_u8, checked_sub_u16, checked_sub_u32, checked_sub_u64, checked_sub_usz
-import Std.Math.checked_mul_i8, checked_mul_i16, checked_mul_i32, checked_mul_i64, checked_mul_isz
-import Std.Math.checked_mul_u8, checked_mul_u16, checked_mul_u32, checked_mul_u64, checked_mul_usz
+import Std.Math.checked_num_i32
 import Std.Math.checked_num_i8, checked_num_u8, checked_num_i64, checked_num_u64
-import Std.Fail.try, assert, abort_on_fail
 
 
 main () =

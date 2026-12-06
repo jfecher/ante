@@ -1,4 +1,9 @@
-//! Translates a single top-level item into MIR, in parallel with other items. See [super] for MIR itself.
+//! Translates each top-level item into [Mir](super), in parallel with other items.
+//!
+//! Each definition is first built as basic blocks, which are natural to build while walking the
+//! syntax tree since a block can be jumped to before it is filled in. Once an item is finished, its
+//! blocks are turned into nested continuations.
+use crate::mir::TypeKind;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, LazyLock},
@@ -6,16 +11,19 @@ use std::{
 
 use dashmap::DashMap;
 use inc_complete::DbGet;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     incremental::{GetItem, GetItemRaw, GetTypeBody, OverflowChecks, RawItem, TypeCheck},
     iterator_extensions::mapvec,
     lexer::token::{FloatKind, Integer, IntegerKind},
     mir::{
-        Block, BlockId, Definition, DefinitionId, EffectKey, EvidenceEntry, EvidenceItem, FloatConstant, FunctionType,
-        Generic, GenericBindings, Instruction, IntConstant, Mir, PrimitiveType, TerminatorInstruction, Type, Value,
-        evidence, next_definition_id,
+        Callee, EvidenceItem, HandlerCase, Prim, ResumeUse, UnaryOp, Value, Var, evidence,
+        resolve::{Lets, Resolver},
+        types::{
+            DefinitionId, EffectKey, EvidenceEntry, FloatConstant, FunctionType, Generic, GenericBindings, IntConstant,
+            PrimitiveType, Type, identity_bindings, next_definition_id,
+        },
     },
     name_resolution::Origin,
     parser::{
@@ -33,9 +41,12 @@ use crate::{
     },
 };
 
+mod flat;
 mod intrinsics;
+mod nest;
 mod types;
 
+use flat::{Block, BlockId, Definition, FlatProgram, HandleStep, Step, Terminator};
 use types::Effects;
 
 /// A key for a definition which may be referenced from multiple top-level items
@@ -57,36 +68,74 @@ pub(crate) const ENTRY_POINT_NAME: &str = "$pre_main";
 /// Maps each [DefinitionKey] to a unique DefinitionId
 pub(crate) type SharedIdsMap = DashMap<DefinitionKey, DefinitionId>;
 
-/// Shared between concurrent calls of [build_initial_mir].
+/// Shared between the items being built concurrently.
 static NAME_IDS: LazyLock<SharedIdsMap> = LazyLock::new(DashMap::new);
 
-/// Look up the MIR function for the entry point of the program whose `main` function is `main`
+/// Look up the Mir function for the entry point of the program with the given main function
 pub(crate) fn lookup_entry_point_id(main: &TopLevelName) -> Option<DefinitionId> {
     NAME_IDS.get(&DefinitionKey::EntryPoint(*main)).map(|entry| *entry.value())
 }
 
-/// Builds the MIR with the default shared global [SharedIdsMap].
-pub(crate) fn build_initial_mir_with_shared_map<T>(compiler: &T, item_id: TopLevelId) -> Option<Mir>
+/// Builds a single item on its own, with the default shared global [SharedIdsMap]
+pub(crate) fn build_item<T>(compiler: &T, item_id: TopLevelId) -> Option<crate::mir::Program>
 where
     T: DbGet<TypeCheck> + DbGet<GetItem> + DbGet<GetItemRaw> + DbGet<GetTypeBody> + DbGet<OverflowChecks>,
 {
-    build_initial_mir(compiler, &NAME_IDS, item_id)
+    let named = types::NamedTypes::default();
+    let (flat, _) = build_flat_item(compiler, &NAME_IDS, &named, item_id)?;
+    Some(flat.to_mir(named.table))
 }
 
-/// Convert the given item to an initial MIR representation. This may be done in parallel with all
+/// Builds every item of the program, with the default shared global [SharedIdsMap]
+pub(crate) fn build_program<T>(compiler: &T, items: Vec<TopLevelId>) -> crate::mir::Program
+where
+    T: DbGet<TypeCheck> + DbGet<GetItem> + DbGet<GetItemRaw> + DbGet<GetTypeBody> + DbGet<OverflowChecks> + Sync,
+{
+    use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
+    let named = types::NamedTypes::default();
+    let build = |item: &TopLevelId| build_flat_item(compiler, &NAME_IDS, &named, *item);
+
+    // Most of a program is library code it never uses, so only build what main refers to. Without a
+    // main there is nowhere to start from, and everything is built.
+    let mentions_main = |item: &TopLevelId| {
+        let RawItem(_, context) = GetItemRaw(*item).get(compiler);
+        context.names.values().any(|name| name.as_str() == "main")
+    };
+    let mut next: Vec<TopLevelId> = items.iter().copied().filter(mentions_main).collect();
+    let build_all = next.is_empty();
+    if build_all {
+        next = items;
+    }
+
+    let mut program = FlatProgram::default();
+    let mut seen: FxHashSet<TopLevelId> = next.iter().copied().collect();
+    while !next.is_empty() {
+        let built: Vec<(FlatProgram, Vec<TopLevelId>)> = next.par_iter().filter_map(build).collect();
+        next.clear();
+        for (flat, referenced) in built {
+            program = program.extend(flat);
+            next.extend(referenced.into_iter().filter(|item| !build_all && seen.insert(*item)));
+        }
+    }
+    program.remove_internal_externs().to_mir(named.table)
+}
+
+/// Convert the given item to an initial Mir representation. This may be done in parallel with all
 /// other items in the program.
 ///
-/// The initial MIR representation has no special handling of generics and requires another pass
+/// The initial Mir representation has no special handling of generics and requires another pass
 /// afterward to reshape them into something the runtime can handle. Examples include either
 /// monomorphization to specialize generics out of the code or an existential generics approach
 /// which will pass around unsized values by reference.
-pub(crate) fn build_initial_mir<T>(compiler: &T, ids: &SharedIdsMap, item_id: TopLevelId) -> Option<Mir>
+fn build_flat_item<T>(
+    compiler: &T, ids: &SharedIdsMap, named: &types::NamedTypes, item_id: TopLevelId,
+) -> Option<(FlatProgram, Vec<TopLevelId>)>
 where
     T: DbGet<TypeCheck> + DbGet<GetItem> + DbGet<GetItemRaw> + DbGet<GetTypeBody> + DbGet<OverflowChecks>,
 {
     let types = TypeCheck(item_id).get(compiler);
     let (item, _) = GetItem(item_id).get(compiler);
-    let mut context = Context::new(compiler, &types, item_id, ids, OverflowChecks.get(compiler));
+    let mut context = Context::new(compiler, &types, item_id, ids, named, OverflowChecks.get(compiler));
 
     match &item.kind {
         cst::TopLevelItemKind::Definition(definition) => {
@@ -99,18 +148,16 @@ where
                     }
                 },
             }
-            Some(context.finish())
         },
-        cst::TopLevelItemKind::TypeDefinition(type_definition) => {
-            context.type_definition(type_definition);
-            Some(context.finish())
-        },
+        cst::TopLevelItemKind::TypeDefinition(type_definition) => context.type_definition(type_definition),
         cst::TopLevelItemKind::TraitDefinition(_) | cst::TopLevelItemKind::EffectDefinition(_) => {
             unreachable!("Traits/effects should be desugared to types")
         },
         cst::TopLevelItemKind::TraitImpl(_) => unreachable!("TraitImpls should be desugared to definitions"),
-        cst::TopLevelItemKind::Comptime(_) => None,
+        cst::TopLevelItemKind::Comptime(_) => return None,
     }
+    let referenced = context.referenced_items.take().into_iter().filter(|item| *item != item_id).collect();
+    Some((context.finish(), referenced))
 }
 
 enum LhsKind {
@@ -149,14 +196,33 @@ struct Matched {
 struct ImplContext<'a> {
     info: &'a cst::ImplInfo,
 
-    /// See [cst::Definition::impl_parameters]
+    /// The parameters of the impl
     parameters: &'a [cst::Parameter],
 
-    /// The impl's data. See [types::ConvertTypeContext::impl_data_type].
+    /// The type of the impl's data, which holds the value of each of its parameters
     data_type: Type,
 }
 
-/// The MIR signature of a lambda, see [Context::lambda_signature]
+/// The definition an unwind block is in, the drops it runs, and the frame of each return point it
+/// may land in
+type UnwindBlockKey = (DefinitionId, Vec<ExprId>, Vec<Value>);
+
+/// The key of [crate::name_resolution::builtin::Builtin::NonLocalReturn] in evidence
+fn non_local_return_key() -> EffectKey {
+    EffectKey { effect: crate::mir::types::EffectName::NonLocalReturn, args: Vec::new() }
+}
+
+/// What a lambda is built as
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LambdaKind {
+    Closure,
+    /// The body of a handle whose handler is named by this. It takes the capability of the handled
+    /// effect as its first parameter.
+    HandleBody(NameId),
+    HandlerCase(ResumeUse),
+}
+
+/// The Mir signature of a lambda
 struct LambdaSignature {
     /// The effects of the lambda's type
     effects: TCType,
@@ -167,32 +233,47 @@ struct LambdaSignature {
     function_type: Type,
 }
 
-/// What an evidence adapter calls, see [Context::evidence_adapter_definition]
+/// What an evidence adapter calls
 enum AdaptedCallee {
     /// The adapter's environment, a closure of the narrower row
     Environment,
 
-    /// The definition `id`, instantiated with `bindings` if there are any, called with the adapter's
-    /// arguments. This is the method of a known impl, see [CoercionSource::Direct].
+    /// The given definition, instantiated with its bindings if there are any, called with the
+    /// adapter's arguments. This is the method of a known impl.
     Definition { id: DefinitionId, bindings: Arc<GenericBindings> },
 
     /// Method `index` of the dictionary of type `dictionary_type` which the adapter's first argument
     /// points to. The method is passed a pointer to that dictionary's impl data in its place.
-    /// See [CoercionSource::Wrapped].
+    /// This is the method of a dictionary created from an unknown impl.
     WrappedMethod { dictionary_type: Type, index: u32 },
 }
 
-/// Saved/restored around building a definition in isolation. See [Context::take_scope].
-struct SavedScope {
+/// What is in scope within the definition being built, which another definition built in the
+/// middle of it starts without.
+#[derive(Default)]
+struct Scope {
     local_variables: FxHashMap<NameId, Value>,
-    slot_locals: rustc_hash::FxHashSet<NameId>,
+
+    /// Locals stored in a stack slot, so their Mir value is a pointer to the slot rather than the
+    /// value itself. This includes each var, each variable captured by reference in a closure, and
+    /// each temporary that had a reference taken of it.
+    slot_locals: FxHashSet<NameId>,
+
+    /// The capabilities in scope
     capabilities: Vec<(EffectKey, Value)>,
+
+    /// The evidence value holding this function's own row generics
     own_evidence: Option<Value>,
-    primitive_resume: Option<Value>,
+
+    /// Stack of else blocks for each enclosing [cst::Chain]. Innermost chain is last.
     chain_targets: Vec<BlockId>,
+
+    /// Each [cst::ReturnPoint] whose body is being built. Each has the frame identifying it, in
+    /// which a return stores its value, and the block it lands in. Innermost is last.
+    return_points: Vec<(Value, BlockId)>,
 }
 
-/// The per-[TopLevelId] context. Intended for each top-level item convert to MIR in parallel.
+/// The per-[TopLevelId] context. Intended for each top-level item convert to Mir in parallel.
 struct Context<'local, Db> {
     compiler: &'local Db,
     types: &'local TypeCheckResult,
@@ -200,25 +281,13 @@ struct Context<'local, Db> {
     top_level_id: TopLevelId,
 
     generics_in_scope: FxHashMap<type_inference::generics::Generic, Generic>,
+    named_types: &'local types::NamedTypes,
 
     current_function: Option<Definition>,
     current_block: BlockId,
 
     global_variables: FxHashMap<Origin, Value>,
-    local_variables: FxHashMap<NameId, Value>,
-
-    /// Locals stored in a stack slot, so their MIR value is a pointer to the slot rather than the
-    /// value itself. This includes each `var`, each variable captured by reference in a closure,
-    /// and each temporary that had a reference taken of it.
-    slot_locals: rustc_hash::FxHashSet<NameId>,
-
-    /// If we're building a handler branch, this is its `resume` parameter. Despite what its type
-    /// says, `resume` is a coroutine primitive which takes no evidence. See
-    /// [Self::captured_resume].
-    primitive_resume: Option<Value>,
-
-    /// Stack of `else` blocks for each enclosing [cst::Chain]. Innermost chain is last.
-    chain_targets: Vec<BlockId>,
+    scope: Scope,
 
     /// Cache of methods already built for each [BuiltinDictionary]. These are keyed on the method
     /// type, impl data type, and number of generics in scope since each combination needs its own method.
@@ -226,23 +295,23 @@ struct Context<'local, Db> {
 
     /// Every local captured by reference in some closure. This is computed lazily the first time
     /// a local is bound.
-    reference_captures: std::cell::OnceCell<rustc_hash::FxHashSet<NameId>>,
+    reference_captures: std::cell::OnceCell<FxHashSet<NameId>>,
 
     finished_functions: FxHashMap<DefinitionId, Definition>,
     name_to_id: &'local SharedIdsMap,
 
+    /// Each item with a definition which was referred to, so that only those are built
+    referenced_items: std::cell::RefCell<FxHashSet<TopLevelId>>,
+
     /// Any external items will have their name & type stored here
     external: FxHashMap<DefinitionId, super::Extern>,
 
-    /// Position of each effect op within its ability's body. Propagated to [Mir::preserved_op_indices]
-    /// so [crate::mir::effects::effect_lowering] can look up the slot of an op in the capability tuple.
-    effect_op_indices: FxHashMap<DefinitionId, u32>,
+    /// The block already built for each list of drops to run while unwinding
+    unwind_blocks: FxHashMap<UnwindBlockKey, BlockId>,
 
-    /// The capabilities in scope
-    capabilities: Vec<(EffectKey, Value)>,
-
-    /// The evidence value holding this function's own row generics
-    own_evidence: Option<Value>,
+    /// The keys of the unwind blocks in the order they were added, so that those added since some
+    /// point can be forgotten again
+    unwind_block_keys: Vec<UnwindBlockKey>,
 
     /// Lower the `AddInt`/`SubInt`/`MulInt` intrinsics to their trapping instructions
     overflow_checks: bool,
@@ -251,28 +320,26 @@ struct Context<'local, Db> {
 impl<'local, Db> Context<'local, Db> {
     fn new(
         compiler: &'local Db, types: &'local TypeCheckResult, top_level_id: TopLevelId,
-        name_mappings: &'local SharedIdsMap, overflow_checks: bool,
+        name_mappings: &'local SharedIdsMap, named_types: &'local types::NamedTypes, overflow_checks: bool,
     ) -> Self {
         Self {
             compiler,
             types,
             top_level_id,
             generics_in_scope: Default::default(),
+            named_types,
             global_variables: FxHashMap::default(),
-            local_variables: FxHashMap::default(),
-            slot_locals: Default::default(),
-            chain_targets: Vec::new(),
+            scope: Scope::default(),
             builtin_methods: Default::default(),
             reference_captures: Default::default(),
-            current_block: BlockId::ENTRY_BLOCK,
+            current_block: BlockId::ENTRY,
             current_function: None,
             finished_functions: Default::default(),
             name_to_id: name_mappings,
+            referenced_items: Default::default(),
             external: Default::default(),
-            effect_op_indices: Default::default(),
-            capabilities: Default::default(),
-            own_evidence: None,
-            primitive_resume: None,
+            unwind_blocks: Default::default(),
+            unwind_block_keys: Vec::new(),
             overflow_checks,
         }
     }
@@ -283,7 +350,14 @@ impl<'local, Db> Context<'local, Db> {
     }
 
     fn type_of_value(&self, value: &Value) -> Type {
-        self.current_function.as_ref().unwrap().type_of_value(value, &self.external, &self.finished_functions)
+        let function = &self.current_function.as_ref().unwrap().out;
+        let Value::Definition(id) = value else { return function.local_type(value).unwrap() };
+        match (self.finished_functions.get(id), self.external.get(id)) {
+            (Some(definition), _) => definition.out.typ,
+            (_, Some(external)) => external.typ,
+            _ if *id == function.id => function.typ,
+            _ => panic!("no type for {id} in `{}`", function.name),
+        }
     }
 
     /// Panics if there is no current function.
@@ -300,47 +374,66 @@ impl<'local, Db> Context<'local, Db>
 where
     Db: DbGet<TypeCheck> + DbGet<GetItem> + DbGet<GetItemRaw> + DbGet<GetTypeBody>,
 {
-    fn push_instruction(&mut self, instruction: Instruction, result_type: Type) -> Value {
-        if self.current_block().terminator.is_some() {
+    fn is_terminated(&mut self) -> bool {
+        self.current_block().terminator.is_some()
+    }
+
+    /// Binds the value in the current block. Unreachable code binds nothing.
+    fn push(&mut self, value: Prim, typ: Type) -> Value {
+        if self.is_terminated() {
             return Value::Unit;
         }
-        let current_block = self.current_block;
-        let function = self.current_function();
-        let id = function.instructions.push(instruction);
-        function.instruction_result_types.push_existing(id, result_type);
-        function.blocks[current_block].instructions.push(id);
-        Value::InstructionResult(id)
+        let block = self.current_block;
+        self.current_function().push(block, value, typ)
+    }
+
+    /// Calls the function, as a closure if its type says it is one
+    fn call_value(&mut self, function: Value, arguments: Vec<Value>, typ: Type) -> Value {
+        let is_closure = self.type_of_value(&function).is_closure();
+        self.push_call(Callee::new(function, is_closure), arguments, typ)
+    }
+
+    fn push_call(&mut self, callee: Callee, arguments: Vec<Value>, typ: Type) -> Value {
+        if self.is_terminated() {
+            return Value::Unit;
+        }
+        let block = self.current_block;
+        self.current_function().push_call(block, callee, arguments, typ)
+    }
+
+    fn new_var(&mut self, typ: Type) -> Var {
+        self.current_function().out.new_var(typ)
     }
 
     fn push_block(&mut self, parameter_types: Vec<Type>) -> BlockId {
-        self.current_function.as_mut().unwrap().blocks.push(Block::new(parameter_types))
+        let parameters = mapvec(parameter_types, |typ| self.new_var(typ));
+        self.current_function().blocks.push(Block { parameters, ..Block::default() })
     }
 
     fn push_block_no_params(&mut self) -> BlockId {
         self.push_block(Vec::new())
     }
 
+    /// The only parameter of the block
+    fn block_parameter(&mut self, block: BlockId) -> Value {
+        Value::Var(self.current_function().blocks[block].parameters[0])
+    }
+
     fn switch_to_block(&mut self, block: BlockId) {
         self.current_block = block;
     }
 
-    fn push_parameter(&mut self, parameter_type: Type) {
-        self.current_block().parameter_types.push(parameter_type);
+    fn push_parameter(&mut self, parameter_type: Type) -> Value {
+        let var = self.new_var(parameter_type);
+        self.current_block().parameters.push(var);
+        Value::Var(var)
     }
 
-    /// Pushes a parameter and returns the `Value` referring to it.
-    fn push_capability_parameter(&mut self, parameter_type: Type) -> Value {
-        self.push_parameter(parameter_type);
-        let index = self.current_block().parameter_types.len() as u32 - 1;
-        Value::Parameter(self.current_block, index)
+    fn push_parameters(&mut self, parameters: &[Type]) -> Vec<Value> {
+        mapvec(parameters, |typ| self.push_parameter(*typ))
     }
 
-    /// Pushes a capability parameter for each of `parameters`, in order.
-    fn push_capability_parameters(&mut self, parameters: &[Type]) -> Vec<Value> {
-        mapvec(parameters, |typ| self.push_capability_parameter(typ.clone()))
-    }
-
-    fn terminate_block(&mut self, terminator: TerminatorInstruction) {
+    fn terminate_block(&mut self, terminator: Terminator) {
         let block = self.current_block();
         if block.terminator.is_none() {
             block.terminator = Some(terminator);
@@ -355,14 +448,14 @@ where
     /// If `typ` is a `shared` user-defined type, dereference `value`, otherwise return it unchanged.
     fn deref_if_shared(&mut self, value: Value, typ: &TCType) -> Value {
         match self.shared_inner_layout_of(typ) {
-            Some(inner_layout) => self.push_instruction(Instruction::Deref(value), inner_layout),
+            Some(inner_layout) => self.push(Prim::Unary(UnaryOp::Deref, value), inner_layout),
             None => value,
         }
     }
 
     fn field_access_target(&mut self, element: &TCType, ptr: Value) -> (Value, Type) {
         match self.shared_inner_layout_of(element) {
-            Some(inner_layout) => (self.push_instruction(Instruction::Deref(ptr), Type::POINTER), inner_layout),
+            Some(inner_layout) => (self.push(Prim::Unary(UnaryOp::Deref, ptr), Type::POINTER), inner_layout),
             None => (ptr, self.convert_type(element, None)),
         }
     }
@@ -370,7 +463,8 @@ where
     fn define_variable(&mut self, origin: Origin, value: Value) {
         match origin {
             Origin::Local(name) => {
-                self.local_variables.insert(name, value);
+                self.scope.local_variables.insert(name, value);
+                self.name_value(name, value);
                 // Variables captured by reference are given a slot up front so that each closure
                 // capturing them points to the same variable
                 let captured = self.reference_captures.get_or_init(|| self.context().names_captured_by_reference());
@@ -386,14 +480,20 @@ where
 
     /// Move the local `name` into a stack slot if it isn't in one already
     fn give_slot(&mut self, name: NameId) {
-        if self.slot_locals.insert(name) {
-            let value = *self.local_variables.get(&name).expect("a local is bound before it is given a slot");
-            // If this is `resume` we need to wrap it first so that the slot holds a value of the
-            // variable's type
-            let value = self.captured_resume(name, value);
+        if self.scope.slot_locals.insert(name) {
+            let value = *self.scope.local_variables.get(&name).expect("a local is bound before it is given a slot");
             let immutable = !self.context().is_mutable_name(name);
-            let slot = self.push_instruction(Instruction::StackAlloc { value, immutable }, Type::POINTER);
-            self.local_variables.insert(name, slot);
+            let slot = self.push(Prim::StackAlloc { value, immutable }, Type::POINTER);
+            self.scope.local_variables.insert(name, slot);
+            self.name_value(name, slot);
+        }
+    }
+
+    /// Remembers that the value holds the source variable with the given name
+    fn name_value(&mut self, name: NameId, value: Value) {
+        if let Value::Var(var) = value {
+            let name = self.context()[name].clone();
+            self.current_function().out.vars[var].name.get_or_insert(name);
         }
     }
 
@@ -410,6 +510,8 @@ where
     }
 
     fn definition_id(&self, key: DefinitionKey) -> DefinitionId {
+        let (DefinitionKey::Name(name) | DefinitionKey::ImplMethod(name, _) | DefinitionKey::EntryPoint(name)) = key;
+        self.referenced_items.borrow_mut().insert(name.top_level_item);
         *self.name_to_id.entry(key).or_insert_with(next_definition_id)
     }
 
@@ -424,7 +526,9 @@ where
     }
 
     fn reference_definition(&mut self, id: DefinitionId, name: Name, typ: Type) {
-        if !self.finished_functions.contains_key(&id) && self.current_function.as_ref().is_none_or(|def| def.id != id) {
+        if !self.finished_functions.contains_key(&id)
+            && self.current_function.as_ref().is_none_or(|def| def.out.id != id)
+        {
             self.external.insert(id, super::Extern { name, typ });
         }
     }
@@ -439,7 +543,7 @@ where
     /// If the borrow checker named the temporary `expr`, bind that name to `value`
     fn bind_temporary(&mut self, expr: ExprId, value: Value) {
         if let Some(name) = self.context().drops().temporary(expr) {
-            self.local_variables.insert(name, value);
+            self.scope.local_variables.insert(name, value);
         }
     }
 
@@ -451,7 +555,7 @@ where
     /// current block should never be terminated here.
     fn run_drops(&mut self, drops: &[ExprId]) {
         for drop in drops {
-            assert!(self.current_block().terminator.is_none(), "a drop was recorded after its block ended");
+            assert!(!self.is_terminated(), "a drop was recorded after its block ended");
             self.expression(*drop);
         }
     }
@@ -475,14 +579,14 @@ where
 
     fn expression_inner(&mut self, expr: ExprId) -> Value {
         match &self.context()[expr] {
-            cst::Expr::Error => unreachable!("Error expression encountered while generating boxed mir"),
+            cst::Expr::Error => unreachable!("Error expression encountered while building Mir"),
             cst::Expr::Literal(literal) => self.literal(literal, expr),
             cst::Expr::Variable(path_id) => self.variable(*path_id),
             cst::Expr::Sequence(sequence) => self.sequence(sequence),
             cst::Expr::Definition(definition) => self.definition(definition, false),
             cst::Expr::MemberAccess(member_access) => self.member_access(member_access, expr),
             cst::Expr::Call(call) => self.call(call, expr),
-            cst::Expr::Lambda(lambda) => self.lambda(lambda, None, None, expr, false),
+            cst::Expr::Lambda(lambda) => self.lambda(lambda, None, None, expr, false, LambdaKind::Closure),
             cst::Expr::If(if_) => self.if_(if_, expr),
             cst::Expr::Match(_) => self.match_(expr),
             cst::Expr::Is(_) => unreachable!("Expr::Is should be desugared during GetItem"),
@@ -491,17 +595,18 @@ where
             cst::Expr::Reference(reference) => self.reference(reference),
             cst::Expr::TypeAnnotation(type_annotation) => self.expression(type_annotation.lhs),
             cst::Expr::Constructor(constructor) => self.constructor(constructor, expr),
-            cst::Expr::Quoted(quoted) => self.quoted(quoted),
+            cst::Expr::Quoted(_) => unreachable!("Should never convert a Quoted expr to Mir"),
             cst::Expr::Loop(_) | cst::Expr::While(_) | cst::Expr::For(_) | cst::Expr::Break | cst::Expr::Continue => {
-                unreachable!("Loops should be desugared before MIR generation")
+                unreachable!("Loops should be desugared before Mir generation")
             },
             cst::Expr::Chain(chain) => self.chain(chain, expr),
             cst::Expr::Fallthrough => self.fallthrough(expr),
-            cst::Expr::Return(return_) => self.return_(return_.expression, expr),
+            cst::Expr::Return(return_) => self.return_(return_, expr),
+            cst::Expr::ReturnPoint(point) => self.return_point(point, expr),
             cst::Expr::Assignment(assignment) => self.assignment(assignment, expr),
             cst::Expr::Extern(extern_) => self.extern_(extern_, expr),
             cst::Expr::InterpolatedString(_) => {
-                unreachable!("InterpolatedString should be desugared before MIR generation")
+                unreachable!("InterpolatedString should be desugared before Mir generation")
             },
             cst::Expr::ArrayLiteral(elements) => self.array_literal(elements, expr),
         }
@@ -510,7 +615,7 @@ where
     fn array_literal(&mut self, elements: &[ExprId], expr: ExprId) -> Value {
         let result_type = self.expr_type(expr);
         let values = elements.iter().map(|e| self.expression(*e)).collect();
-        self.push_instruction(Instruction::MakeArray(values), result_type)
+        self.push(Prim::MakeArray(values), result_type)
     }
 
     fn literal(&mut self, literal: &Literal, expr: ExprId) -> Value {
@@ -518,134 +623,111 @@ where
             Literal::Unit => Value::Unit,
             Literal::Bool(x) => Value::Bool(*x),
             Literal::Integer(x, None) => {
-                let kind = match self.expr_type(expr) {
-                    Type::Primitive(crate::mir::PrimitiveType::Int(kind)) => kind,
+                let kind = match self.expr_type(expr).kind() {
+                    TypeKind::Primitive(PrimitiveType::Int(kind)) => *kind,
                     _ => IntegerKind::I32,
                 };
                 Self::integer(*x, kind)
             },
             Literal::Integer(x, Some(kind)) => Self::integer(*x, *kind),
             Literal::Float(x, None) => {
-                match self.expr_type(expr) {
-                    Type::Primitive(crate::mir::PrimitiveType::Float(FloatKind::F32)) => {
-                        Value::Float(FloatConstant::F32(*x))
-                    },
+                match self.expr_type(expr).kind() {
+                    TypeKind::Primitive(PrimitiveType::Float(FloatKind::F32)) => Value::Float(FloatConstant::F32(*x)),
                     // Defaults to F64 if the type variable is still unbound
                     _ => Value::Float(FloatConstant::F64(*x)),
                 }
             },
             Literal::Float(x, Some(FloatKind::F32)) => Value::Float(FloatConstant::F32(*x)),
             Literal::Float(x, Some(FloatKind::F64)) => Value::Float(FloatConstant::F64(*x)),
-            Literal::String(x) => self.string_literal(x),
+            Literal::String(x) => self.string_literal(x, self.expr_type(expr)),
             Literal::Char(x) => Value::Char(*x),
         }
     }
 
     /// Lower a string literal to the prelude String representation:
     /// `(data: Ptr Char, refcount: Ptr U32, length: U32, offset: U32)`.
-    fn string_literal(&mut self, s: &str) -> Value {
+    fn string_literal(&mut self, s: &str, string_type: Type) -> Value {
         let len = s.len() as u32;
 
         let mut bytes = Vec::with_capacity(s.len() + 1);
         bytes.extend_from_slice(s.as_bytes());
         bytes.push(0);
 
-        let data_ptr = self.push_instruction(Instruction::MakeBytes(bytes), Type::POINTER);
-        let null_rc = self.push_instruction(Instruction::Transmute(Value::Integer(IntConstant::Usz(0))), Type::POINTER);
+        let data_ptr = self.push(Prim::MakeBytes(bytes), Type::POINTER);
+        let null_rc = self.push(crate::mir::edit::null(), Type::POINTER);
         let length = Value::Integer(IntConstant::U32(len));
         let offset = Value::Integer(IntConstant::U32(0));
 
-        self.push_instruction(Instruction::MakeTuple(vec![data_ptr, null_rc, length, offset]), Type::string())
+        self.push(Prim::MakeTuple(vec![data_ptr, null_rc, length, offset]), string_type)
     }
 
     fn integer(value: Integer, kind: IntegerKind) -> Value {
-        let m = value.magnitude;
-        match kind {
-            IntegerKind::I8 => {
-                Value::Integer(IntConstant::I8(if value.negative { (m as i8).wrapping_neg() } else { m as i8 }))
-            },
-            IntegerKind::I16 => {
-                Value::Integer(IntConstant::I16(if value.negative { (m as i16).wrapping_neg() } else { m as i16 }))
-            },
-            IntegerKind::I32 => {
-                Value::Integer(IntConstant::I32(if value.negative { (m as i32).wrapping_neg() } else { m as i32 }))
-            },
-            IntegerKind::I64 => {
-                Value::Integer(IntConstant::I64(if value.negative { (m as i64).wrapping_neg() } else { m as i64 }))
-            },
-            IntegerKind::Isz => {
-                Value::Integer(IntConstant::Isz(if value.negative { (m as isize).wrapping_neg() } else { m as isize }))
-            },
-            IntegerKind::U8 => Value::Integer(IntConstant::U8(m as u8)),
-            IntegerKind::U16 => Value::Integer(IntConstant::U16(m as u16)),
-            IntegerKind::U32 => Value::Integer(IntConstant::U32(m as u32)),
-            IntegerKind::U64 => Value::Integer(IntConstant::U64(m)),
-            IntegerKind::Usz => Value::Integer(IntConstant::Usz(m as usize)),
-        }
+        let bits = if value.negative && kind.is_signed() { value.magnitude.wrapping_neg() } else { value.magnitude };
+        Value::Integer(IntConstant::from_bits(kind, bits))
     }
 
     fn variable(&mut self, path_id: PathId) -> Value {
         // An effect operation as a first-class value gets its capability through its own evidence.
-        if let Some((effect_op, op_index)) = self.try_resolve_effect_op(path_id) {
-            self.effect_op_indices.insert(effect_op, op_index);
+        if let Some((_, op_index)) = self.try_resolve_effect_op(path_id) {
             return self.effect_op_value_wrapper(path_id, op_index);
         }
 
         // Deliberately allow us to reference variables not in the context.
-        // This allows us to convert all definitions to MIR in parallel, trusting
+        // This allows us to convert all definitions to Mir in parallel, trusting
         // that the links will work out later.
-        let mut value =
-            match self.context().path_origin(path_id) {
-                Some(Origin::TopLevelDefinition(name)) => {
-                    let id = self.get_definition_id(&name);
-                    let is_extern = self.name_is_extern(&name);
-                    let name = self.get_definition_name(&name);
-                    if is_extern {
-                        let tc_type = &self.types.result.maps.path_types[&path_id];
-                        let c_type = self.convert_context().convert_c_function_type(tc_type);
-                        let target = self.make_definition_value(id, name.clone(), c_type);
-                        self.extern_evidence_wrapper(target, name, self.convert_path_type(path_id))
-                    } else {
-                        let typ = self.convert_path_type(path_id);
-                        self.make_definition_value(id, name, typ)
-                    }
-                },
-                Some(Origin::Local(name)) => {
-                    let ptr = *self.local_variables.get(&name).unwrap_or_else(|| {
+        let mut value = match self.context().path_origin(path_id) {
+            Some(Origin::TopLevelDefinition(name)) => {
+                let id = self.get_definition_id(&name);
+                let is_extern = self.name_is_extern(&name);
+                let name = self.get_definition_name(&name);
+                if is_extern {
+                    let tc_type = &self.types.result.maps.path_types[&path_id];
+                    let c_type = self.convert_context().convert_c_function_type(tc_type);
+                    let target = self.make_definition_value(id, name.clone(), c_type);
+                    self.extern_evidence_wrapper(target, name, self.convert_path_type(path_id))
+                } else {
+                    let typ = self.convert_path_type(path_id);
+                    self.make_definition_value(id, name, typ)
+                }
+            },
+            Some(Origin::Local(name)) => {
+                let ptr =
+                    *self.scope.local_variables.get(&name).unwrap_or_else(|| {
                         panic!("No cached variable for {} with name {name}", self.context()[path_id])
                     });
-                    if self.slot_locals.contains(&name) {
-                        // Mutable locals are StackAlloc'd pointers; auto-deref to load the value.
-                        let val_type = self.convert_path_type(path_id);
-                        self.push_instruction(Instruction::Deref(ptr), val_type)
-                    } else {
-                        ptr
-                    }
-                },
-                Some(origin @ Origin::Builtin(_)) => *self.global_variables.get(&origin).unwrap_or_else(|| {
-                    panic!("No cached variable for {} with origin {origin}", self.context()[path_id])
-                }),
-                Some(Origin::TypeResolution | Origin::ArgumentResolution) => {
-                    unreachable!("Unresolved TypeResolution or ArgumentResolution origin found")
-                },
-                Some(Origin::EffectOperation { .. }) => unreachable!("Effect operations are handled above"),
-                Some(Origin::TraitMember(_)) => {
-                    unreachable!("Trait members are rewritten to member accesses by type inference")
-                },
-                // This is possible if there were errors during name resolution
-                None => Value::Error,
-            };
+                if self.scope.slot_locals.contains(&name) {
+                    // Mutable locals are StackAlloc'd pointers; auto-deref to load the value.
+                    let val_type = self.convert_path_type(path_id);
+                    self.push(Prim::Unary(UnaryOp::Deref, ptr), val_type)
+                } else {
+                    ptr
+                }
+            },
+            Some(origin @ Origin::Builtin(_)) => *self
+                .global_variables
+                .get(&origin)
+                .unwrap_or_else(|| panic!("No cached variable for {} with origin {origin}", self.context()[path_id])),
+            Some(Origin::TypeResolution | Origin::ArgumentResolution) => {
+                unreachable!("Unresolved TypeResolution or ArgumentResolution origin found")
+            },
+            Some(Origin::EffectOperation { .. }) => unreachable!("Effect operations are handled above"),
+            Some(Origin::TraitMember(_)) => {
+                unreachable!("Trait members are rewritten to member accesses by type inference")
+            },
+            None => unreachable!("`{}` has no origin, which only a program with errors has", self.context()[path_id]),
+        };
 
         // If this type was instantiated, then we need to recover the pre-instantiated
-        // type and make an explicit [Instruction::Instantiate]. We cannot check this only in the
+        // type and make an explicit [Prim::Instantiate]. We cannot check this only in the
         // `Origin::TopLevelDefinition` case because local lambdas may also be polymorphic.
-        // TODO: Closures may be wrapped in an Instruction result which would break this check
+        // TODO: A closure is bound to a variable, which this check does not look through
         if let Value::Definition(id) = value
             && let Some(bindings) = self.types.result.context.get_instantiation(path_id)
         {
             let typ = self.convert_path_type(path_id);
-            let instruction = Instruction::Instantiate(id, self.convert_bindings(bindings));
-            value = self.push_instruction(instruction, typ);
+            let origin = self.context().path_origin(path_id);
+            let instantiate = Prim::Instantiate(id, self.convert_bindings(bindings, origin));
+            value = self.push(instantiate, typ);
         }
 
         value
@@ -684,7 +766,7 @@ where
         let value = match &self.context()[definition.rhs] {
             cst::Expr::Lambda(lambda) => {
                 let name = self.try_find_name(definition.pattern).map(|(name, _)| name);
-                self.lambda(lambda, name_id, name, definition.rhs, is_global)
+                self.lambda(lambda, name_id, name, definition.rhs, is_global, LambdaKind::Closure)
             },
             _ => self.expression(definition.rhs),
         };
@@ -701,7 +783,7 @@ where
         }
 
         if let Some(state) = previous_state {
-            self.terminate_block(TerminatorInstruction::Result(value));
+            self.terminate_block(Terminator::Result(value));
             self.end_global(state);
         }
         Value::Unit
@@ -715,7 +797,7 @@ where
     fn member_access(&mut self, member_access: &cst::MemberAccess, expr: ExprId) -> Value {
         let index = self.context().member_access_index(expr).unwrap_or(u32::MAX);
 
-        // If the object has a reference/pointer type, the MIR value is a pointer, so use GetFieldPtr instead.
+        // If the object has a reference/pointer type, the Mir value is a pointer, so use GetFieldPtr instead.
         let object_expr = member_access.object;
         let object_type = self.types.result.maps.expr_types[&object_expr].follow(&self.types.bindings);
         let reference_element = object_type.reference_or_pointer_element(&self.types.bindings).cloned();
@@ -728,11 +810,8 @@ where
         } else {
             let value = self.expression(object_expr);
             let tuple = self.deref_if_shared(value, object_type);
-            let element_type = match self.type_of_value(&tuple) {
-                Type::Tuple(elements) => elements.get(index as usize).cloned().unwrap_or(Type::ERROR),
-                _ => Type::ERROR,
-            };
-            self.push_instruction(Instruction::IndexTuple { tuple, index }, element_type)
+            let element_type = self.tuple_field_type(&self.type_of_value(&tuple), index as usize);
+            self.push(Prim::IndexTuple { tuple, index }, element_type)
         }
     }
 
@@ -745,19 +824,19 @@ where
         let diverges = self.callee_diverges(call.function);
         let result_type = if diverges { Type::UNIT } else { self.expr_type(id) };
 
-        // Effect operation calls dispatch through `IndexTuple cap op_index + CallClosure`.
+        // Effect operation calls dispatch through `IndexTuple cap op_index` and a closure call
         if let cst::Expr::Variable(path_id) = &self.context()[call.function]
-            && let Some((effect_op, op_index)) = self.try_resolve_effect_op(*path_id)
+            && let Some((_, op_index)) = self.try_resolve_effect_op(*path_id)
         {
             let arguments = mapvec(&call.arguments, |expr| self.expression(expr.expr));
             // Check if an argument diverged
-            if self.current_block().terminator.is_some() {
+            if self.is_terminated() {
                 return Value::Unit;
             }
             // Before jumping out of a loop we need to drop anything owned by the loop condition or
             // body we're in
             self.run_drops_at(DropSlot::BeforeCall(id));
-            return self.emit_effect_op_call(call.function, effect_op, op_index, arguments, result_type, diverges);
+            return self.emit_effect_op_call(call.function, op_index, arguments, result_type, diverges, id);
         }
 
         let callee = match self.direct_extern_callee(call.function) {
@@ -767,34 +846,180 @@ where
         let arguments = mapvec(&call.arguments, |arg| self.expression(arg.expr));
 
         // Check if an argument diverged
-        if self.current_block().terminator.is_some() {
+        if self.is_terminated() {
             return Value::Unit;
         }
 
         // A handler resuming in tail position needs to drop what it owns before resuming
         self.run_drops_at(DropSlot::BeforeCall(id));
-        let value = self.emit_callee_call(call.function, callee, arguments, result_type);
+        let value = self.emit_callee_call(call.function, callee, arguments, result_type, Some(id));
         if diverges {
-            self.terminate_block(TerminatorInstruction::Unreachable);
+            self.terminate_block(Terminator::Unreachable);
         }
         value
     }
 
-    /// Call the callee `callee_expr` evaluated to, as returned by [Self::callee], with `arguments`.
-    /// Its impl data, if any, is passed before them and its evidence after.
+    /// Calls what the callee expression evaluated to with the given arguments. Its impl data, if
+    /// any, is passed before them and its evidence after.
+    ///
+    /// The site is the call expression this is for, if any, whose drops are run if the call
+    /// unwinds.
     fn emit_callee_call(
         &mut self, callee_expr: ExprId, (function, impl_data, effects): (Value, Option<Value>, Option<TCType>),
-        arguments: Vec<Value>, result_type: Type,
+        arguments: Vec<Value>, result_type: Type, site: Option<ExprId>,
     ) -> Value {
         let mut arguments: Vec<_> = impl_data.into_iter().chain(arguments).collect();
-        self.append_evidence_argument(callee_expr, &function, effects, &mut arguments);
+        let passes_capabilities = self.append_evidence_argument(callee_expr, &function, effects, &mut arguments);
 
-        let instruction = if self.type_of_value(&function).is_closure() {
-            Instruction::CallClosure { closure: function, arguments }
-        } else {
-            Instruction::Call { function, arguments }
-        };
-        self.push_instruction(instruction, result_type)
+        let result = self.call_value(function, arguments, result_type);
+
+        // A callee can only reach a handler case which exits through a capability it was given, or
+        // by resuming a computation which is then exited. For the latter it must be a resume or
+        // have been handed one.
+        let resume = self.current_function.as_ref().and_then(|function| function.resume);
+        let unwinds_if = resume
+            .is_none_or(|(resume, _)| function != Value::Var(resume))
+            .then(|| self.convert_context().unwinds_if(&self.types.result.maps.expr_types[&callee_expr]))
+            .flatten();
+        let may_hold_resume = |generics: Type| self.named_types.table.may_hold_resume(&generics);
+        if passes_capabilities || unwinds_if.is_none_or(may_hold_resume) {
+            debug_assert!(
+                self.types.result.maps.expr_types[&callee_expr].call_may_unwind(&self.types.bindings),
+                "the borrow checker recorded no drops for a call which is checked for unwinding"
+            );
+            self.check_unwinding(site, unwinds_if);
+        }
+        result
+    }
+
+    /// Placed after a call or handle which may unwind. If it does, this runs what the function has
+    /// to drop when leaving from the site and unwinds out of the function in turn.
+    ///
+    /// The call is given unwinds_if.
+    fn check_unwinding(&mut self, site: Option<ExprId>, unwinds_if: Option<Type>) {
+        let is_function = matches!(
+            self.current_function.as_ref().map(|function| function.out.typ.kind()),
+            Some(TypeKind::Function(_))
+        );
+        if !is_function || self.is_terminated() {
+            return;
+        }
+        let drops = site.map_or(Vec::new(), |site| self.context().drops().get(DropSlot::OnAbort(site)).to_vec());
+        let cleanup = self.unwind_block(&drops);
+        let step = self.current_block().steps.last_mut().expect("unwinding is only checked after a call or `handle`");
+        let (Step::Expr { unwind, .. } | Step::Handle { unwind, .. }) = step;
+        *unwind = Some(cleanup);
+        if let Step::Expr { expr, .. } = *step
+            && let crate::mir::Expr::Call { unwinds_if: only_if, .. } = &mut self.current_function().out.exprs[expr]
+        {
+            *only_if = unwinds_if;
+        }
+    }
+
+    /// The block which runs each of the given drops and then unwinds out of the current function,
+    /// unless it unwinds to a return point whose body is being built. Its parameter is the argument
+    /// to unwind with.
+    ///
+    /// The block for a list of drops runs the first and jumps to the block for the rest. A
+    /// function owns more as it goes on, so the places it may unwind from share most of this.
+    fn unwind_block(&mut self, drops: &[ExprId]) -> BlockId {
+        let points = mapvec(&self.scope.return_points, |(frame, _)| *frame);
+        let key = (self.current_function().out.id, drops.to_vec(), points);
+        if let Some(block) = self.unwind_blocks.get(&key) {
+            return *block;
+        }
+        let block = self.push_block(vec![Type::POINTER]);
+        self.unwind_blocks.insert(key.clone(), block);
+        self.unwind_block_keys.push(key);
+        let target = self.block_parameter(block);
+
+        let previous = std::mem::replace(&mut self.current_block, block);
+        match drops.split_first() {
+            Some((first, rest)) => {
+                self.expression(*first);
+                let next = self.unwind_block(rest);
+                self.terminate_block(Terminator::jump(next, target));
+            },
+            None => self.land_or_unwind(target),
+        }
+        self.current_block = previous;
+        block
+    }
+
+    /// Unwinds to the target, which is the frame of a handle or return point. This lands in the
+    /// return point if it is one whose body is being built, and keeps unwinding otherwise.
+    fn land_or_unwind(&mut self, target: Value) {
+        for (frame, landing) in self.scope.return_points.clone().into_iter().rev() {
+            let is_ours = self.push(Prim::Binary(crate::mir::BinaryOp::EqInt, target, frame), Type::BOOL);
+            let further = self.push_block_no_params();
+            self.terminate_block(Terminator::if_(is_ours, landing, further, further));
+            self.switch_to_block(further);
+        }
+        self.terminate_block(Terminator::Unwind(target));
+    }
+
+    /// Evaluates the body of the point in place. The point is a frame holding the value returned to
+    /// it, which is the capability of the
+    /// [crate::name_resolution::builtin::Builtin::NonLocalReturn] effect within the body. A return
+    /// within its lambdas stores the returned value in the frame and unwinds with the frame as the
+    /// argument, so each function in between drops what it owns. When the unwinding reaches this
+    /// function, each unwind block within the body lands in the point instead of unwinding further.
+    /// There, the point returns the value from this function, or returns it to the point it is
+    /// itself within.
+    ///
+    /// Inlining turns the unwinding into jumps.
+    fn return_point(&mut self, point: &cst::ReturnPoint, expr: ExprId) -> Value {
+        if self.is_terminated() {
+            return Value::Unit;
+        }
+        let returned = &self.types.result.maps.name_types[&point.returned];
+        let returned_type = self.convert_type(returned, None);
+        let frame = self.push(Prim::StackAllocUninit(returned_type), Type::POINTER);
+
+        let landing = self.push_block_no_params();
+        self.scope.return_points.push((frame, landing));
+        // The point shadows the one around it, if any, which its landing returns to
+        let around = self.replace_non_local_return(Some(frame));
+        let value = self.expression(point.body);
+        self.replace_non_local_return(around);
+        self.scope.return_points.pop();
+        let end = self.push_block(vec![self.expr_type(expr)]);
+        self.terminate_block(Terminator::jump(end, value));
+
+        self.switch_to_block(landing);
+        self.run_drops_at(DropSlot::BeforeJump(expr));
+        let returned = self.push(Prim::Unary(UnaryOp::Deref, frame), returned_type);
+        self.return_value(returned, point.non_local);
+
+        self.switch_to_block(end);
+        self.block_parameter(end)
+    }
+
+    /// Returns the value from the current function, or to the innermost return point around it if
+    /// non_local is set. If that point's body is being built in this function, this jumps straight
+    /// to its landing, which only happens for a return within its body but not within its lambdas.
+    fn return_value(&mut self, value: Value, non_local: bool) {
+        if !non_local {
+            return self.terminate_block(Terminator::Return(value));
+        }
+        let frame = self.capability(&non_local_return_key());
+        self.push(Prim::Store { pointer: frame, value }, Type::UNIT);
+        match self.scope.return_points.last() {
+            Some((_, landing)) => self.terminate_block(Terminator::Jump(*landing, None)),
+            None => self.terminate_block(Terminator::Unwind(frame)),
+        }
+    }
+
+    /// Makes the frame the capability of [crate::name_resolution::builtin::Builtin::NonLocalReturn]
+    /// in scope, or removes it if there is none. Returns the previous one.
+    fn replace_non_local_return(&mut self, frame: Option<Value>) -> Option<Value> {
+        let key = non_local_return_key();
+        let capabilities = &mut self.scope.capabilities;
+        let previous = capabilities.iter().position(|(existing, _)| *existing == key).map(|i| capabilities.remove(i).1);
+        if let Some(frame) = frame {
+            capabilities.push((key, frame));
+        }
+        previous
     }
 
     /// Evaluate a callee, returning it along with the reference to its impl data it must be called
@@ -839,22 +1064,22 @@ where
         let dictionary = self.expression(object);
         if through_reference {
             let (dictionary, dictionary_type) = self.field_access_target(dictionary_type, dictionary);
-            let method_type = Self::tuple_field_type(&dictionary_type, index as usize);
+            let method_type = self.tuple_field_type(&dictionary_type, index as usize);
             return self.method_through_pointer(dictionary, &dictionary_type, index, method_type);
         }
         let dictionary_type = self.type_of_value(&dictionary);
-        let method_type = Self::tuple_field_type(&dictionary_type, index as usize);
+        let method_type = self.tuple_field_type(&dictionary_type, index as usize);
 
         // Indexing the dictionary directly lets later passes see which method a global dictionary holds
-        let method = self.push_instruction(Instruction::IndexTuple { tuple: dictionary, index }, method_type);
+        let method = self.push(Prim::IndexTuple { tuple: dictionary, index }, method_type);
 
         // The impl data is copied to the stack so it can be passed to the method by reference
-        let impl_data_index = Self::impl_data_index(&dictionary_type);
-        let impl_data_type = Self::tuple_field_type(&dictionary_type, impl_data_index as usize);
-        let impl_data = Instruction::IndexTuple { tuple: dictionary, index: impl_data_index };
-        let impl_data = self.push_instruction(impl_data, impl_data_type);
+        let impl_data_index = self.impl_data_index(&dictionary_type);
+        let impl_data_type = self.tuple_field_type(&dictionary_type, impl_data_index as usize);
+        let impl_data = Prim::IndexTuple { tuple: dictionary, index: impl_data_index };
+        let impl_data = self.push(impl_data, impl_data_type);
         // Methods only ever read their impl's data, so the slot can be immutable
-        (method, self.push_instruction(Instruction::immutable_slot(impl_data), Type::POINTER))
+        (method, self.push(Prim::StackAlloc { value: impl_data, immutable: true }, Type::POINTER))
     }
 
     /// Returns the method at the given index of the dictionary of type `dictionary_type` which
@@ -868,19 +1093,19 @@ where
 
     /// Returns a pointer to the impl data of the dictionary of type `dictionary_type` which `dictionary` points to
     fn impl_data_pointer(&mut self, dictionary: Value, dictionary_type: &Type) -> Value {
-        self.field_pointer(dictionary, dictionary_type, Self::impl_data_index(dictionary_type))
+        self.field_pointer(dictionary, dictionary_type, self.impl_data_index(dictionary_type))
     }
 
     /// Returns a pointer to field `index` of the struct of type `struct_type` which `struct_ptr` points to
     fn field_pointer(&mut self, struct_ptr: Value, struct_type: &Type, index: u32) -> Value {
-        let field = Instruction::GetFieldPtr { struct_ptr, struct_type: struct_type.clone(), index };
-        self.push_instruction(field, Type::POINTER)
+        let field = Prim::GetFieldPtr { struct_ptr, struct_type: *struct_type, index };
+        self.push(field, Type::POINTER)
     }
 
     /// Load field `index` of the struct of type `struct_type` which `struct_ptr` points to
     fn load_field(&mut self, struct_ptr: Value, struct_type: &Type, index: u32, field_type: Type) -> Value {
         let address = self.field_pointer(struct_ptr, struct_type, index);
-        self.push_instruction(Instruction::Deref(address), field_type)
+        self.push(Prim::Unary(UnaryOp::Deref, address), field_type)
     }
 
     /// A directly called extern is called as the C function itself rather than through its wrapper
@@ -902,27 +1127,27 @@ where
     /// A first-class effect operation: projects the operation out of the capability within its own evidence.
     fn effect_op_value_wrapper(&mut self, path_id: PathId, op_index: u32) -> Value {
         let uniform_type = self.convert_path_type(path_id);
-        let Type::Function(uniform_ft) = &uniform_type else { return Value::Error };
+        let TypeKind::Function(uniform_ft) = &uniform_type.kind() else {
+            unreachable!("the effect operation `{}` has the type `{uniform_type}`", self.context()[path_id])
+        };
         let parameters = uniform_ft.parameters.clone();
-        let return_type = uniform_ft.return_type.clone();
+        let return_type = uniform_ft.return_type;
         let surface_count = parameters.len() - 1;
 
         let generics_count = self.generics_in_scope.len() as u32;
         let name = Arc::new("effect_op".to_string());
         let id = next_definition_id();
-        self.new_isolated_definition(id, name.clone(), generics_count, uniform_type.clone(), |this| {
-            let params = this.push_capability_parameters(&parameters);
+        self.new_isolated_definition(id, name.clone(), generics_count, uniform_type, |this| {
+            let params = this.push_parameters(&parameters);
             let effect = this.effect_of_operation(&this.types.result.maps.path_types[&path_id]);
             let key = this.convert_context().effect_key(&effect);
             let evidence = params[surface_count];
             let slot = evidence::slot_index(evidence::entries(&this.type_of_value(&evidence)), key.effect, 0)
-                .unwrap_or_else(|| panic!("effect operation: `{evidence}` holds no {key}"));
+                .unwrap_or_else(|| panic!("effect operation: `{evidence:?}` holds no {key}"));
             let capability = this.lookup_slot(evidence, slot);
             let method = this.index_capability_method(capability, op_index);
-            let arguments = params[..surface_count].to_vec();
-            let instruction = Instruction::CallClosure { closure: method, arguments };
-            let result = this.push_instruction(instruction, return_type.clone());
-            this.terminate_block(TerminatorInstruction::Return(result));
+            let result = this.push_call(Callee::Closure(method), params[..surface_count].to_vec(), return_type);
+            this.terminate_block(Terminator::Return(result));
         });
         self.make_definition_value(id, name, uniform_type)
     }
@@ -938,11 +1163,11 @@ where
         let evidence_type = self.type_of_value(&evidence);
         let entries = evidence::entries(&evidence_type);
         let EvidenceEntry::Capability { key, capability } = &entries[index] else {
-            panic!("lookup_slot: slot {index} of `{evidence}` is a row generic")
+            panic!("lookup_slot: slot {index} of `{evidence:?}` is a row generic")
         };
         let prefix = evidence::prefix(entries, index);
-        let instruction = Instruction::LookupEvidence { evidence, key: key.clone(), prefix };
-        self.push_instruction(instruction, capability.clone())
+        let lookup = Prim::LookupEvidence { evidence, key: key.clone(), prefix };
+        self.push(lookup, *capability)
     }
 
     /// Returns the evidence for the row generic in slot `index` of the given evidence value
@@ -950,30 +1175,29 @@ where
         let evidence_type = self.type_of_value(&evidence);
         let entries = evidence::entries(&evidence_type);
         let Some(generic) = entries[index].rest_generic() else {
-            panic!("rest_evidence: slot {index} of `{evidence}` is a capability")
+            panic!("rest_evidence: slot {index} of `{evidence:?}` is a capability")
         };
         let prefix = evidence::prefix(entries, index);
         let typ = Type::evidence(vec![EvidenceEntry::Rest { generic }]);
-        self.push_instruction(Instruction::RestEvidence { evidence, prefix }, typ)
+        self.push(Prim::RestEvidence { evidence, prefix }, typ)
     }
 
     /// Wraps a C-shaped extern function value into the uniform evidence convention.
     fn extern_evidence_wrapper(&mut self, target: Value, name: Name, uniform_type: Type) -> Value {
-        let Type::Function(uniform_ft) = &uniform_type else { return target };
+        let TypeKind::Function(uniform_ft) = &uniform_type.kind() else { return target };
         let parameters = uniform_ft.parameters.clone();
-        let return_type = uniform_ft.return_type.clone();
+        let return_type = uniform_ft.return_type;
         let surface_count = parameters.len().saturating_sub(1);
         let Value::Definition(target_id) = target else { return target };
 
         let generics_count = self.generics_in_scope.len() as u32;
         let name = Arc::new(format!("{name}_wrapper"));
         let id = next_definition_id();
-        self.new_isolated_definition(id, name.clone(), generics_count, uniform_type.clone(), |this| {
-            let params = this.push_capability_parameters(&parameters);
-            let arguments = params[..surface_count].to_vec();
-            let function = Value::Definition(target_id);
-            let result = this.push_instruction(Instruction::Call { function, arguments }, return_type.clone());
-            this.terminate_block(TerminatorInstruction::Return(result));
+        self.new_isolated_definition(id, name.clone(), generics_count, uniform_type, |this| {
+            let params = this.push_parameters(&parameters);
+            let function = Callee::Function(Value::Definition(target_id));
+            let result = this.push_call(function, params[..surface_count].to_vec(), return_type);
+            this.terminate_block(Terminator::Return(result));
         });
         self.make_definition_value(id, name, uniform_type)
     }
@@ -1033,7 +1257,7 @@ where
     /// wrapper can call it directly.
     fn coerce_function_value(&mut self, value: Value, expr: ExprId, target: Type) -> Value {
         let value_type = self.type_of_value(&value);
-        let Type::Function(expected_ft) = &target else { return value };
+        let TypeKind::Function(expected_ft) = &target.kind() else { return value };
         if !expected_ft.is_closure() && value_type == target {
             return value;
         }
@@ -1044,8 +1268,10 @@ where
         if !expected_ft.is_closure() {
             // Type inference only allows coercing to a type without an environment when the value
             // is a definition
-            let Some((id, bindings)) = self.current_function().definition_of(value) else {
-                panic!("coerced function without an environment is not a definition: {value}")
+            let definition = &self.current_function().out;
+            let Some((id, bindings)) = Resolver { definition, lets: &Lets::new(definition) }.definition_of(value)
+            else {
+                panic!("coerced function without an environment is not a definition: {value:?}")
             };
             let callee = AdaptedCallee::Definition { id, bindings: bindings.unwrap_or_default() };
             let id = self.evidence_adapter_definition(&name, &target, value_type, &value_row, callee);
@@ -1059,14 +1285,14 @@ where
         // The value is the adapter's environment, so the callee is the environment parameter itself
         let callee = AdaptedCallee::Environment;
         let id = self.evidence_adapter_definition(&name, &target, value_type, &value_row, callee);
-        let adapter = self.make_definition_value(id, name, target.clone());
-        self.push_instruction(Instruction::PackClosure { function: adapter, environment: value }, target)
+        let adapter = self.make_definition_value(id, name, target);
+        self.push(Prim::PackClosure { function: adapter, environment: value }, target)
     }
 
-    /// Rebuilds the trait dictionary `value` of the type `actual` whose effect args type inference
-    /// widened to the MIR type `target`, adapting each method whose row changed to take the wider
-    /// evidence as decided by `coercion`. For example, a `Stream s a e i` dictionary may be passed
-    /// where `Stream s a (Fail, e) i` is expected. See [DictionaryCoercion].
+    /// Rebuilds a trait dictionary whose effect args type inference widened to the target Mir type,
+    /// adapting each method whose row changed to take the wider evidence as decided by the
+    /// coercion. For example, a `Stream s a e i` dictionary may be passed where `Stream s a (Fail,
+    /// e) i` is expected.
     fn coerce_dictionary(
         &mut self, value: Value, actual: &TCType, target: Type, coercion: &DictionaryCoercion,
     ) -> Value {
@@ -1074,7 +1300,9 @@ where
         if target == value_type {
             return value;
         }
-        let (Type::Tuple(expected_fields), Type::Tuple(value_fields)) = (&target, &value_type) else {
+        let (expected, value_layout) = (self.unfold(&target), self.unfold(&value_type));
+        let (TypeKind::Tuple(expected_fields), TypeKind::Tuple(value_fields)) = (expected.kind(), value_layout.kind())
+        else {
             panic!("dictionary coercion from `{value_type}` to `{target}` is not between dictionaries");
         };
         assert_eq!(expected_fields.len(), value_fields.len(), "dictionary coercion changes the member count");
@@ -1083,7 +1311,9 @@ where
         let actual_members = self.convert_context().trait_members(actual);
         let actual_fields = types::trait_fields(&actual_members);
         let bindings = match &coercion.source {
-            CoercionSource::Direct { bindings, .. } => self.convert_bindings(bindings),
+            CoercionSource::Direct { bindings, impl_name } => {
+                self.convert_bindings(bindings, Some(Origin::TopLevelDefinition(*impl_name)))
+            },
             CoercionSource::Wrapped => Arc::default(),
         };
 
@@ -1096,46 +1326,47 @@ where
                 (CoercionSource::Wrapped, None) => value,
                 (CoercionSource::Wrapped, Some(MemberCoercion::Method)) => {
                     // Call the original dictionary's method with a reference to the original dictionary's impl data
-                    let callee = AdaptedCallee::WrappedMethod { dictionary_type: value_type.clone(), index };
-                    self.method_adapter(field.clone(), &actual_fields[i].1, expected.clone(), callee)
+                    let callee = AdaptedCallee::WrappedMethod { dictionary_type: value_type, index };
+                    self.method_adapter(*field, &actual_fields[i].1, *expected, callee)
                 },
-                _ if expected == field => {
-                    self.push_instruction(Instruction::IndexTuple { tuple: value, index }, field.clone())
-                },
+                _ if expected == field => self.push(Prim::IndexTuple { tuple: value, index }, *field),
                 (CoercionSource::Direct { impl_name, .. }, Some(MemberCoercion::Method)) => {
                     let method = self.get_impl_method_id(*impl_name, index);
                     let method_name = actual_fields[i].0.clone();
 
                     // Like any other reference to a definition of another item, its type is the type it is used at
-                    self.reference_definition(method, method_name, field.clone());
+                    self.reference_definition(method, method_name, *field);
                     let callee = AdaptedCallee::Definition { id: method, bindings: bindings.clone() };
-                    self.method_adapter(field.clone(), &actual_fields[i].1, expected.clone(), callee)
+                    self.method_adapter(*field, &actual_fields[i].1, *expected, callee)
                 },
                 (_, Some(MemberCoercion::Nested(member_coercion))) => {
-                    let field = self.push_instruction(Instruction::IndexTuple { tuple: value, index }, field.clone());
-                    self.coerce_dictionary(field, &actual_fields[i].1, expected.clone(), member_coercion)
+                    let field = self.push(Prim::IndexTuple { tuple: value, index }, *field);
+                    self.coerce_dictionary(field, &actual_fields[i].1, *expected, member_coercion)
                 },
                 _ => panic!("dictionary coercion changes the type of constant field {i} to `{expected}`"),
             }
         });
-        self.push_instruction(Instruction::MakeTuple(fields), target)
+        self.push(Prim::MakeTuple(fields), target)
     }
 
-    /// Builds the compiler-provided dictionary for `expr`, used where there is no impl to point
-    /// to. See [BuiltinDictionary].
+    /// Builds the compiler-provided dictionary for the expression, used where there is no impl to
+    /// point to.
     fn builtin_dictionary(&mut self, expr: ExprId, builtin: BuiltinDictionary) -> Value {
         let target = self.convert_type(&self.types.result.maps.expr_types[&expr], None);
-        let method_type = Self::tuple_field_type(&target, 0);
-        let Type::Function(method) = &method_type else {
+        let method_type = self.tuple_field_type(&target, 0);
+        let TypeKind::Function(method) = &method_type.kind() else {
             panic!("the only member of the builtin dictionary `{target}` is not a method")
         };
         let parameters = method.parameters.clone();
-        let return_type = method.return_type.clone();
+        let return_type = method.return_type;
         let environment_type = method.environment().cloned();
 
         let impl_data = match builtin {
             BuiltinDictionary::DropEnvironment(dictionary) => self.expression(dictionary),
-            BuiltinDictionary::Copy | BuiltinDictionary::DropNothing => Value::Unit,
+            BuiltinDictionary::Copy
+            | BuiltinDictionary::DropNothing
+            | BuiltinDictionary::DropResume
+            | BuiltinDictionary::DropResumeEnvironment => Value::Unit,
         };
         let impl_data_type = self.type_of_value(&impl_data);
 
@@ -1143,51 +1374,56 @@ where
         let generics_count = self.generics_in_scope.len() as u32;
 
         // The method depends on its own type and the impl data's type, so we cache one for each
-        let key = (std::mem::discriminant(&builtin), method_type.clone(), impl_data_type.clone(), generics_count);
+        let key = (std::mem::discriminant(&builtin), method_type, impl_data_type, generics_count);
         if let Some(id) = self.builtin_methods.get(&key).copied() {
             let method = self.instantiate_in_scope(id, name, method_type);
-            return self.push_instruction(Instruction::MakeTuple(vec![method, impl_data]), target);
+            return self.push(Prim::MakeTuple(vec![method, impl_data]), target);
         }
         let id = next_definition_id();
         self.builtin_methods.insert(key, id);
-        self.new_isolated_definition(id, name.clone(), generics_count, method_type.clone(), |this| {
+        self.new_isolated_definition(id, name.clone(), generics_count, method_type, |this| {
             // Parameters are a pointer to the impl data, the method's own parameter, then its evidence
-            let params = this.push_capability_parameters(&parameters);
+            let params = this.push_parameters(&parameters);
             if let Some(environment_type) = environment_type {
-                this.push_capability_parameter(environment_type);
+                this.push_parameter(environment_type);
             }
             let result = match builtin {
-                BuiltinDictionary::Copy => this.push_instruction(Instruction::Deref(params[1]), return_type),
+                BuiltinDictionary::Copy => this.push(Prim::Unary(UnaryOp::Deref, params[1]), return_type),
                 BuiltinDictionary::DropNothing => Value::Unit,
+                // The environment of resume points to what it resumes
+                BuiltinDictionary::DropResume | BuiltinDictionary::DropResumeEnvironment => {
+                    let environment = match builtin {
+                        BuiltinDictionary::DropResume => this.push(Prim::ClosureEnvironment(params[1]), Type::POINTER),
+                        _ => params[1],
+                    };
+                    // What resume points to starts with the code which abandons it
+                    let drop_type = Type::function(vec![Type::POINTER], Type::UNIT);
+                    let drop = this.push(Prim::Unary(UnaryOp::Deref, environment), drop_type);
+                    this.push_call(Callee::Function(drop), vec![environment], Type::UNIT)
+                },
                 BuiltinDictionary::DropEnvironment(_) => {
-                    let Type::Function(function) = &parameters[1] else {
+                    let TypeKind::Function(function) = &parameters[1].kind() else {
                         panic!("`{}` is dropped as a function", parameters[1])
                     };
-                    let environment = Instruction::ClosureEnvironment(params[1]);
-                    let environment = this.push_instruction(environment, function.environment.clone());
+                    let environment = Prim::ClosureEnvironment(params[1]);
+                    let environment = this.push(environment, function.environment);
 
                     // The impl data here is the dictionary used to drop the environment
-                    let drop_type = Self::tuple_field_type(&impl_data_type, 0);
-                    let is_closure = matches!(&drop_type, Type::Function(drop) if drop.is_closure());
+                    let drop_type = this.tuple_field_type(&impl_data_type, 0);
                     let (drop, data) = this.method_through_pointer(params[0], &impl_data_type, 0, drop_type);
                     let mut arguments = vec![data, environment];
                     arguments.extend_from_slice(&params[2..]);
-                    let call = match is_closure {
-                        true => Instruction::CallClosure { closure: drop, arguments },
-                        false => Instruction::Call { function: drop, arguments },
-                    };
-                    this.push_instruction(call, return_type)
+                    this.call_value(drop, arguments, return_type)
                 },
             };
-            this.terminate_block(TerminatorInstruction::Return(result));
+            this.terminate_block(Terminator::Return(result));
         });
         let method = self.instantiate_in_scope(id, name, method_type);
-        self.push_instruction(Instruction::MakeTuple(vec![method, impl_data]), target)
+        self.push(Prim::MakeTuple(vec![method, impl_data]), target)
     }
 
     /// Builds a function of the wider `target` type calling `callee`, a method of the type
     /// `method_type`, with the evidence it needs projected out of the evidence it is given.
-    /// See [Self::evidence_adapter_definition].
     fn method_adapter(&mut self, method_type: Type, actual: &TCType, target: Type, callee: AdaptedCallee) -> Value {
         let Some(method_row) = self.function_row(actual) else {
             panic!("dictionary method coercion from `{method_type}` to `{target}` is not between functions")
@@ -1203,7 +1439,7 @@ where
     fn evidence_adapter_definition(
         &mut self, name: &Name, target: &Type, callee_type: Type, callee_row: &Effects, callee: AdaptedCallee,
     ) -> DefinitionId {
-        let (Type::Function(target_ft), Type::Function(callee_ft)) = (target, &callee_type) else {
+        let (TypeKind::Function(target_ft), TypeKind::Function(callee_ft)) = (target.kind(), callee_type.kind()) else {
             panic!("evidence adapter from `{callee_type}` to `{target}` is not between functions");
         };
         assert!(
@@ -1212,27 +1448,24 @@ where
             "evidence adapter changes more than the evidence: `{callee_type}` to `{target}`"
         );
         let callee_is_closure = callee_ft.is_closure();
-        let return_type = target_ft.return_type.clone();
+        let return_type = target_ft.return_type;
         let parameters = target_ft.parameters.clone();
         let environment_type = target_ft.environment().cloned();
         let surface_count = parameters.len() - 1;
 
         let generics_count = self.generics_in_scope.len() as u32;
         let id = next_definition_id();
-        self.new_isolated_definition(id, name.clone(), generics_count, target.clone(), |this| {
-            let params = this.push_capability_parameters(&parameters);
-            let env = environment_type.map(|environment_type| this.push_capability_parameter(environment_type));
+        self.new_isolated_definition(id, name.clone(), generics_count, *target, |this| {
+            let params = this.push_parameters(&parameters);
+            let env = environment_type.map(|environment_type| this.push_parameter(environment_type));
             let mut arguments: Vec<Value> = params[..surface_count].to_vec();
             let callee = match callee {
                 AdaptedCallee::Environment => env.expect("an adapter calling its environment is a closure"),
                 AdaptedCallee::Definition { id, bindings } if bindings.is_empty() => Value::Definition(id),
-                AdaptedCallee::Definition { id, bindings } => {
-                    this.push_instruction(Instruction::Instantiate(id, bindings), callee_type.clone())
-                },
+                AdaptedCallee::Definition { id, bindings } => this.push(Prim::Instantiate(id, bindings), callee_type),
                 AdaptedCallee::WrappedMethod { dictionary_type, index } => {
                     let dictionary = arguments[0];
-                    let (method, data) =
-                        this.method_through_pointer(dictionary, &dictionary_type, index, callee_type.clone());
+                    let (method, data) = this.method_through_pointer(dictionary, &dictionary_type, index, callee_type);
                     arguments[0] = data;
                     method
                 },
@@ -1240,21 +1473,33 @@ where
 
             let evidence = this.project_evidence(params[surface_count], callee_row);
             arguments.push(evidence);
-            let instruction = if callee_is_closure {
-                Instruction::CallClosure { closure: callee, arguments }
-            } else {
-                Instruction::Call { function: callee, arguments }
-            };
-            let result = this.push_instruction(instruction, return_type);
-            this.terminate_block(TerminatorInstruction::Return(result));
+            let callee = Callee::new(callee, callee_is_closure);
+            let result = this.push_call(callee, arguments, return_type);
+            this.terminate_block(Terminator::Return(result));
         });
         id
     }
 
-    /// Convert the type checker's instantiation `bindings` of a definition, which are in the order of
-    /// the generics of the definition's generalized type, to MIR types
-    fn convert_bindings(&self, bindings: &[TCType]) -> Arc<GenericBindings> {
-        Arc::new(mapvec(bindings, |binding| self.convert_type(binding, None)))
+    /// Converts the type checker's bindings for an instantiation of a definition to Mir types. They
+    /// are in the order of the generics of the definition's generalized type, and the origin names
+    /// that definition. A place has no representation in Mir, so any type standing for one is bound
+    /// to Unit.
+    fn convert_bindings(&self, bindings: &[TCType], origin: Option<Origin>) -> Arc<GenericBindings> {
+        let generalized = match origin {
+            Some(Origin::TopLevelDefinition(name)) => {
+                Some(TypeCheck(name.top_level_item).get(self.compiler).get_generalized(name.local_name_id))
+            },
+            Some(Origin::Local(name)) => Some(self.types.get_generalized(name)),
+            _ => None,
+        };
+        let kinds = match &generalized {
+            Some(TCType::Forall(generics, _)) => generics.kinds(),
+            _ => &[],
+        };
+        Arc::new(mapvec(bindings.iter().enumerate(), |(i, binding)| match kinds.get(i) {
+            Some(type_inference::kinds::Kind::Place) => Type::UNIT,
+            _ => self.convert_type(binding, None),
+        }))
     }
 
     /// The row of a function value as type inference solved it, `None` unless it is a function type
@@ -1263,14 +1508,14 @@ where
         Some(self.convert_context().split_row(&value.effects))
     }
 
-    /// Build the evidence described by `needed` from the wider evidence value `provided`. Each
-    /// entry is taken from whichever slot of `provided` it resolves to. See [evidence::resolve].
+    /// Builds the needed evidence from the wider evidence value provided. Each entry is taken from
+    /// whichever slot of the provided evidence it resolves to.
     fn project_evidence(&mut self, provided: Value, needed: &Effects) -> Value {
         let entries = self.convert_context().row_evidence_entries(needed);
         let slots = evidence::resolve(&entries, evidence::entries(&self.type_of_value(&provided)));
 
         let items = mapvec(entries.iter().zip(slots), |(entry, slot)| {
-            let slot = slot.unwrap_or_else(|| panic!("project_evidence: `{provided}` holds no {entry:?}"));
+            let slot = slot.unwrap_or_else(|| panic!("project_evidence: `{provided:?}` holds no {entry:?}"));
             match entry {
                 EvidenceEntry::Capability { key, .. } => {
                     EvidenceItem::Capability(key.clone(), self.lookup_slot(provided, slot))
@@ -1278,19 +1523,21 @@ where
                 EvidenceEntry::Rest { .. } => EvidenceItem::Splice(self.rest_evidence(provided, slot)),
             }
         });
-        self.push_instruction(Instruction::MakeEvidence(items), Type::evidence(entries))
+        self.push(Prim::MakeEvidence(items), Type::evidence(entries))
     }
 
     /// Appends the callee's evidence argument. A callee whose value type has no evidence
     /// slot (externs, `resume`, effect operations) takes none. The evidence is built for the
     /// callee's effects which are taken from its type unless `effects` is given.
+    ///
+    /// Returns true if the evidence holds anything.
     fn append_evidence_argument(
         &mut self, callee_expr: ExprId, callee_value: &Value, effects: Option<TCType>, arguments: &mut Vec<Value>,
-    ) {
+    ) -> bool {
         let callee_type = self.type_of_value(callee_value);
-        let expected_evidence_type = match &callee_type {
-            Type::Function(function_type) if function_type.parameters.len() <= arguments.len() => return,
-            Type::Function(function_type) => function_type.parameters.last().cloned(),
+        let expected_evidence_type = match &callee_type.kind() {
+            TypeKind::Function(function_type) if function_type.parameters.len() <= arguments.len() => return false,
+            TypeKind::Function(function_type) => function_type.parameters.last().cloned(),
             _ => None,
         };
         let effects = effects.unwrap_or_else(|| self.callee_effects(callee_expr));
@@ -1306,6 +1553,8 @@ where
             );
         }
         arguments.push(evidence);
+        // The evidence is a placeholder if we're building unreachable code
+        matches!(self.type_of_value(&evidence).kind(), TypeKind::Evidence(entries) if !entries.is_empty())
     }
 
     /// Builds the evidence value for an effect row from the capabilities in scope and this
@@ -1313,12 +1562,11 @@ where
     ///
     /// A function body can only see one capability per effect (the nearest handler's), so if an
     /// effect is repeated in the row we use that same capability for each repeat. Row generics are
-    /// taken from whichever slot of the function's own evidence they resolve to, see
-    /// [evidence::resolve].
+    /// taken from whichever slot of the function's own evidence they resolve to.
     fn build_evidence(&mut self, effects: &TCType) -> Value {
         let row = self.convert_context().split_row(effects);
         let entries = self.convert_context().row_evidence_entries(&row);
-        let own = self.own_evidence;
+        let own = self.scope.own_evidence;
         // Row generics are the only entries we need the function's own evidence for
         let own_slots = match own {
             Some(own) if entries.iter().any(|entry| entry.rest_generic().is_some()) => {
@@ -1336,12 +1584,12 @@ where
                 EvidenceItem::Splice(self.rest_evidence(own, slot))
             },
         });
-        self.push_instruction(Instruction::MakeEvidence(items), Type::evidence(entries))
+        self.push(Prim::MakeEvidence(items), Type::evidence(entries))
     }
 
     /// The evidence value holding this function's own row generics
     fn own_evidence_value(&self) -> Value {
-        self.own_evidence.unwrap_or_else(|| panic!("no evidence in scope holds this function's row generics"))
+        self.scope.own_evidence.unwrap_or_else(|| panic!("no evidence in scope holds this function's row generics"))
     }
 
     /// The capability in scope for a row entry
@@ -1352,7 +1600,8 @@ where
 
     /// The capability in scope for `key`
     fn capability(&self, key: &EffectKey) -> Value {
-        self.capabilities
+        self.scope
+            .capabilities
             .iter()
             .find(|(owned, _)| owned == key)
             .map(|(_, value)| *value)
@@ -1370,20 +1619,15 @@ where
         effect.clone()
     }
 
-    /// The capabilities a handler branch needs from the enclosing scope.
-    /// A body excludes its own handled effect while a branch excludes nothing.
-    fn suppressed_lambda_needed_capabilities(
-        &self, tc_effects: &TCType, handle_body_handler_name: Option<NameId>,
-    ) -> Vec<(EffectKey, Value)> {
+    /// The capabilities in scope which a handle body or case with the given effects captures. A
+    /// body excludes the effect it handles.
+    fn needed_capabilities(&self, tc_effects: &TCType, handled: Option<&EffectKey>) -> Vec<(EffectKey, Value)> {
         let row = self.convert_context().split_row(tc_effects);
-        let handled =
-            handle_body_handler_name.map(|name| self.convert_context().effect_key(&self.handled_effect(name)));
-
         let mut needed = Vec::new();
         for effect in row.effects() {
             let key = self.convert_context().effect_key(effect);
             let repeated = needed.iter().any(|(previous, _): &(EffectKey, Value)| *previous == key);
-            if handled.as_ref() != Some(&key) && !repeated {
+            if handled != Some(&key) && !repeated {
                 let value = self.capability(&key);
                 needed.push((key, value));
             }
@@ -1393,9 +1637,9 @@ where
 
     /// Extends a lambda's environment type with trailing fields.
     fn extend_environment_with_fields(&self, full_type: Type, extra_fields: impl IntoIterator<Item = Type>) -> Type {
-        let Type::Function(ft) = &full_type else { unreachable!("Lambda does not have a function type") };
-        let mut env_fields: Vec<Type> = match &ft.environment {
-            Type::Tuple(fields) => (**fields).clone(),
+        let TypeKind::Function(ft) = &full_type.kind() else { unreachable!("Lambda does not have a function type") };
+        let mut env_fields: Vec<Type> = match &ft.environment.kind() {
+            TypeKind::Tuple(fields) => fields.clone(),
             _ => Vec::new(),
         };
         let before = env_fields.len();
@@ -1403,68 +1647,49 @@ where
         if env_fields.len() == before {
             return full_type;
         }
-        Type::Function(Arc::new(FunctionType {
+        Type::from(FunctionType {
             parameters: ft.parameters.clone(),
             environment: Type::tuple(env_fields),
-            return_type: ft.return_type.clone(),
-        }))
-    }
-
-    /// Extends a lambda's environment type with a trailing field per needed capability value.
-    fn extend_environment_with_capabilities(&self, full_type: Type, needed_capability_values: &[Value]) -> Type {
-        if needed_capability_values.is_empty() {
-            return full_type;
-        }
-        self.extend_environment_with_fields(full_type, needed_capability_values.iter().map(|v| self.type_of_value(v)))
+            return_type: ft.return_type,
+        })
     }
 
     /// Extracts the `op_index`'th method out of a capability/dictionary tuple value.
     fn index_capability_method(&mut self, cap_value: Value, op_index: u32) -> Value {
-        let cap_type = self.type_of_value(&cap_value);
-        let method_type = match &cap_type {
-            Type::Tuple(fields) => fields.get(op_index as usize).cloned().unwrap_or_else(|| {
+        let cap_type = self.unfold(&self.type_of_value(&cap_value));
+        let method_type = match &cap_type.kind() {
+            TypeKind::Tuple(fields) => fields.get(op_index as usize).cloned().unwrap_or_else(|| {
                 panic!("ability method call: cap tuple has no slot {op_index} (cap_type = {cap_type})")
             }),
             // Single-method abilities can collapse to a bare function when type inference
             // strips the surrounding tuple. Fall back to the call's expected result-type wiring.
-            _ => cap_type.clone(),
+            _ => cap_type,
         };
-        self.push_instruction(Instruction::IndexTuple { tuple: cap_value, index: op_index }, method_type)
+        self.push(Prim::IndexTuple { tuple: cap_value, index: op_index }, method_type)
     }
 
-    /// Emits the `IndexTuple cap op_index + CallClosure` sequence for an effect operation call.
+    /// Emits the `IndexTuple cap op_index` and closure call of an effect operation call
     fn emit_indexed_method_call(
         &mut self, cap_value: Value, op_index: u32, arguments: Vec<Value>, result_type: Type, diverges: bool,
+        site: Option<ExprId>,
     ) -> Value {
         let method = self.index_capability_method(cap_value, op_index);
-        let method_type = self.type_of_value(&method);
-
-        let instruction = if method_type.is_closure() {
-            Instruction::CallClosure { closure: method, arguments }
-        } else {
-            Instruction::Call { function: method, arguments }
-        };
-
-        let value = self.push_instruction(instruction, result_type);
+        let value = self.call_value(method, arguments, result_type);
+        // The case handling the operation may exit rather than resume us
+        self.check_unwinding(site, None);
         if diverges {
-            self.terminate_block(TerminatorInstruction::Unreachable);
+            self.terminate_block(Terminator::Unreachable);
         }
         value
     }
 
     fn emit_effect_op_call(
-        &mut self, callee_expr: ExprId, effect_op: DefinitionId, op_index: u32, arguments: Vec<Value>,
-        result_type: Type, diverges: bool,
+        &mut self, callee_expr: ExprId, op_index: u32, arguments: Vec<Value>, result_type: Type, diverges: bool,
+        site: ExprId,
     ) -> Value {
-        self.effect_op_indices.insert(effect_op, op_index);
         let effect = self.effect_of_operation(&self.types.result.maps.expr_types[&callee_expr]);
         let cap_value = self.capability_of(&effect);
-        self.emit_indexed_method_call(cap_value, op_index, arguments, result_type, diverges)
-    }
-
-    /// Resolves a `split_row` entry to its capability tuple type.
-    fn effect_capability_tuple_type_of(&self, effect: &TCType) -> Type {
-        self.convert_context().effect_capability_tuple_type_of(effect)
+        self.emit_indexed_method_call(cap_value, op_index, arguments, result_type, diverges, Some(site))
     }
 
     /// If `path` resolves to an effect operation declaration, return its [DefinitionId] and
@@ -1477,7 +1702,7 @@ where
     /// Looks up a variable callee via `path_types` rather than `expr_types`: the latter is overwritten
     /// with the post-unification expected type, which may have erased `Never`.
     fn callee_diverges(&self, callee_expr: ExprId) -> bool {
-        // TODO: Test whether this and `Never` handling in MIR in general holds up for generic functions.
+        // TODO: Test whether this and `Never` handling in Mir in general holds up for generic functions.
         // if a return type is a generic bound to Never by monomorphization we won't find it here.
         let typ = match &self.context()[callee_expr] {
             cst::Expr::Variable(path_id) => self.types.result.maps.path_types.get(path_id),
@@ -1544,17 +1769,16 @@ where
         let id = self.definition_id(DefinitionKey::EntryPoint(TopLevelName::new(self.top_level_id, main)));
 
         let evidence_type = self.convert_context().evidence_type(&TCType::pure());
-        let function_type = FunctionType {
-            parameters: vec![evidence_type.clone()],
+        let typ = Type::from(FunctionType {
+            parameters: vec![evidence_type],
             environment: Type::NO_CLOSURE_ENV,
             return_type: Type::UNIT,
-        };
-        let typ = Type::Function(Arc::new(function_type));
+        });
 
         self.new_isolated_definition(id, Arc::new(ENTRY_POINT_NAME.to_string()), 0, typ, |this| {
             this.bind_own_evidence(evidence_type);
             this.expression(call);
-            this.terminate_block(TerminatorInstruction::Return(Value::Unit));
+            this.terminate_block(Terminator::Return(Value::Unit));
         });
     }
 
@@ -1573,31 +1797,9 @@ where
     fn new_isolated_definition(
         &mut self, id: DefinitionId, name: Name, generic_count: u32, typ: Type, f: impl FnOnce(&mut Self),
     ) {
-        let saved = self.take_scope();
+        let saved = std::mem::take(&mut self.scope);
         self.new_definition(id, name, generic_count, typ, f);
-        self.restore_scope(saved);
-    }
-
-    /// Takes this builder's local scope state, leaving it empty. Paired with [Self::restore_scope].
-    fn take_scope(&mut self) -> SavedScope {
-        SavedScope {
-            local_variables: std::mem::take(&mut self.local_variables),
-            slot_locals: std::mem::take(&mut self.slot_locals),
-            capabilities: std::mem::take(&mut self.capabilities),
-            own_evidence: self.own_evidence.take(),
-            primitive_resume: self.primitive_resume.take(),
-            chain_targets: std::mem::take(&mut self.chain_targets),
-        }
-    }
-
-    /// Restores local scope state previously taken by [Self::take_scope].
-    fn restore_scope(&mut self, saved: SavedScope) {
-        self.local_variables = saved.local_variables;
-        self.slot_locals = saved.slot_locals;
-        self.capabilities = saved.capabilities;
-        self.own_evidence = saved.own_evidence;
-        self.primitive_resume = saved.primitive_resume;
-        self.chain_targets = saved.chain_targets;
+        self.scope = saved;
     }
 
     /// The id of a new definition for the given name, or a fresh id if there is no name
@@ -1611,9 +1813,9 @@ where
     fn start_global(
         &mut self, definition_id: DefinitionId, name: Name, generic_count: u32, typ: Type,
     ) -> (Option<Definition>, BlockId) {
-        // Safety: This function must always be paired with [Self::end_global]
+        // Safety: Each global which is started must be ended
         let previous_function = self.current_function.take();
-        let previous_block = std::mem::replace(&mut self.current_block, BlockId::ENTRY_BLOCK);
+        let previous_block = std::mem::replace(&mut self.current_block, BlockId::ENTRY);
 
         // This definition may have been referenced before it was defined
         self.external.remove(&definition_id);
@@ -1623,11 +1825,10 @@ where
     }
 
     fn end_global(&mut self, start_global_state: (Option<Definition>, BlockId)) -> DefinitionId {
-        // Safety: This function must always be paired with [Self::start_global]
-        let mut finished_function = std::mem::replace(&mut self.current_function, start_global_state.0).unwrap();
-        finished_function.self_tail_calls_to_jumps();
+        // Safety: Only a global which was started can be ended
+        let finished_function = std::mem::replace(&mut self.current_function, start_global_state.0).unwrap();
 
-        let definition_id = finished_function.id;
+        let definition_id = finished_function.out.id;
         self.current_block = start_global_state.1;
 
         self.finished_functions.insert(definition_id, finished_function);
@@ -1636,44 +1837,45 @@ where
 
     fn lambda(
         &mut self, lambda: &cst::Lambda, name_id: Option<NameId>, name: Option<Name>, expr: ExprId, is_global: bool,
-    ) -> Value {
-        self.lambda_impl(lambda, name_id, name, expr, is_global, None, false)
-    }
-
-    /// When `handle_body_handler_name` is `Some(h)`, this lambda is the body of a `handle` expression.
-    /// Inject a prelude that loads the capability from the coroutine's user_data and binds it
-    /// to `h` in `local_variables` so the body's references to `h` resolve.
-    ///
-    /// `is_handler_branch` and `handle_body_handler_name` both suppress capability parameters.
-    fn lambda_impl(
-        &mut self, lambda: &cst::Lambda, name_id: Option<NameId>, name: Option<Name>, expr: ExprId, is_global: bool,
-        handle_body_handler_name: Option<NameId>, is_handler_branch: bool,
+        kind: LambdaKind,
     ) -> Value {
         let name = name.unwrap_or_else(|| Arc::new("lambda".to_string()));
-        let suppress_capabilities = handle_body_handler_name.is_some() || is_handler_branch;
-
-        // A suppressed lambda routes capabilities through the environment instead of an evidence parameter.
-        let signature = self.lambda_signature(expr, lambda, is_handler_branch, !suppress_capabilities);
+        // The body and cases of a handle capture capabilities in their environment instead of
+        // taking evidence
+        let takes_evidence = kind == LambdaKind::Closure;
+        let signature = self.lambda_signature(expr, lambda, takes_evidence);
         let LambdaSignature { effects, parameter_types, evidence_type, function_type: full_type } = signature;
 
-        // Resolved against the enclosing scope's still-current tables, before they're taken below.
-        let needed_capabilities = if suppress_capabilities {
-            self.suppressed_lambda_needed_capabilities(&effects, handle_body_handler_name)
-        } else {
-            Vec::new()
+        let handled = match kind {
+            LambdaKind::HandleBody(name) => Some((name, self.handled_effect(name))),
+            _ => None,
         };
+        let handled_key = handled.as_ref().map(|(_, effect)| self.convert_context().effect_key(effect));
+        let needed_capabilities =
+            if takes_evidence { Vec::new() } else { self.needed_capabilities(&effects, handled_key.as_ref()) };
 
-        let needed_capability_values = mapvec(&needed_capabilities, |(_, v)| *v);
-
-        // A suppressed lambda must use its environment to capture the evidence holding the row
-        // generics it forwards.
+        // Without evidence, the evidence holding the row generics it forwards is captured too
         let forwards_generics = evidence::rest_count(evidence::entries(&evidence_type)) > 0;
-        let forwarded_evidence = (suppress_capabilities && forwards_generics).then(|| self.own_evidence_value());
+        let forwarded_evidence = (!takes_evidence && forwards_generics).then(|| self.own_evidence_value());
         let forwarded_evidence_type = forwarded_evidence.map(|value| self.type_of_value(&value));
+        let mut captured_values = mapvec(&needed_capabilities, |(_, value)| *value);
+        captured_values.extend(forwarded_evidence);
 
-        let full_type = self.extend_environment_with_capabilities(full_type, &needed_capability_values);
-        let full_type = self.extend_environment_with_fields(full_type, forwarded_evidence_type.clone());
-        let Type::Function(function_type) = &full_type else { unreachable!("Lambda does not have a function type") };
+        let captured_types = mapvec(&captured_values, |value| self.type_of_value(value));
+        let mut full_type = self.extend_environment_with_fields(full_type, captured_types);
+        let capability_type = handled.as_ref().map(|(_, effect)| {
+            let capability_type = self.convert_context().effect_capability_tuple_type_of(effect);
+            let TypeKind::Function(function) = full_type.kind() else {
+                unreachable!("Lambda does not have a function type")
+            };
+            let mut function = function.clone();
+            function.parameters.insert(0, capability_type);
+            full_type = function.into();
+            capability_type
+        });
+        let TypeKind::Function(function_type) = full_type.kind() else {
+            unreachable!("Lambda does not have a function type")
+        };
 
         // Lambdas aren't really generic but they may capture generics from their containing
         // function. Marking them as generic here effectively hoists out the generic parameters.
@@ -1686,103 +1888,80 @@ where
         // reference in a nested closure.
         let context = self.context();
         let reference_captures = self.reference_captures.get_or_init(|| context.names_captured_by_reference());
-        let needs_slot = |name: &NameId| self.slot_locals.contains(name) || reference_captures.contains(name);
-        let captured = context.get_closure_environment(expr).into_iter().flatten();
+        let needs_slot = |name: &NameId| self.scope.slot_locals.contains(name) || reference_captures.contains(name);
+        let free_vars = context.get_closure_environment(expr);
         let (copied, by_reference): (Vec<NameId>, Vec<NameId>) =
-            captured.copied().partition(|name| context.captures_by_value(expr, *name));
+            free_vars.into_iter().flatten().copied().partition(|name| context.captures_by_value(expr, *name));
         let copied_slots: Vec<NameId> = copied.into_iter().filter(|name| needs_slot(name)).collect();
+        let has_captures = free_vars.is_some() || !captured_values.is_empty();
 
-        let saved_scope = self.take_scope();
-
-        let mut captured_values = needed_capability_values.clone();
-        captured_values.extend(forwarded_evidence);
-
+        let saved_scope = std::mem::take(&mut self.scope);
         let id = self.definition_id_for(name_id);
-        self.new_definition(id, name.clone(), generics_count, full_type.clone(), |this| {
+        self.new_definition(id, name.clone(), generics_count, full_type, |this| {
+            let capability = capability_type.map(|typ| this.push_parameter(typ));
+            let parameters = this.push_parameters(&parameter_types);
             // This needs to be set first since binding `resume` may already move it into a slot
-            if is_handler_branch {
-                let resume = lambda.parameters.len() as u32 - 1;
-                this.primitive_resume = Some(Value::Parameter(this.current_block, resume));
+            if let LambdaKind::HandlerCase(resume_use) = kind {
+                let Some(Value::Var(resume)) = parameters.last() else { unreachable!("a handler case takes `resume`") };
+                this.current_function().resume = Some((*resume, resume_use));
             }
-            let parameters = this.bind_lambda_parameters(&lambda.parameters, &parameter_types);
-            assert!(!is_handler_branch || this.primitive_resume == parameters.last().copied());
-
-            if !suppress_capabilities {
-                this.bind_own_evidence(evidence_type.clone());
+            this.bind_parameters(&lambda.parameters, &parameters);
+            if takes_evidence {
+                this.bind_own_evidence(evidence_type);
             }
 
-            let free_vars = this.context().get_closure_environment(expr);
-            let has_captures = free_vars.is_some() || !needed_capabilities.is_empty() || forwarded_evidence.is_some();
-            let pushed_capability_count = if suppress_capabilities { 0 } else { 1 };
-            let env_param_index = lambda.parameters.len() as u32 + pushed_capability_count;
+            let mut environment = None;
             if has_captures {
-                if let Some(env) = function_type.environment() {
-                    this.push_parameter(env.clone());
-                }
-
-                let empty_free_vars = BTreeSet::new();
-                let free_vars = free_vars.unwrap_or(&empty_free_vars);
-                let environment = Value::Parameter(this.current_block, env_param_index);
-                this.unpack_closure_environment(
-                    free_vars.iter().copied(),
-                    &needed_capabilities,
-                    forwarded_evidence_type.as_ref(),
-                    environment,
-                    !suppress_capabilities,
-                );
+                let env = function_type.environment().expect("a lambda with captures has an environment");
+                let env = this.push_parameter(*env);
+                environment = Some(env);
+                let free_vars = free_vars.into_iter().flatten().copied().collect::<Vec<_>>().into_iter();
+                let evidence = forwarded_evidence_type.as_ref();
+                this.unpack_closure_environment(free_vars, &needed_capabilities, evidence, env, takes_evidence);
 
                 // Variables captured by reference are pointers to the original variable
-                this.slot_locals.extend(by_reference.iter().copied());
+                this.scope.slot_locals.extend(by_reference.iter().copied());
                 for var in &copied_slots {
                     this.give_slot(*var);
                 }
             }
 
-            // For a `handle` expression's body lambda, bind `h` to a placeholder [Instruction::Capability].
-            // The lowering passes are responsible for replacing it.
-            if let Some(handler_name) = handle_body_handler_name {
-                let handled = this.handled_effect(handler_name);
-                let h_type = this.effect_capability_tuple_type_of(&handled);
-                let cap = this.push_instruction(Instruction::Capability, h_type);
-                this.local_variables.insert(handler_name, cap);
-                this.capabilities.push((this.convert_context().effect_key(&handled), cap));
+            if let (Some((handler_name, _)), Some(key), Some(capability)) = (handled, handled_key, capability) {
+                this.scope.local_variables.insert(handler_name, capability);
+                this.scope.capabilities.push((key, capability));
             }
 
             // Bind the self-reference so recursive calls within the body can resolve to Origin::Local.
             if let Some(self_name_id) = name_id {
-                let self_def_id = this.current_function.as_ref().unwrap().id;
-                let mut self_value = Value::Definition(self_def_id);
-                if has_captures {
-                    let environment = Value::Parameter(this.current_block, env_param_index);
-                    self_value = this.push_instruction(
-                        Instruction::PackClosure { function: self_value, environment },
-                        full_type.clone(),
-                    );
+                let mut self_value = Value::Definition(id);
+                if let Some(environment) = environment {
+                    self_value = this.push(Prim::PackClosure { function: self_value, environment }, full_type);
                 }
-                this.local_variables.insert(self_name_id, self_value);
+                this.scope.local_variables.insert(self_name_id, self_value);
             }
 
             let return_value = this.expression(lambda.body);
-            this.terminate_block(TerminatorInstruction::Return(return_value));
+            this.terminate_block(Terminator::Return(return_value));
         });
-
-        self.restore_scope(saved_scope);
+        self.scope = saved_scope;
 
         // Re-read the type from the finished definition rather than reusing the one computed
         // before the body was built.
-        let full_type = self.finished_functions[&id].typ.clone();
+        let full_type = self.finished_functions[&id].out.typ;
 
         // Generic lambdas inherit generics from the surrounding context; instantiate manually.
         let mut value = if is_global {
-            self.make_definition_value(id, name, full_type.clone())
+            self.make_definition_value(id, name, full_type)
         } else {
-            self.instantiate_in_scope(id, name, full_type.clone())
+            self.instantiate_in_scope(id, name, full_type)
         };
-        let free_vars = self.context().get_closure_environment(expr).cloned();
-        if free_vars.is_some() || !captured_values.is_empty() {
-            let free_vars = free_vars.unwrap_or_default();
-            let environment = self.pack_closure_environment(expr, &free_vars, &captured_values, !suppress_capabilities);
-            value = self.push_instruction(Instruction::PackClosure { function: value, environment }, full_type);
+        if has_captures {
+            let free_vars = free_vars.cloned().unwrap_or_default();
+            let TypeKind::Function(function) = full_type.kind() else { unreachable!("a lambda has a function type") };
+            let environment = function.environment;
+            let environment =
+                self.pack_closure_environment(expr, &free_vars, &captured_values, takes_evidence, environment);
+            value = self.push(Prim::PackClosure { function: value, environment }, full_type);
         }
         value
     }
@@ -1794,13 +1973,13 @@ where
     /// first capture and the environment of the remaining captures.
     fn pack_closure_environment(
         &mut self, closure: ExprId, free_vars: &BTreeSet<NameId>, capability_values: &[Value], nested: bool,
+        environment_type: Type,
     ) -> Value {
         assert!(!free_vars.is_empty() || !capability_values.is_empty());
 
         let mut values = mapvec(free_vars, |var| {
-            let value = *self.local_variables.get(var).unwrap();
-            let has_slot = self.slot_locals.contains(var);
-            let value = if has_slot { value } else { self.captured_resume(*var, value) };
+            let value = *self.scope.local_variables.get(var).unwrap();
+            let has_slot = self.scope.slot_locals.contains(var);
             let by_reference = !self.context().captures_by_value(closure, *var);
 
             match (by_reference, has_slot) {
@@ -1808,113 +1987,79 @@ where
                 // This only happens for variables bound without a pattern, such as a `for` loop variable,
                 // which won't have a slot yet. We give it one here, but the variable still owns the value
                 // since the closure only reads it.
-                (true, false) => self.push_instruction(Instruction::immutable_slot(value), Type::POINTER),
+                (true, false) => self.push(Prim::StackAlloc { value, immutable: true }, Type::POINTER),
                 // Captured by value: load the variable's current value from its slot
                 (false, true) => {
                     let tc_type = &self.types.result.maps.name_types[var];
                     let val_type = self.convert_type(tc_type, None);
-                    self.push_instruction(Instruction::Deref(value), val_type)
+                    self.push(Prim::Unary(UnaryOp::Deref, value), val_type)
                 },
             }
         });
         if nested {
             assert!(capability_values.is_empty(), "only a `handle` captures capabilities");
-            let mut values = values.into_iter().rev();
-            let last = values.next().expect("a closure captures at least one value");
-            return values.fold(last, |rest, value| self.make_tuple(vec![value, rest]));
+            // The type of the pair holding each capture and those after it
+            let mut pair_types = vec![environment_type];
+            while pair_types.len() + 1 < values.len() {
+                pair_types.push(self.tuple_field_type(pair_types.last().unwrap(), 1));
+            }
+            let last = values.pop().expect("a closure captures at least one value");
+            return values
+                .into_iter()
+                .zip(pair_types)
+                .rev()
+                .fold(last, |rest, (value, pair_type)| self.push(Prim::MakeTuple(vec![value, rest]), pair_type));
         }
         values.extend_from_slice(capability_values);
         self.make_tuple(values)
     }
 
-    /// A handler branch's `resume` is a coroutine primitive which takes no evidence, despite what
-    /// its type says. Code calling `resume` directly accounts for this, but a lambda capturing it
-    /// only knows its type. So if `value` (the variable `name`) is that `resume`, we return a
-    /// closure matching its type to be captured instead.
-    fn captured_resume(&mut self, name: NameId, value: Value) -> Value {
-        if self.primitive_resume != Some(value) {
-            return value;
-        }
-        let primitive_type = self.type_of_value(&value);
-        let uniform_type = self.convert_type(&self.types.result.maps.name_types[&name], None);
-        let (Type::Function(primitive), Type::Function(uniform)) = (&primitive_type, &uniform_type) else {
-            unreachable!("`resume` is not a function")
-        };
-        let parameters = uniform.parameters.clone();
-        let return_type = uniform.return_type.clone();
-        let argument_count = primitive.parameters.len();
-
-        // The closure's environment is a pointer, so store `resume` in the branch's frame for it to
-        // read from
-        let slot = self.push_instruction(Instruction::immutable_slot(value), Type::POINTER);
-        let wrapper_type = Type::Function(Arc::new(FunctionType {
-            parameters: parameters.clone(),
-            environment: Type::POINTER,
-            return_type: return_type.clone(),
-        }));
-
-        let generics_count = self.generics_in_scope.len() as u32;
-        let wrapper_name = Arc::new("resume_wrapper".to_string());
-        let id = next_definition_id();
-        self.new_isolated_definition(id, wrapper_name.clone(), generics_count, wrapper_type.clone(), |this| {
-            let arguments = this.push_capability_parameters(&parameters)[..argument_count].to_vec();
-            this.push_parameter(Type::POINTER);
-            let environment = Value::Parameter(this.current_block, parameters.len() as u32);
-            let resume = this.push_instruction(Instruction::Deref(environment), primitive_type.clone());
-            let call = Instruction::CallClosure { closure: resume, arguments };
-            let result = this.push_instruction(call, return_type.clone());
-            this.terminate_block(TerminatorInstruction::Return(result));
-        });
-        let function = self.instantiate_in_scope(id, wrapper_name, wrapper_type);
-        self.push_instruction(Instruction::PackClosure { function, environment: slot }, uniform_type)
-    }
-
     /// Unpack a closure environment parameter, binding each captured name, needed capability and
-    /// forwarded evidence to its value. Each unpacked capability is pushed onto `self.capabilities` in order.
+    /// forwarded evidence to its value. Each unpacked capability is pushed onto the capabilities in
+    /// scope, in order.
     fn unpack_closure_environment(
         &mut self, free_vars: impl ExactSizeIterator<Item = NameId>, capabilities: &[(EffectKey, Value)],
         forwarded_evidence: Option<&Type>, env_value: Value, nested: bool,
     ) {
         let free_vars_len = free_vars.len();
         if nested {
-            // See [Self::pack_closure_environment]
+            // The environment is a chain of nested pairs, unpacked in the order it was packed
             let mut rest = env_value;
             for (i, var) in free_vars.enumerate() {
                 let value = if i + 1 == free_vars_len {
                     rest
                 } else {
-                    let Type::Tuple(pair) = self.type_of_value(&rest) else { unreachable!() };
-                    let first =
-                        self.push_instruction(Instruction::IndexTuple { tuple: rest, index: 0 }, pair[0].clone());
-                    rest = self.push_instruction(Instruction::IndexTuple { tuple: rest, index: 1 }, pair[1].clone());
+                    let TypeKind::Tuple(pair) = self.unfold(&self.type_of_value(&rest)).kind() else { unreachable!() };
+                    let first = self.push(Prim::IndexTuple { tuple: rest, index: 0 }, pair[0]);
+                    rest = self.push(Prim::IndexTuple { tuple: rest, index: 1 }, pair[1]);
                     first
                 };
-                let existing = self.local_variables.insert(var, value);
+                let existing = self.scope.local_variables.insert(var, value);
                 assert!(existing.is_none(), "Closure is overwriting values from the outer scope");
             }
             return;
         }
-        let Type::Tuple(env_fields) = self.type_of_value(&env_value) else { unreachable!() };
+        let TypeKind::Tuple(env_fields) = self.type_of_value(&env_value).kind() else { unreachable!() };
         let expected_len = free_vars_len + capabilities.len() + forwarded_evidence.is_some() as usize;
         assert_eq!(env_fields.len(), expected_len);
 
         for (i, (var, env_field)) in free_vars.zip(env_fields.iter().cloned()).enumerate() {
-            let index = Instruction::IndexTuple { tuple: env_value, index: i as u32 };
-            let result = self.push_instruction(index, env_field);
-            let existing = self.local_variables.insert(var, result);
+            let index = Prim::IndexTuple { tuple: env_value, index: i as u32 };
+            let result = self.push(index, env_field);
+            let existing = self.scope.local_variables.insert(var, result);
             assert!(existing.is_none(), "Closure is overwriting values from the outer scope");
         }
         for (i, (key, _)) in capabilities.iter().enumerate() {
-            let field_ty = env_fields[free_vars_len + i].clone();
-            let index = Instruction::IndexTuple { tuple: env_value, index: (free_vars_len + i) as u32 };
-            let result = self.push_instruction(index, field_ty);
-            self.capabilities.push((key.clone(), result));
+            let field_ty = env_fields[free_vars_len + i];
+            let index = Prim::IndexTuple { tuple: env_value, index: (free_vars_len + i) as u32 };
+            let result = self.push(index, field_ty);
+            self.scope.capabilities.push((key.clone(), result));
         }
         if forwarded_evidence.is_some() {
             let index = free_vars_len + capabilities.len();
-            let field_type = env_fields[index].clone();
-            let instruction = Instruction::IndexTuple { tuple: env_value, index: index as u32 };
-            self.own_evidence = Some(self.push_instruction(instruction, field_type));
+            let field_type = env_fields[index];
+            let field = Prim::IndexTuple { tuple: env_value, index: index as u32 };
+            self.scope.own_evidence = Some(self.push(field, field_type));
         }
     }
 
@@ -1927,27 +2072,26 @@ where
         let then = self.push_block_no_params();
         let else_ = self.push_block_no_params();
         let end = if if_.else_.is_some() || !otherwise.is_empty() { self.push_block_no_params() } else { else_ };
-        self.terminate_block(TerminatorInstruction::if_(condition, then, else_, end));
+        self.terminate_block(Terminator::if_(condition, then, else_, end));
 
         self.switch_to_block(then);
         let then_value = self.expression(if_.then);
 
         if let Some(else_expr) = if_.else_ {
             let result_type = self.expr_type(expr);
-            self.terminate_block(TerminatorInstruction::jmp(end, then_value));
+            self.terminate_block(Terminator::jump(end, then_value));
 
             self.switch_to_block(else_);
             let else_value = self.expression(else_expr);
-            self.terminate_block(TerminatorInstruction::jmp(end, else_value));
+            self.terminate_block(Terminator::jump(end, else_value));
             self.switch_to_block(end);
-            self.push_parameter(result_type);
-            Value::Parameter(end, 0)
+            self.push_parameter(result_type)
         } else {
-            self.terminate_block(TerminatorInstruction::jmp_no_args(end));
+            self.terminate_block(Terminator::Jump(end, None));
             if end != else_ {
                 self.switch_to_block(else_);
                 self.run_drops(otherwise);
-                self.terminate_block(TerminatorInstruction::jmp_no_args(end));
+                self.terminate_block(Terminator::Jump(end, None));
             }
             self.switch_to_block(end);
             Value::Unit
@@ -1960,25 +2104,25 @@ where
         let end = self.push_block_no_params();
         let result_type = self.expr_type(expr);
 
-        self.chain_targets.push(else_);
+        self.scope.chain_targets.push(else_);
         let body_value = self.expression(chain.body);
-        self.chain_targets.pop();
-        self.terminate_block(TerminatorInstruction::jmp(end, body_value));
+        self.scope.chain_targets.pop();
+        self.terminate_block(Terminator::jump(end, body_value));
 
         self.switch_to_block(else_);
         let else_value = self.expression(chain.else_);
-        self.terminate_block(TerminatorInstruction::jmp(end, else_value));
+        self.terminate_block(Terminator::jump(end, else_value));
 
         self.switch_to_block(end);
-        self.push_parameter(result_type);
-        Value::Parameter(end, 0)
+        self.push_parameter(result_type)
     }
 
     fn fallthrough(&mut self, expr: ExprId) -> Value {
-        let else_ = *self.chain_targets.last().expect("`Fallthrough` outside of a chain");
+        let else_ = *self.scope.chain_targets.last().expect("`Fallthrough` outside of a chain");
         self.run_drops_at(DropSlot::BeforeJump(expr));
-        self.terminate_block(TerminatorInstruction::jmp_no_args(else_));
-        Value::Error
+        self.terminate_block(Terminator::Jump(else_, None));
+        // Never used, since nothing follows the jump
+        Value::Unit
     }
 
     fn match_(&mut self, expr: ExprId) -> Value {
@@ -1987,18 +2131,30 @@ where
                 self.expression(*define_match_var);
                 self.decision_tree(tree.clone(), expr)
             },
-            None => Value::Error,
+            None => unreachable!("a `match` without a decision tree, which only a program with errors has"),
         }
     }
 
     fn decision_tree(&mut self, tree: DecisionTree, match_expr: ExprId) -> Value {
         match tree {
-            DecisionTree::Success(expr) => self.expression(expr),
-            // Expect an error to already be issued
-            DecisionTree::Failure { .. } => Value::Error,
+            DecisionTree::Success(expr) => self.match_leaf(expr),
+            DecisionTree::Failure { .. } => unreachable!("a `match` missing a case, which is reported as an error"),
             DecisionTree::Guard { condition, then, else_ } => self.match_if_guard(condition, then, *else_, match_expr),
             DecisionTree::Switch(tag, cases, else_) => self.switch(tag, cases, else_, match_expr),
         }
+    }
+
+    /// An expression at a leaf of a decision tree. The tree may hold it several times, and each
+    /// time it is built it defines its own values. A block dropping some of those when a call
+    /// unwinds belongs to that one copy, so the blocks made for it are forgotten afterward
+    /// instead of being shared with the next.
+    fn match_leaf(&mut self, expr: ExprId) -> Value {
+        let known = self.unwind_block_keys.len();
+        let value = self.expression(expr);
+        for key in self.unwind_block_keys.drain(known..) {
+            self.unwind_blocks.remove(&key);
+        }
+        value
     }
 
     /// Almost identical to an if-then-else, the main difference being the else is required
@@ -2012,19 +2168,19 @@ where
         let result_type = self.expr_type(match_expr);
         let end = self.push_block(vec![result_type]);
 
-        let condition = self.expression(condition);
-        self.terminate_block(TerminatorInstruction::if_(condition, then, else_, else_));
+        let condition = self.match_leaf(condition);
+        self.terminate_block(Terminator::if_(condition, then, else_, else_));
 
         self.switch_to_block(then);
-        let then_value = self.expression(then_expr);
-        self.terminate_block(TerminatorInstruction::jmp(end, then_value));
+        let then_value = self.match_leaf(then_expr);
+        self.terminate_block(Terminator::jump(end, then_value));
 
         self.switch_to_block(else_);
         let else_value = self.decision_tree(else_tree, match_expr);
-        self.terminate_block(TerminatorInstruction::jmp(end, else_value));
+        self.terminate_block(Terminator::jump(end, else_value));
 
         self.switch_to_block(end);
-        Value::Parameter(end, 0)
+        self.block_parameter(end)
     }
 
     fn switch(&mut self, tag: PathId, cases: Vec<Case>, else_: Option<Box<DecisionTree>>, match_expr: ExprId) -> Value {
@@ -2047,15 +2203,15 @@ where
                 Constructor::Variant(_, variant_index) => *variant_index as u64,
                 // Range constructors aren't lowered through a Switch directly; if we ever
                 // encounter one here it's a compiler bug.
-                Constructor::Range(_, _) => unreachable!("Range constructor in MIR switch lowering"),
+                Constructor::Range(_, _) => unreachable!("Range constructor in Mir switch lowering"),
             };
-            (key, (self.push_block_no_params(), None))
+            (key, self.push_block_no_params())
         });
 
         let result_type = self.expr_type(match_expr);
         let end = self.push_block(vec![result_type]);
 
-        for ((_, (case_block, _)), case) in case_blocks.iter().zip(cases) {
+        for ((_, case_block), case) in case_blocks.iter().zip(cases) {
             self.switch_to_block(*case_block);
 
             if !case.arguments.is_empty() || case.whole_value.is_some() {
@@ -2093,7 +2249,7 @@ where
             }
 
             let result = self.decision_tree(case.body, match_expr);
-            self.terminate_block(TerminatorInstruction::jmp(end, result));
+            self.terminate_block(Terminator::jump(end, result));
         }
 
         let else_block = self.push_block_no_params();
@@ -2101,21 +2257,16 @@ where
         let terminator = match else_ {
             Some(else_) => {
                 let result = self.decision_tree(*else_, match_expr);
-                TerminatorInstruction::jmp(end, result)
+                Terminator::jump(end, result)
             },
-            None => TerminatorInstruction::Unreachable,
+            None => Terminator::Unreachable,
         };
         self.terminate_block(terminator);
 
         self.switch_to_block(start);
-        self.terminate_block(TerminatorInstruction::Switch {
-            int_value,
-            cases: case_blocks,
-            else_: (else_block, None),
-            end,
-        });
+        self.terminate_block(Terminator::Switch { value: int_value, cases: case_blocks, default: else_block, end });
         self.switch_to_block(end);
-        Value::Parameter(end, 0)
+        self.block_parameter(end)
     }
 
     /// `value` of type `typ` to match on, or a pointer to it if `typ` is a reference
@@ -2129,18 +2280,18 @@ where
         }
     }
 
-    /// The layout of the value `matched` holds or points to
+    /// The layout of the matched value, or of what it points to, with a named type unfolded
     fn matched_layout(&self, matched: &Matched) -> Type {
-        matched.pointee.clone().unwrap_or_else(|| self.type_of_value(&matched.value))
+        self.unfold(&matched.pointee.unwrap_or_else(|| self.type_of_value(&matched.value)))
     }
 
     /// Field `index` of `matched`, or a pointer to it if `matched` is a pointer
     fn matched_field(&mut self, matched: &Matched, index: u32) -> Matched {
         let layout = self.matched_layout(matched);
-        let field_type = Self::tuple_field_type(&layout, index as usize);
+        let field_type = self.tuple_field_type(&layout, index as usize);
         match matched.pointee {
             None => {
-                let value = self.push_instruction(Instruction::IndexTuple { tuple: matched.value, index }, field_type);
+                let value = self.push(Prim::IndexTuple { tuple: matched.value, index }, field_type);
                 Matched { value, pointee: None }
             },
             Some(_) => {
@@ -2153,35 +2304,34 @@ where
     /// The value `matched` holds or points to
     fn load_matched(&mut self, matched: Matched) -> Value {
         match matched.pointee {
-            Some(pointee) => self.push_instruction(Instruction::Deref(matched.value), pointee),
+            Some(pointee) => self.push(Prim::Unary(UnaryOp::Deref, matched.value), pointee),
             None => matched.value,
         }
     }
 
     fn extract_tag_value(&mut self, matched: &Matched) -> Value {
-        match self.matched_layout(matched) {
-            Type::Primitive(PrimitiveType::Unit) => Value::tag_value(0),
-            Type::Primitive(_) => self.load_matched(matched.clone()),
-            Type::Tuple(fields) => {
-                if fields.is_empty() {
-                    unreachable!("Cannot match on an empty tuple")
-                }
-                // Tagged unions have the form `(u8_tag, Union[...])`. For product
-                // types (pairs, structs) there is always exactly one case, so return
-                // a constant 0 so the switch always selects case 0.
-                if fields.len() == 2 && matches!(fields[1], Type::Union(_)) {
+        match self.matched_layout(matched).kind() {
+            TypeKind::Primitive(PrimitiveType::Unit) => tag_value(0),
+            TypeKind::Primitive(_) => self.load_matched(matched.clone()),
+            TypeKind::Tuple(fields) => {
+                // Tagged unions have the form `(u8_tag, Union[...])`. Product types such as pairs,
+                // structs, and enums with one fieldless variant always have exactly one case, so
+                // return a constant 0 for the switch to select.
+                if fields.len() == 2 && matches!(fields[1].kind(), TypeKind::Union(_)) {
                     let tag = self.matched_field(matched, 0);
                     self.load_matched(tag)
                 } else {
-                    Value::tag_value(0)
+                    tag_value(0)
                 }
             },
-            Type::Union(_) => unreachable!("Cannot match on a raw union type"),
-            Type::Function(_) => unreachable!("Cannot match on a function type"),
-            Type::Generic(_) => unreachable!("Cannot match on a generic type"),
-            Type::Evidence(_) => unreachable!("Cannot match on evidence"),
-            Type::Array { .. } => unreachable!("Cannot match on an array type"),
-            Type::U32(_) => unreachable!("Cannot match on a type-level integer"),
+            TypeKind::Union(_) => unreachable!("Cannot match on a raw union type"),
+            TypeKind::Function(_) => unreachable!("Cannot match on a function type"),
+            TypeKind::Generic(_) => unreachable!("Cannot match on a generic type"),
+            TypeKind::Evidence(_) => unreachable!("Cannot match on evidence"),
+            TypeKind::Array { .. } => unreachable!("Cannot match on an array type"),
+            TypeKind::U32(_) => unreachable!("Cannot match on a type-level integer"),
+            TypeKind::Named(_) => unreachable!("the matched layout is unfolded"),
+            TypeKind::Apply(..) => unreachable!("Cannot match on a value of an unknown type constructor"),
         }
     }
 
@@ -2189,29 +2339,27 @@ where
     /// or return the product type value directly if it has no union tag.
     /// Returns the variant (as a tuple, no longer a union).
     fn extract_variant(&mut self, matched: &Matched, variant_index: usize) -> Matched {
-        let Type::Tuple(fields) = self.matched_layout(matched) else {
+        let TypeKind::Tuple(fields) = self.matched_layout(matched).kind() else {
             unreachable!("Only `(tag, union)` tuples may have fields to extract")
         };
 
         // Tagged unions have the form `(u8_tag, Union[...])` while
         // product types are plain tuples and should be returned directly
-        let Some(Type::Union(variants)) = fields.get(1).filter(|_| fields.len() == 2) else {
+        let Some(TypeKind::Union(variants)) = fields.get(1).filter(|_| fields.len() == 2).map(|field| field.kind())
+        else {
             return matched.clone();
         };
 
-        let variant_type = variants
-            .get(variant_index)
-            .unwrap_or_else(|| {
-                unreachable!("Expected variant index {variant_index} but only had {} variants", variants.len())
-            })
-            .clone();
+        let variant_type = *variants.get(variant_index).unwrap_or_else(|| {
+            unreachable!("Expected variant index {variant_index} but only had {} variants", variants.len())
+        });
 
         let union = self.matched_field(matched, 1);
         match union.pointee {
             // Each variant starts at the union's address
             Some(_) => Matched { value: union.value, pointee: Some(variant_type) },
             None => {
-                let value = self.push_instruction(Instruction::Transmute(union.value), variant_type);
+                let value = self.push(Prim::Unary(UnaryOp::Transmute, union.value), variant_type);
                 Matched { value, pointee: None }
             },
         }
@@ -2223,7 +2371,7 @@ where
         if with_field_count == 0 {
             return outer.clone();
         }
-        let Type::Tuple(fields) = self.matched_layout(outer) else {
+        let TypeKind::Tuple(fields) = self.matched_layout(outer).kind() else {
             unreachable!("A union type with common fields must convert to a hoisted tuple layout")
         };
         self.matched_field(outer, (fields.len() - 1) as u32)
@@ -2236,7 +2384,9 @@ where
         if with_field_count == 0 {
             return variant.value;
         }
-        debug_assert!(matches!(self.matched_layout(outer), Type::Tuple(fields) if fields.len() > with_field_count));
+        debug_assert!(
+            matches!(self.matched_layout(outer).kind(), TypeKind::Tuple(fields) if fields.len() > with_field_count)
+        );
 
         let mut fields = Vec::with_capacity(own_count + with_field_count);
         for i in 0..own_count {
@@ -2249,40 +2399,68 @@ where
         }
 
         let target_type = self.convert_path_type(target_path);
-        self.push_instruction(Instruction::MakeTuple(fields), target_type)
+        self.push(Prim::MakeTuple(fields), target_type)
     }
 
     fn handle(&mut self, handle: &cst::Handle, expr: ExprId) -> Value {
         let result_type = self.expr_type(expr);
 
-        // The parser wraps the handled expression in `fn () -> <body>` so it can serve as a
-        // coroutine entry. Build that body lambda with a prelude that loads `h` from the
-        // coroutine's user_data.
+        // The parser wraps the handled expression in `fn () -> <body>`. Built as a
+        // [LambdaKind::HandleBody], it takes the capability as its first parameter.
         let body = match &self.context()[handle.expression] {
             cst::Expr::Lambda(body_lambda) => {
                 let body_lambda = body_lambda.clone();
-                self.lambda_impl(&body_lambda, None, None, handle.expression, false, Some(handle.handler_name), false)
+                let kind = LambdaKind::HandleBody(handle.handler_name);
+                self.lambda(&body_lambda, None, None, handle.expression, false, kind)
             },
             _ => unreachable!("handle.expression should be a Lambda after parsing"),
         };
 
+        // One branch using resume as a value puts the body in a coroutine, which decides how every
+        // case of this handle is compiled
+        let context = self.context();
+        let is_value = |pattern: &cst::HandlePattern| context.resume_is_value(pattern.resume_name);
+        let in_coroutine = handle.cases.iter().any(|(pattern, _)| is_value(pattern));
         let mut cases = mapvec(&handle.cases, |(pattern, branch)| {
             let (effect_op, op_index) =
-                self.try_resolve_effect_op(pattern.function).expect("Couldn't find effect op in MIR handle");
-            self.effect_op_indices.insert(effect_op, op_index);
+                self.try_resolve_effect_op(pattern.function).expect("Couldn't find effect op in Mir handle");
+            let resume_use = match (in_coroutine, is_value(pattern)) {
+                (false, _) => ResumeUse::Scoped,
+                (true, false) => ResumeUse::Driven,
+                (true, true) => ResumeUse::Value,
+            };
             let handler = match &self.context()[*branch] {
                 cst::Expr::Lambda(branch_lambda) => {
                     let branch_lambda = branch_lambda.clone();
-                    self.lambda_impl(&branch_lambda, None, None, *branch, false, None, true)
+                    self.lambda(&branch_lambda, None, None, *branch, false, LambdaKind::HandlerCase(resume_use))
                 },
                 _ => unreachable!("handler branch should be a Lambda after parsing"),
             };
-            (op_index, crate::mir::HandlerCase { effect_op, handler })
+            (op_index, HandlerCase { effect_op, handler })
         });
         cases.sort_by_key(|(op_index, _)| *op_index);
         let cases = mapvec(cases, |(_, case)| case);
 
-        self.push_instruction(Instruction::Handle { body, cases }, result_type)
+        if self.is_terminated() {
+            return Value::Unit;
+        }
+        let TypeKind::Function(body_type) = self.type_of_value(&body).kind() else {
+            unreachable!("a `handle` body is a function")
+        };
+        let capability = self.new_var(body_type.parameters[0]);
+        let mut arguments = vec![Value::Var(capability)];
+        arguments.extend(body_type.parameters[1..].iter().map(|_| Value::Unit));
+        let callee = Callee::new(body, body_type.environment().is_some());
+        let result = self.new_var(result_type);
+        let handle = Step::Handle { handle: HandleStep { result, capability, callee, arguments, cases }, unwind: None };
+        self.current_block().steps.push(handle);
+        // The body or a case may exit a handle outside of this one
+        self.check_unwinding(Some(expr), None);
+        // If the body and every case diverge, nothing follows the handle
+        if *self.types.result.maps.expr_types[&expr].follow(&self.types.bindings) == TCType::NEVER {
+            self.terminate_block(Terminator::Unreachable);
+        }
+        Value::Var(result)
     }
 
     fn reference(&mut self, reference: &cst::Reference) -> Value {
@@ -2299,13 +2477,13 @@ where
 
         // Not addressable, likely a temporary, so stack-allocate it
         let value = self.expression(rhs);
-        let slot = self.push_instruction(Instruction::slot(value), Type::POINTER);
+        let slot = self.push(Prim::StackAlloc { value, immutable: false }, Type::POINTER);
 
         // The temporary may be mutated through the reference, so we drop it from its slot
         // rather than dropping the original value
         if let Some(name) = self.context().drops().temporary(rhs) {
-            self.local_variables.insert(name, slot);
-            self.slot_locals.insert(name);
+            self.scope.local_variables.insert(name, slot);
+            self.scope.slot_locals.insert(name);
         }
         slot
     }
@@ -2313,7 +2491,7 @@ where
     /// True if `expr` denotes existing addressable storage
     fn is_addressable(&self, expr: ExprId) -> bool {
         match self.classify_lhs(expr) {
-            LhsKind::LocalVar(name) => self.slot_locals.contains(&name),
+            LhsKind::LocalVar(name) => self.scope.slot_locals.contains(&name),
             LhsKind::Annotation(inner) | LhsKind::FieldAccess(inner, _) => self.is_addressable(inner),
             LhsKind::DerefCall(_) | LhsKind::Other => false,
         }
@@ -2351,7 +2529,7 @@ where
         while let Some(inner) = element.follow(&self.types.bindings).reference_or_pointer_element(&self.types.bindings)
         {
             let inner = inner.clone();
-            pointer = self.push_instruction(Instruction::Deref(pointer), Type::POINTER);
+            pointer = self.push(Prim::Unary(UnaryOp::Deref, pointer), Type::POINTER);
             element = inner;
         }
         (element, pointer)
@@ -2362,7 +2540,7 @@ where
     fn address_of(&mut self, expr: ExprId) -> Value {
         match self.classify_lhs(expr) {
             LhsKind::LocalVar(name) => {
-                *self.local_variables.get(&name).expect("address_of: mutable local variable not found")
+                *self.scope.local_variables.get(&name).expect("address_of: mutable local variable not found")
             },
             LhsKind::DerefCall(ptr_expr) => self.expression(ptr_expr),
             LhsKind::Annotation(inner) => self.address_of(inner),
@@ -2390,25 +2568,25 @@ where
         let value = if let Some((_, op_expr)) = assignment.op {
             // Compound assignment: load current value, apply operator, then store.
             let value_type = self.compound_assign_value_type(assignment.lhs);
-            let current = self.push_instruction(Instruction::Deref(pointer), value_type.clone());
+            let current = self.push(Prim::Unary(UnaryOp::Deref, pointer), value_type);
             let rhs = self.expression(assignment.rhs);
 
             let callee = self.callee(op_expr);
-            self.emit_callee_call(op_expr, callee, vec![current, rhs], value_type)
+            self.emit_callee_call(op_expr, callee, vec![current, rhs], value_type, Some(expr))
         } else {
             let rhs = self.expression(assignment.rhs);
 
             // Overwriting a whole `shared mut` cell: copy the RHS's contents into the LHS rather than rebinding the pointer.
             let lhs_type = self.types.result.maps.expr_types[&assignment.lhs].follow(&self.types.bindings);
             match self.shared_mut_inner_layout_of(lhs_type) {
-                Some(inner_layout) => self.push_instruction(Instruction::Deref(rhs), inner_layout),
+                Some(inner_layout) => self.push(Prim::Unary(UnaryOp::Deref, rhs), inner_layout),
                 None => rhs,
             }
         };
 
         // Drop the old value only after evaluating the new one since the new value may read it
         self.run_drops_at(DropSlot::BeforeStore(expr));
-        self.push_instruction(Instruction::Store { pointer, value }, Type::UNIT);
+        self.push(Prim::Store { pointer, value }, Type::UNIT);
         Value::Unit
     }
 
@@ -2425,7 +2603,8 @@ where
 
     fn constructor(&mut self, constructor: &cst::Constructor, expr: ExprId) -> Value {
         let field_values = self.constructor_fields(constructor, expr, |this, _, field, _| this.expression(field));
-        self.make_tuple(field_values)
+        let typ = self.expr_type(expr);
+        self.push(Prim::MakeTuple(field_values), typ)
     }
 
     /// Lower each field of the constructor `expr` with `lower_field`, which is given the field's name,
@@ -2434,7 +2613,7 @@ where
         &mut self, constructor: &cst::Constructor, expr: ExprId,
         mut lower_field: impl FnMut(&mut Self, NameId, ExprId, u32) -> Value,
     ) -> Vec<Value> {
-        // We must be careful here so that we can still produce MIR even if type-checking failed
+        // We must be careful here so that we can still produce Mir even if type-checking failed
         let no_order = BTreeMap::new();
         let field_order = self.context().constructor_field_order(expr).unwrap_or(&no_order);
 
@@ -2451,12 +2630,11 @@ where
     /// Pack `values` into a tuple
     fn make_tuple(&mut self, values: Vec<Value>) -> Value {
         let tuple_type = Type::tuple(mapvec(&values, |value| self.type_of_value(value)));
-        self.push_instruction(Instruction::MakeTuple(values), tuple_type)
+        self.push(Prim::MakeTuple(values), tuple_type)
     }
 
     /// Lower the top-level definition of an impl of a trait. An impl without parameters is a global
     /// dictionary, otherwise it is a function taking the impl's parameters and returning a dictionary.
-    /// Either way the dictionary is created by [Self::impl_constructor].
     fn impl_definition(&mut self, definition: &cst::Definition, impl_info: &cst::ImplInfo) {
         let name_id = impl_info.name.local_name_id;
         let name = self.context()[name_id].clone();
@@ -2469,24 +2647,24 @@ where
             let typ = self.convert_pattern_type(definition.pattern);
             self.new_definition(id, name, generic_count, typ, |this| {
                 let dictionary = this.impl_constructor(impl_info, &[], &[]);
-                this.terminate_block(TerminatorInstruction::Result(dictionary));
+                this.terminate_block(Terminator::Result(dictionary));
             });
             return;
         };
 
-        let signature = self.lambda_signature(definition.rhs, lambda, false, true);
+        let signature = self.lambda_signature(definition.rhs, lambda, true);
         self.new_definition(id, name, generic_count, signature.function_type, |this| {
             let values = this.bind_lambda_parameters(&lambda.parameters, &signature.parameter_types);
             this.bind_own_evidence(signature.evidence_type);
             let dictionary = this.impl_constructor(impl_info, &lambda.parameters, &values);
-            this.terminate_block(TerminatorInstruction::Return(dictionary));
+            this.terminate_block(Terminator::Return(dictionary));
         });
     }
 
     /// Lower the constructor of an impl of a trait. The resulting dictionary holds each of the
     /// trait's members followed by the impl's data, which holds the `values` of the impl's `parameters`.
     /// Each method is lowered to a function taking a pointer to the impl's data as its first
-    /// parameter. See [types::ConvertTypeContext::dictionary_type].
+    /// parameter.
     fn impl_constructor(
         &mut self, impl_info: &cst::ImplInfo, parameters: &[cst::Parameter], values: &[Value],
     ) -> Value {
@@ -2509,12 +2687,13 @@ where
                 this.expression(field)
             }
         });
-        field_values.push(self.push_instruction(Instruction::MakeTuple(values.to_vec()), impl_.data_type));
-        self.make_tuple(field_values)
+        field_values.push(self.push(Prim::MakeTuple(values.to_vec()), impl_.data_type));
+        let dictionary_type = self.expr_type(expr);
+        self.push(Prim::MakeTuple(field_values), dictionary_type)
     }
 
     /// The trait an impl implements, if it is an impl of a trait. An impl of any other type is an
-    /// ordinary definition, see [type_inference::get_type::trait_impl_of].
+    /// ordinary definition.
     fn impl_trait(&self, impl_info: &cst::ImplInfo) -> Option<TraitDefinition> {
         let typ = self.types.result.maps.expr_types.get(&impl_info.constructor)?;
         typ.trait_application(&self.types.bindings, self.compiler).map(|(trait_, _)| trait_)
@@ -2527,21 +2706,21 @@ where
         let cst::Expr::Lambda(lambda) = &self.context()[expr] else {
             unreachable!("impl methods are lambdas after type inference")
         };
-        let signature = self.lambda_signature(expr, lambda, false, true);
+        let signature = self.lambda_signature(expr, lambda, true);
         let full_type = types::method_field_type(signature.function_type);
 
         // The method is generic over the generics in scope
         let id = self.get_impl_method_id(impl_.info.name, field_index);
         let generic_count = self.generics_in_scope.len() as u32;
-        self.new_isolated_definition(id, name.clone(), generic_count, full_type.clone(), |this| {
-            let data = this.push_capability_parameter(Type::POINTER);
+        self.new_isolated_definition(id, name.clone(), generic_count, full_type, |this| {
+            let data = this.push_parameter(Type::POINTER);
             this.bind_impl_parameters(data, impl_);
 
             this.bind_lambda_parameters(&lambda.parameters, &signature.parameter_types);
             this.bind_own_evidence(signature.evidence_type);
 
             let return_value = this.expression(lambda.body);
-            this.terminate_block(TerminatorInstruction::Return(return_value));
+            this.terminate_block(Terminator::Return(return_value));
         });
         self.instantiate_in_scope(id, name, full_type)
     }
@@ -2549,10 +2728,10 @@ where
     /// Bind each of an impl's parameters to the corresponding field of the impl's data, which `data`
     /// points to. A mutable parameter is copied to the stack, so each call mutates its own copy.
     fn bind_impl_parameters(&mut self, data: Value, impl_: &ImplContext) {
-        let Type::Tuple(field_types) = &impl_.data_type else { return };
+        let TypeKind::Tuple(field_types) = &impl_.data_type.kind() else { return };
 
         for (index, (parameter, field_type)) in impl_.parameters.iter().zip(field_types.iter()).enumerate() {
-            let value = self.load_field(data, &impl_.data_type, index as u32, field_type.clone());
+            let value = self.load_field(data, &impl_.data_type, index as u32, *field_type);
             self.bind_parameter(parameter, value);
         }
     }
@@ -2560,27 +2739,20 @@ where
     /// The signature of the lambda `lambda`, which is the expression `expr`. Its function type takes
     /// the evidence after its parameters if `with_evidence` is set. A handler branch's trailing
     /// `resume` parameter is a coroutine primitive: C-shaped, no evidence.
-    fn lambda_signature(
-        &self, expr: ExprId, lambda: &cst::Lambda, is_handler_branch: bool, with_evidence: bool,
-    ) -> LambdaSignature {
+    fn lambda_signature(&self, expr: ExprId, lambda: &cst::Lambda, with_evidence: bool) -> LambdaSignature {
         let tc_function_type = match self.types.result.maps.expr_types[&expr].follow(&self.types.bindings) {
             TCType::Function(tc_function_type) => tc_function_type,
             _ => unreachable!("Lambda does not have a function type"),
         };
         let own_row = self.convert_context().split_row(&tc_function_type.effects);
-        let parameter_types = mapvec(lambda.parameters.iter().enumerate(), |(i, parameter)| {
-            let parameter_type = &self.types.result.maps.pattern_types[&parameter.pattern];
-            if is_handler_branch && i + 1 == lambda.parameters.len() {
-                self.convert_context().convert_c_function_type(parameter_type)
-            } else {
-                self.convert_type(parameter_type, None)
-            }
+        let parameter_types = mapvec(&lambda.parameters, |parameter| {
+            self.convert_type(&self.types.result.maps.pattern_types[&parameter.pattern], None)
         });
         let evidence_type = self.convert_context().row_evidence_type(&own_row);
 
         let mut parameters = parameter_types.clone();
         if with_evidence {
-            parameters.push(evidence_type.clone());
+            parameters.push(evidence_type);
         }
         let function_type = self.convert_context().build_function_type(tc_function_type, parameters);
         let effects = tc_function_type.effects.clone();
@@ -2590,11 +2762,15 @@ where
     /// Push a parameter for each of a lambda's parameters and bind its pattern to it, returning each
     /// parameter. Mutable parameters are copied to the stack so they can be mutated.
     fn bind_lambda_parameters(&mut self, parameters: &[cst::Parameter], parameter_types: &[Type]) -> Vec<Value> {
-        mapvec(parameters.iter().zip(parameter_types), |(parameter, parameter_type)| {
-            let parameter_value = self.push_capability_parameter(parameter_type.clone());
-            self.bind_parameter(parameter, parameter_value);
-            parameter_value
-        })
+        let values = self.push_parameters(parameter_types);
+        self.bind_parameters(parameters, &values);
+        values
+    }
+
+    fn bind_parameters(&mut self, parameters: &[cst::Parameter], values: &[Value]) {
+        for (parameter, value) in parameters.iter().zip(values) {
+            self.bind_parameter(parameter, *value);
+        }
     }
 
     /// Bind the parameter's pattern to `value`, copying it to the stack if the parameter is mutable
@@ -2610,48 +2786,41 @@ where
 
     /// Push the evidence parameter and register the capability of each effect it holds
     fn bind_own_evidence(&mut self, evidence_type: Type) {
-        let evidence = self.push_capability_parameter(evidence_type.clone());
+        let evidence = self.push_parameter(evidence_type);
         for (index, entry) in evidence::entries(&evidence_type).iter().enumerate() {
             // A body can't distinguish between several slots for the same effect. The first is the
             // nearest handler, so that is the only one we register.
             if let EvidenceEntry::Capability { key, .. } = entry
-                && !self.capabilities.iter().any(|(previous, _)| previous == key)
+                && !self.scope.capabilities.iter().any(|(previous, _)| previous == key)
             {
                 let capability = self.lookup_slot(evidence, index);
-                self.capabilities.push((key.clone(), capability));
+                self.scope.capabilities.push((key.clone(), capability));
             }
         }
-        self.own_evidence = Some(evidence);
+        self.scope.own_evidence = Some(evidence);
     }
 
     /// Refer to the definition `id` which was created within the current scope and is generic over
     /// the same generics, instantiating it with them.
     fn instantiate_in_scope(&mut self, id: DefinitionId, name: Name, typ: Type) -> Value {
-        let value = self.make_definition_value(id, name, typ.clone());
-        if self.generics_in_scope.is_empty() {
-            value
-        } else {
-            let bindings = Arc::new(mapvec(0..self.generics_in_scope.len() as u32, |i| Type::Generic(Generic(i))));
-            self.push_instruction(Instruction::Instantiate(id, bindings), typ)
+        let value = self.make_definition_value(id, name, typ);
+        match identity_bindings(self.generics_in_scope.len() as u32) {
+            Some(bindings) => self.push(Prim::Instantiate(id, bindings), typ),
+            None => value,
         }
     }
 
-    fn quoted(&self, _quoted: &cst::Quoted) -> Value {
-        unreachable!("Should never convert a Quoted expr to mir")
-    }
-
-    fn return_(&mut self, returned_expression: ExprId, expr: ExprId) -> Value {
-        let value = self.expression(returned_expression);
+    fn return_(&mut self, return_: &cst::Return, expr: ExprId) -> Value {
+        let value = self.expression(return_.expression);
         self.run_drops_at(DropSlot::BeforeJump(expr));
-        self.terminate_block(TerminatorInstruction::Return(value));
-        // TODO: We'll need to try to filter these return blocks from
-        // matches & ifs, and potentially check for instructions after returns.
-        Value::Error
+        self.return_value(value, return_.non_local);
+        // Never used, since nothing follows the return
+        Value::Unit
     }
 
     fn extern_(&mut self, extern_: &cst::Extern, id: ExprId) -> Value {
         let typ = self.convert_context().convert_c_function_type(&self.types.result.maps.expr_types[&id]);
-        self.push_instruction(Instruction::Extern(extern_.name.clone()), typ)
+        self.push(Prim::Extern(extern_.name.clone()), typ)
     }
 
     /// Deconstructs `matched` as a tuple, binding each element to the corresponding pattern in `args`.
@@ -2660,9 +2829,9 @@ where
         if args.is_empty() {
             return;
         }
-        match self.matched_layout(matched) {
-            Type::Union(_variants) => todo!("Deconstruct union"),
-            Type::Tuple(_) => {
+        match self.matched_layout(matched).kind() {
+            TypeKind::Union(_variants) => todo!("Deconstruct union"),
+            TypeKind::Tuple(_) => {
                 for (i, argument) in args.iter().enumerate() {
                     let field = self.matched_field(matched, i as u32);
                     self.bind_pattern(*argument, field.value);
@@ -2701,7 +2870,7 @@ where
             },
             cst::Pattern::TypeAnnotation(pattern, _) => self.bind_pattern(*pattern, value),
             cst::Pattern::Or(_) => {
-                unreachable!("OR-patterns must be expanded by the decision tree compiler before MIR lowering")
+                unreachable!("OR-patterns must be expanded by the decision tree compiler before Mir lowering")
             },
             cst::Pattern::Alias(name, inner) => {
                 if let Some(origin) = self.context().name_origin(*name) {
@@ -2712,17 +2881,13 @@ where
         }
     }
 
-    fn finish(self) -> Mir {
-        Mir {
-            definitions: self.finished_functions,
-            externals: self.external,
-            preserved_op_indices: self.effect_op_indices,
-        }
-        .remove_internal_externs()
+    fn finish(self) -> FlatProgram {
+        let program = FlatProgram { definitions: self.finished_functions, externals: self.external };
+        program.remove_internal_externs()
     }
 
     /// Sets [self.generics_in_scope] to a map mapping each generic from the given type to a
-    /// `[mir::Generic]` used when translating [type_inference::types::Type]s into [crate::mir::Type]s.
+    /// [Generic] used when translating [type_inference::types::Type]s into [Type]s.
     fn set_generics_in_scope(&mut self, definition_type: &TCType) {
         use type_inference::types::Type;
         self.generics_in_scope.clear();
@@ -2801,13 +2966,13 @@ where
                 panic!("shared constructor {name} has no inner layout")
             })
         } else {
-            typ.function_return_type().cloned().unwrap_or_else(|| typ.clone())
+            typ.function_return_type().cloned().unwrap_or_else(|| typ)
         };
 
         // A single-variant enum collapses to a flat `Product` regardless of `with_field_count`.
         let with_field_count = if tag.is_some() { with_field_count } else { 0 };
 
-        let raw_union_type = payload_type.without_union_tag_hoisted(with_field_count);
+        let raw_union_type = self.unfold(&payload_type).without_union_tag_hoisted(with_field_count);
         let generic_count = self.generics_in_scope.len() as u32;
         let is_zero_arg = field_types.is_empty();
 
@@ -2822,13 +2987,13 @@ where
                 with_field_count,
             );
             if shared {
-                result = this.push_instruction(Instruction::AllocShared(result), Type::POINTER);
+                result = this.push(Prim::AllocShared(result), Type::POINTER);
             }
 
             // 0-arg constructors are globals (`Result` terminator → `is_global()` is true).
             // For shared 0-arg constructors the AllocShared lowers to a backing static in
             // the constant codegen path.
-            let terminator = if is_zero_arg { TerminatorInstruction::Result } else { TerminatorInstruction::Return };
+            let terminator = if is_zero_arg { Terminator::Result } else { Terminator::Return };
             this.terminate_block(terminator(result));
         });
     }
@@ -2842,10 +3007,7 @@ where
         raw_union_type: Option<Type>, name_id: NameId, with_field_count: usize,
     ) -> Value {
         let mut field_types = mapvec(field_types, |param| self.convert_type(&param.typ, None));
-        let mut fields = mapvec(field_types.iter().enumerate(), |(i, field_type)| {
-            self.push_parameter(field_type.clone());
-            Value::Parameter(BlockId::ENTRY_BLOCK, i as u32)
-        });
+        let mut fields = self.push_parameters(&field_types);
         // The (ignored) evidence parameter every function takes.
         if !field_types.is_empty() {
             self.push_parameter(Type::evidence(Vec::new()));
@@ -2856,31 +3018,38 @@ where
         let with_fields = fields.split_off(own_count);
         field_types.truncate(own_count);
 
-        let mut payload = self.push_instruction(Instruction::MakeTuple(fields), Type::tuple(field_types));
+        // A struct's fields are its whole value, while a variant's are one case of its union
+        let variant_type = if tag.is_none() && k == 0 { *payload_type } else { Type::tuple(field_types) };
+        let mut payload = self.push(Prim::MakeTuple(fields), variant_type);
 
         if let Some(tag) = tag {
             let raw_union_type = raw_union_type.unwrap_or_else(|| {
                 let name = self.context()[name_id].clone();
                 panic!("Failed to unwrap raw union type. Full result type is: {payload_type} for constructor {name}")
             });
-            let casted = self.push_instruction(Instruction::Transmute(payload), raw_union_type);
+            let casted = self.push(Prim::Unary(UnaryOp::Transmute, payload), raw_union_type);
             let tagged_type = if k == 0 {
-                payload_type.clone()
+                *payload_type
             } else {
-                match payload_type {
-                    Type::Tuple(outer) => outer.last().unwrap().clone(),
+                match self.unfold(payload_type).kind() {
+                    TypeKind::Tuple(outer) => *outer.last().unwrap(),
                     _ => unreachable!("hoisted union payload type must be a tuple"),
                 }
             };
-            payload = self.push_instruction(Instruction::MakeTuple(vec![Value::tag_value(tag), casted]), tagged_type);
+            payload = self.push(Prim::MakeTuple(vec![tag_value(tag), casted]), tagged_type);
         }
 
         if k > 0 {
             let mut outer = with_fields;
             outer.push(payload);
-            payload = self.push_instruction(Instruction::MakeTuple(outer), payload_type.clone());
+            payload = self.push(Prim::MakeTuple(outer), *payload_type);
         }
 
         payload
     }
+}
+
+/// A union's tag, of type [Type::tag_type()]
+fn tag_value(value: u8) -> Value {
+    Value::Integer(IntConstant::U8(value))
 }

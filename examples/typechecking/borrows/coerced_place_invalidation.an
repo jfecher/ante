@@ -1,5 +1,4 @@
-import Std.Collections.Vec.module, type, get
-import Std.Fail.type
+import Std.Collections.Vec
 
 use (_x: ref t): Unit = ()
 
@@ -41,11 +40,11 @@ sibling_field (x: mut S): Unit can Mutate 'x, Fail, Panic =
 // args: --check --no-color
 // expected exit status: 1
 // expected stderr:
-// examples/typechecking/borrows/coerced_place_invalidation.an:18:9
-// 16 |     inner = first_mut x
-// 17 |     inner := Vec.empty ()	// note: elem may be invalidated by this mutation
+// examples/typechecking/borrows/coerced_place_invalidation.an:17:9
+// 15 |     inner = first_mut x
+// 16 |     inner := Vec.empty ()	// note: elem may be invalidated by this mutation
 //    |     ---------------------
-// 18 |     use elem	// error: elem may have been invalidated by an earlier mutation
+// 17 |     use elem	// error: elem may have been invalidated by an earlier mutation
 //    |         ^^^^
 // 
 // Found 1 error and 0 warnings

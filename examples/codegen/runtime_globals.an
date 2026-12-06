@@ -1,0 +1,50 @@
+// A global which cannot be built at compile time is computed once, the first time it is used
+
+import Std.Mem.transmute
+
+effect Ask =
+    ask: fn Unit -> I32
+
+shared type Cell = value: U32
+
+flag = true
+chosen = if flag then 3 else 4
+sum = chosen * 2 + 1
+handled = handle ask () + 1 | ask () -> resume 2
+
+// Reads other globals computed at runtime
+total = sum + handled
+numbers = [chosen, sum, total]
+
+// Recursive, so it is never inlined
+make (n: U32): Cell =
+    if n == 0 then Cell 5 else make (n - 1)
+
+cell = make 3
+same = cell
+
+main () =
+    println chosen
+    println sum
+    println handled
+    println total
+    println numbers.[2]
+
+    // Each use is the same allocation
+    a: Usz = transmute cell
+    b: Usz = transmute cell
+    c: Usz = transmute same
+    println (a == b)
+    println (a == c)
+    println cell.value
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 3
+// 7
+// 3
+// 10
+// 10
+// true
+// true
+// 5

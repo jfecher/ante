@@ -17,7 +17,7 @@ pub type Row<T> = Option<Shared<Vec<T>>>;
 /// Whether an effect row being compared sits in a covariant or invariant position
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RowMode {
-    /// A position where the mir builder can adapt a wider effect set so subtyping is possible
+    /// A position where the Mir builder can adapt a wider effect set so subtyping is possible
     Coercible,
     /// Both rows must unify exactly
     Exact,
@@ -478,18 +478,28 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// bound to them. An open end bounded by a row (see [TypeChecker::effect_bounds]) may only
     /// be bound to effects from that row. Entries that are open ends themselves are skipped
     /// since they inherit the same bound, see [Self::effect_bounds_of].
+    ///
+    /// If the bound is itself open through an end with a bound of its own, as for a loop body
+    /// within another loop body, that end grows to allow the entry, within its own bound.
     fn check_effect_bound(&self, end: &Type, entries: &[Type], new_bindings: &mut TypeBindings) -> Result<(), ()> {
         let Type::Variable(id) = end.follow_two(&self.bindings, new_bindings) else { return Ok(()) };
         for bound in self.effect_bounds_of(id, new_bindings) {
-            let allowed = self.collect_effects(&bound, new_bindings);
-
             for entry in entries {
                 if let Type::Variable(_) = entry.follow_two(&self.bindings, new_bindings) {
                     continue;
                 }
+                let mut allowed = self.collect_effects(&bound, new_bindings);
+                allowed
+                    .sort_by_key(|effect| matches!(effect.follow_two(&self.bindings, new_bindings), Type::Variable(_)));
                 let matches = allowed.iter().any(|effect| {
                     let mut trial = new_bindings.clone();
-                    let matches = self.subtype(entry, effect, Variance::Invariant, RowMode::Exact, &mut trial).is_ok();
+                    let matches = match effect.follow_two(&self.bindings, &trial) {
+                        Type::Variable(open) if !self.effect_bounds_of(open, &trial).is_empty() => {
+                            let grown = [entry.clone(), self.next_variable(RowKind::Effects.variable_kind())];
+                            self.bind_row_end(RowKind::Effects, effect, &grown, &mut trial).is_ok()
+                        },
+                        _ => self.subtype(entry, effect, Variance::Invariant, RowMode::Exact, &mut trial).is_ok(),
+                    };
                     if matches {
                         *new_bindings = trial;
                     }

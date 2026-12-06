@@ -1,5 +1,4 @@
-import Std.Collections.Deque.module, type, impl
-import Std.Fail.try, assert, abort_on_fail
+import Std.Collections.Deque.module, impl
 
 main () =
     abort_on_fail do

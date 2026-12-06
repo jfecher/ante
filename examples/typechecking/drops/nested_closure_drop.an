@@ -1,0 +1,12 @@
+// Dropping a closure drops each closure it captured, however deeply they are nested.
+// The search for each `Drop` impl is not cut short since every environment is smaller
+// than the closure holding it.
+wrap (f: fn Unit [env] -> String) = move fn () -> f ()
+
+constant (s: String) = move fn () -> clone s
+
+main () =
+    nested = wrap (wrap (wrap (wrap (wrap (wrap (wrap (wrap (wrap (wrap (constant "x"))))))))))
+    println (nested ())
+
+// args: --check --no-color

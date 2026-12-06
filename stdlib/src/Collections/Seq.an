@@ -1,7 +1,7 @@
 import Std.C.malloc, realloc, memcpy, free
 import Std.Mem.Type, null
 
-export Seq, empty, of, with_capacity, push, pop, remove_last, get, get_copied, clone_seq, drop_seq, print_seq, stream_seq, eq_seq, cmp_seq
+export Seq, empty, of, with_capacity, push, pop, remove_last, get, get_copied, clone_seq, drop_seq, print_seq, stream_seq, eq_seq, cmp_seq, extract_seq
 
 /// A persistent, contiguous, and growable sequence of elements.
 /// Performance is meant to be comparable to a mutable Vec.
@@ -189,11 +189,17 @@ get_copied (seq: ref Seq t) (index: U32) {Copy t}: Maybe t =
     | Some x -> Some x.*
     | None -> None
 
-get (seq: read Seq t) (index: U32): Maybe (read t) =
+get (seq: imm Seq t) (index: U32): Maybe (imm! t) =
     if index < seq.len then
         elem = offset seq.data.elements (Usz index)
         Some (ptr_to_ref elem)
     else None
+
+impl extract_seq: Extract (ref 's Seq t) U32 (ref (imm 's!) t) Panic with
+    (.[]) seq index =
+        match get seq index
+        | Some elem -> elem
+        | None -> panic "Seq index out of bounds"
 
 // Paper cut #2: Copy t
 impl print_seq {p: Display t e} {Copy t}: Display (Seq t) e with

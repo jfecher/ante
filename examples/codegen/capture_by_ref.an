@@ -1,3 +1,13 @@
+// A closure copies a reference it captures instead of borrowing the variable holding
+// it, so it may outlive that variable as long as what it refers to is still alive
+adder (n: ref I32) = fn (m: I32) -> n.* + m
+
+sum_with (n: ref I32) (m: I32): I32 = n.* + m
+
+section (n: ref I32) = sum_with n _
+
+nested (n: ref I32) = fn () -> fn (m: I32) -> n.* * m
+
 main () =
     var x = 0
 
@@ -10,8 +20,24 @@ main () =
     // After the closure runs, x should be 5
     println x
 
+    // A local closure captures a `var` it assigns by reference
+    var z = 0
+    assign () =
+        z := 5
+    assign ()
+    println z
+
+    base = 10
+    add = adder base
+    add_section = section base
+    scale = nested base
+    times = scale ()
+    println (add 5, add_section 1, times 6)
+
 // args: --delete-binary --no-color
 // expected stdout:
 // 5
 // 5
+// 5
+// 15, 11, 60
 

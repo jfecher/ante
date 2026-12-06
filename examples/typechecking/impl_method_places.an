@@ -7,7 +7,7 @@ trait Keep c =
     keep: fn (ref c) -> ref! I32
 
 trait Mutator c =
-    bump: fn (read c) -> Unit
+    bump: fn (imm c) -> Unit
 
 trait Each c =
     each: fn (ref c) (fn (ref I32) -> Unit) -> Unit
@@ -70,7 +70,7 @@ impl drop_holder: Drop Holder pure with
 // 
 // examples/typechecking/impl_method_places.an:30:15
 // 29 | impl mutate_read: Mutator Holder with
-//    |     // error: Cannot assign through a value of type read '_.x I32, a mut reference is required
+//    |     // error: Cannot assign through a value of type imm '_.x I32, a mut reference is required
 // 30 |     bump h = h.x := 9
 //    |               ^^
 // 

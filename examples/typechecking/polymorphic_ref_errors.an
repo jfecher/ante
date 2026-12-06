@@ -1,5 +1,3 @@
-import Std.Collections.Vec.get
-import Std.Fail.type
 import Std.Collections.Vec
 
 // A polymorphic reference may be read-only so it can't be mutated
@@ -28,43 +26,43 @@ main () =
     either = if true then ref x else ref y
     either.* := 4
 
-    // `read` is never mutable
-    use_mut (read y)
+    // `imm` is never mutable
+    use_mut (imm y)
 
 // args: --check --no-color
 // expected exit status: 1
 // expected stderr:
-// examples/typechecking/polymorphic_ref_errors.an:7:5
-// 6 | set_poly (r: ref 'p I32): Unit =
-// 7 |     r.* := 1	// error: Cannot assign to r, declare it with var to make it mutable
+// examples/typechecking/polymorphic_ref_errors.an:5:5
+// 4 | set_poly (r: ref 'p I32): Unit =
+// 5 |     r.* := 1	// error: Cannot assign to r, declare it with var to make it mutable
 //   |     ^
 // 
-// examples/typechecking/polymorphic_ref_errors.an:10:38
-//  9 | // Nor can it be made mutable
+// examples/typechecking/polymorphic_ref_errors.an:8:38
+//  7 | // Nor can it be made mutable
 //    | // error: The body of this function has type ref 'p I32 but it is expected to return mut 'p I32
-// 10 | to_mut (r: ref 'p I32): mut 'p I32 = r
+//  8 | to_mut (r: ref 'p I32): mut 'p I32 = r
 //    |                                      ^
 // 
-// examples/typechecking/polymorphic_ref_errors.an:17:5
-// 16 |     v = Vec.of [1, 2]
+// examples/typechecking/polymorphic_ref_errors.an:15:5
+// 14 |     v = Vec.of [1, 2]
 //    |     // error: Cannot assign through a value of type ref 'v! _, a mut reference is required
-// 17 |     get v 0 := 5
+// 15 |     get v 0 := 5
 //    |     ^^^^^^^
 // 
-// examples/typechecking/polymorphic_ref_errors.an:25:5
-// 24 |     rx = ref x
-// 25 |     rx.* := 3	// error: Cannot assign to rx, declare it with var to make it mutable
+// examples/typechecking/polymorphic_ref_errors.an:23:5
+// 22 |     rx = ref x
+// 23 |     rx.* := 3	// error: Cannot assign to rx, declare it with var to make it mutable
 //    |     ^^
 // 
-// examples/typechecking/polymorphic_ref_errors.an:29:5
-// 28 |     either = if true then ref x else ref y
-// 29 |     either.* := 4	// error: Cannot assign to either, declare it with var to make it mutable
+// examples/typechecking/polymorphic_ref_errors.an:27:5
+// 26 |     either = if true then ref x else ref y
+// 27 |     either.* := 4	// error: Cannot assign to either, declare it with var to make it mutable
 //    |     ^^^^^^
 // 
-// examples/typechecking/polymorphic_ref_errors.an:32:14
-// 31 |     // `read` is never mutable
-// 32 |     use_mut (read y)	// error: Argument 1 has type read 'y I32 but mut I32 was expected
-//    |              ^^^^^^
+// examples/typechecking/polymorphic_ref_errors.an:30:14
+// 29 |     // `imm` is never mutable
+// 30 |     use_mut (imm y)	// error: Argument 1 has type imm 'y I32 but mut I32 was expected
+//    |              ^^^^^
 // 
 // Found 6 errors and 0 warnings
 

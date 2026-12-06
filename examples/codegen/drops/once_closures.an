@@ -19,6 +19,17 @@ call_twice (f: fn Unit [env] -> Unit can e) {Drop env e}: Unit can e =
 call_if (run: Bool) (f: once fn Unit [env] -> Unit can e) {Drop env e}: Unit can e =
     if run then f ()
 
+// A capture moved before a `return` makes the closure a `once fn` as well
+returns_early (r: R) (s: R) (early: Bool): Unit can Print =
+    f = move fn () ->
+        if early then
+            take r
+            return ()
+        show s
+    f ()
+
+make (r: R) = move fn () -> println "show ${r.x}"
+
 main () =
     a = R 1
     takes = move fn () -> take a
@@ -51,6 +62,10 @@ main () =
     shows_g = move fn () -> show g
     call_once shows_g
 
+    // A `fn` which is not a variable is given where a `once fn` is expected by evaluating it
+    // once, then wrapping it in a `once fn` which calls and drops it
+    call_once (make (R 14))
+
     // A closure within a value of a generic type is dropped along with it
     h = R 8
     _held = Maybe.Some (move fn () -> show h)
@@ -58,6 +73,9 @@ main () =
     // A closure called where it is written is a `once fn` if it moves what it captured
     i = R 9
     (move fn () -> take i) ()
+
+    returns_early (R 10) (R 11) true
+    returns_early (R 12) (R 13) false
     println "end"
 
 // args: --delete-binary --no-color
@@ -77,8 +95,16 @@ main () =
 // not called
 // show 7
 // drop 7
+// show 14
+// drop 14
 // take 9
 // drop 9
+// take 10
+// drop 10
+// drop 11
+// show 13
+// drop 13
+// drop 12
 // end
 // drop 8
 // drop 3

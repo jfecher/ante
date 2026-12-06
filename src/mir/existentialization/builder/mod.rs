@@ -4,18 +4,24 @@
 //! - `layout`: the layouts of dynamic types, computed from the type infos in scope
 //! - `type_info`: type infos and ids of types, and the type info tables passed to callees
 //! - `storage`: stack slots, loads, stores, and converting values to and from addresses
-//! - `calls`: both calling conventions, see [super::convention]
+//! - `calls`: both calling conventions
 //!
-//! Layout arithmetic and stack slots only depend on the type infos, so they go in the entry
-//! block's prologue. Each slot is then allocated once per call rather than once per loop iteration.
+//! Layout arithmetic and stack slots only depend on the type infos, so they go in the prologue
+//! at the start of the function. Each slot is then allocated once per call rather than once per
+//! loop iteration.
 
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::mir::{
-    BlockId, Definition, DefinitionId, Instruction, InstructionId, Name, Type, Value,
-    existentialization::{Shared, convention::TypeInfoTable, types},
+use crate::{
+    iterator_extensions::mapvec,
+    mir::{
+        ContId, Definition, DefinitionId, DefinitionKind, Expr, ExprId, Prim, Type, Value, Var,
+        edit::{self, Binding},
+        existentialization::{Shared, convention::TypeInfoTable},
+    },
+    parser::cst::Name,
 };
 
 mod arithmetic;
@@ -32,8 +38,16 @@ use layout::Layout;
 pub(super) struct FunctionBuilder<'a> {
     pub(super) shared: &'a Shared<'a>,
     pub(super) function: Definition,
-    pub(super) block: BlockId,
-    prologue: Vec<InstructionId>,
+
+    /// The bindings of the run of straight-line code being built, in order
+    pending: Vec<Binding>,
+
+    /// Identifies the run being built. A value stored during one run may not have been stored
+    /// when another runs.
+    run: u32,
+    runs: u32,
+
+    prologue: Vec<(Var, Prim)>,
 
     /// The generics in scope with a type info, in the order they are held by `table`
     needed: &'a [u32],
@@ -51,7 +65,7 @@ pub(super) struct FunctionBuilder<'a> {
 struct ScopeTable<'a> {
     pointer: Value,
 
-    /// The types whose precomputed layouts the table holds, see [TypeInfoTable]
+    /// The types whose precomputed layouts the table holds
     keys: &'a [Type],
 
     layout: TypeInfoTable,
@@ -81,11 +95,11 @@ struct Caches {
     /// Values loaded from storage which is never written again, mapped to that storage
     addresses: FxHashMap<Value, Value>,
 
-    /// Where each static value was spilled within each block
-    spills: FxHashMap<(BlockId, Value), Value>,
+    /// Where each static value was spilled within each run, or within the prologue
+    spills: FxHashMap<(Option<u32>, Value), Value>,
 
     /// The result of each arithmetic operation in the prologue, keyed by its operation and operands
-    arithmetic: FxHashMap<(std::mem::Discriminant<Instruction>, Value, Value), Value>,
+    arithmetic: FxHashMap<(arithmetic::Operator, Value, Value), Value>,
 
     null: Option<Value>,
 }
@@ -93,18 +107,22 @@ struct Caches {
 /// Where an instruction is emitted
 #[derive(Debug, Clone, Copy)]
 enum At {
-    /// The end of the current block
-    Block,
+    /// The end of the current run
+    Run,
     /// The prologue, which runs once per call
     Prologue,
 }
 
 impl<'a> FunctionBuilder<'a> {
-    pub(super) fn new(shared: &'a Shared<'a>, name: Name, id: DefinitionId, typ: Type, needed: &'a [u32]) -> Self {
+    pub(super) fn new(
+        shared: &'a Shared<'a>, name: Name, id: DefinitionId, kind: DefinitionKind, typ: Type, needed: &'a [u32],
+    ) -> Self {
         Self {
             shared,
-            function: Definition::new(name, id, 0, typ),
-            block: BlockId::ENTRY_BLOCK,
+            function: Definition::new(name, id, kind, 0, typ),
+            pending: Vec::new(),
+            run: 0,
+            runs: 1,
             prologue: Vec::new(),
             needed,
             table: None,
@@ -117,7 +135,7 @@ impl<'a> FunctionBuilder<'a> {
     /// layouts of `keys` too
     pub(super) fn set_metadata(&mut self, pointer: Value, keys: &'a [Type]) {
         let layout = self.shared.types.table(self.needed.len(), keys);
-        let key_indices = keys.iter().enumerate().map(|(index, key)| (key.clone(), index)).collect();
+        let key_indices = keys.iter().enumerate().map(|(index, key)| (*key, index)).collect();
         self.table = Some(ScopeTable { pointer, keys, layout, key_indices, reads: Default::default() });
     }
 
@@ -126,74 +144,100 @@ impl<'a> FunctionBuilder<'a> {
         self.ssa_aggregates = true;
     }
 
-    /// See [types::indirect]
+    /// True if a value of this type needs to be behind a pointer
     pub(super) fn indirect(&self, typ: &Type) -> bool {
-        types::indirect(typ, self.ssa_aggregates)
+        self.shared.types.indirect(typ, self.ssa_aggregates)
     }
 
     pub(super) fn push_parameter(&mut self, typ: Type) -> Value {
-        let parameters = &mut self.function.blocks[BlockId::ENTRY_BLOCK].parameter_types;
-        parameters.push(typ);
-        Value::Parameter(BlockId::ENTRY_BLOCK, parameters.len() as u32 - 1)
+        let parameter = self.function.new_var(typ);
+        self.function.parameters.push(parameter);
+        Value::Var(parameter)
     }
 
-    /// Finish the function, placing the prologue at the start of its entry block
-    pub(super) fn finish(mut self) -> Definition {
-        self.remove_unused_prologue();
-        let entry = &mut self.function.blocks[BlockId::ENTRY_BLOCK].instructions;
-        self.prologue.append(entry);
-        *entry = self.prologue;
+    /// Starts a run of straight-line code
+    pub(super) fn start_run(&mut self) {
+        self.run = self.runs;
+        self.runs += 1;
+    }
+
+    /// Ends the current run with the given expression, returning the one which runs all of it
+    pub(super) fn end_run(&mut self, end: Expr) -> ExprId {
+        let end = self.function.push(end);
+        let pending = std::mem::take(&mut self.pending);
+        self.function.prepend(pending, end)
+    }
+
+    /// Finish a function whose only run returns the given result
+    pub(super) fn finish_returning(mut self, result: Value) -> Definition {
+        let body = self.end_run(Expr::Jump { cont: ContId::RETURN, arguments: vec![result] });
+        self.finish(body)
+    }
+
+    /// Finish the function, placing the prologue before its body
+    pub(super) fn finish(mut self, body: ExprId) -> Definition {
+        assert!(self.pending.is_empty(), "the last run was never ended");
+        self.remove_unused_prologue(body);
+        let prologue = mapvec(std::mem::take(&mut self.prologue), |(var, value)| Binding::Let(var, value));
+        self.function.body = self.function.prepend(prologue, body);
         self.function
     }
 
     /// Layouts are computed eagerly, so drop the parts of them nothing ended up using
-    fn remove_unused_prologue(&mut self) {
+    fn remove_unused_prologue(&mut self, body: ExprId) {
         if self.prologue.is_empty() {
             return;
         }
         let mut used = FxHashSet::default();
-        for block in self.function.blocks.values() {
-            for id in &block.instructions {
-                self.function.instructions[*id].for_each_value(|value| _ = used.insert(*value));
+        let mark = |value: &Value, used: &mut FxHashSet<Var>| {
+            if let Value::Var(var) = value {
+                used.insert(*var);
             }
-            if let Some(terminator) = &block.terminator {
-                terminator.for_each_value(|value| _ = used.insert(*value));
-            }
+        };
+        for expr in self.function.exprs_within(body) {
+            self.function.exprs[expr].for_each_value(|value| mark(value, &mut used));
         }
         let mut kept = Vec::with_capacity(self.prologue.len());
-        for id in self.prologue.iter().rev() {
-            let instruction = &self.function.instructions[*id];
-            let pure = !matches!(
-                instruction,
-                Instruction::Store { .. } | Instruction::Call { .. } | Instruction::MemCopy { .. }
-            );
-            if pure && !used.contains(&Value::InstructionResult(*id)) {
+        for (var, value) in std::mem::take(&mut self.prologue).into_iter().rev() {
+            let pure = !matches!(value, Prim::Store { .. } | Prim::MemCopy { .. });
+            if pure && !used.contains(&var) {
                 continue;
             }
-            instruction.for_each_value(|value| _ = used.insert(*value));
-            kept.push(*id);
+            value.for_each_value(|value| mark(value, &mut used));
+            kept.push((var, value));
         }
         kept.reverse();
         self.prologue = kept;
     }
 
-    /// Emit an instruction into the current block
-    pub(super) fn emit(&mut self, instruction: Instruction, typ: Type) -> Value {
-        self.emit_at(At::Block, instruction, typ)
+    /// Emit a primitive into the current run
+    pub(super) fn emit(&mut self, value: Prim, typ: Type) -> Value {
+        self.emit_at(At::Run, value, typ)
     }
 
-    /// Emit an instruction into the prologue, which runs once per call
-    pub(super) fn emit_prologue(&mut self, instruction: Instruction, typ: Type) -> Value {
-        self.emit_at(At::Prologue, instruction, typ)
+    /// Emit a primitive into the prologue, which runs once per call
+    pub(super) fn emit_prologue(&mut self, value: Prim, typ: Type) -> Value {
+        self.emit_at(At::Prologue, value, typ)
     }
 
-    fn emit_at(&mut self, at: At, instruction: Instruction, typ: Type) -> Value {
-        let id = self.function.instructions.push(instruction);
-        self.function.instruction_result_types.push_existing(id, typ);
+    fn emit_at(&mut self, at: At, value: Prim, typ: Type) -> Value {
         match at {
-            At::Block => self.function.blocks[self.block].instructions.push(id),
-            At::Prologue => self.prologue.push(id),
+            At::Run => edit::bind(&mut self.function, &mut self.pending, typ, value),
+            At::Prologue => {
+                let var = self.function.new_var(typ);
+                self.prologue.push((var, value));
+                Value::Var(var)
+            },
         }
-        Value::InstructionResult(id)
+    }
+
+    /// Emit a call into the current run
+    pub(super) fn call(&mut self, function: Value, arguments: Vec<Value>, typ: Type) -> Value {
+        edit::call(&mut self.function, &mut self.pending, typ, function, arguments)
+    }
+
+    /// Emit a call to malloc into the current run
+    pub(super) fn malloc(&mut self, size: Value) -> Value {
+        edit::malloc(&mut self.function, &mut self.pending, size)
     }
 }

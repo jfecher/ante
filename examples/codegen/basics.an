@@ -1,0 +1,27 @@
+fib n =
+    if n < 2 then n
+    else fib (n - 2) + fib (n - 1)
+
+main () =
+    println (true and true or false and false)
+
+    a = "你好"
+    println (a ++ "，世界")
+
+    name = "world"
+    n: I32 = 42
+    println "hello, ${name}! n=${n}"
+    f32: F32 = 1.25f
+    f64: F64 = -2.5
+    println "f32=${f32}, f64=${f64}"
+
+    println (fib 10)
+
+// args: --delete-binary --no-color
+// expected stdout:
+// true
+// 你好，世界
+// hello, world! n=42
+// f32=1.2500, f64=-2.5000
+// 55
+

@@ -1,5 +1,5 @@
-// Globals built by generic constructors. Existentialization computes these at each use rather
-// than folding them to constants.
+// Globals built by generic constructors. Existentialization folds the ones built by calling a
+// constructor to constants, and computes one naming a generic value such as None at each use.
 
 type Wrapper a = inner: a
 

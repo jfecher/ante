@@ -13,8 +13,9 @@ or_default (default: Tag) (f: once fn Unit => Tag can Fail, Print): Tag can Prin
     | fail () -> default
 
 fails (): Tag can Fail, Print =
-    // A value on the stack of a computation which is not resumed is leaked
-    _leaked = Tag 1
+    // A value on the stack of a computation which is not resumed is dropped as it unwinds,
+    // after the branch which ended it has run
+    _unwound = Tag 1
     fail ()
 
 main () =
@@ -37,6 +38,7 @@ main () =
 // expected stdout:
 // drop 2
 // succeeded
+// drop 1
 // failed
 // drop 5
 // body

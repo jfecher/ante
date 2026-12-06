@@ -1,0 +1,57 @@
+effect Ask =
+    ask: fn Unit -> I32
+
+effect Abort =
+    abort: fn I32 -> Unit
+
+effect Note =
+    note: fn I32 -> Unit
+
+type Tag = id: I32
+
+impl drop_tag: Drop Tag Print with
+    drop tag =
+        print "drop "
+        println tag.id
+
+use_it (): I32 can Ask = ask () + 1
+
+// `resume` is called directly in its branch as far as the language is concerned, even though
+// the body of each nested `handle` is compiled to a closure
+in_body (n: I32): I32 can Print =
+    _t = Tag n
+    handle use_it ()
+    | ask () ->
+        handle
+            if n == 0 then abort 5
+            resume n
+        | abort v -> v
+
+not_in_tail (n: I32): I32 =
+    handle use_it ()
+    | ask () ->
+        r = handle resume n | note _ -> 0
+        r * 10
+
+twice_nested (n: I32): I32 =
+    handle use_it ()
+    | ask () ->
+        handle
+            handle resume n
+            | note _ -> 0
+        | abort _ -> 0
+
+main () =
+    println (in_body 1)
+    println (in_body 0)
+    println (not_in_tail 4)
+    println (twice_nested 6)
+
+// args: --delete-binary --no-color
+// expected stdout:
+// drop 1
+// 2
+// drop 0
+// 5
+// 50
+// 7

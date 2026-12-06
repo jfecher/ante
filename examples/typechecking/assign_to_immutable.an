@@ -7,6 +7,9 @@ top_level = 0
 mutate_top () =
     top_level := 1
 
+non_lvalue () =
+    [1, 2] := [3, 4]
+
 main () =
     y = 32
     y += 1
@@ -31,10 +34,16 @@ main () =
 //  8 |     top_level := 1
 //    |     ^^^^^^^^^
 // 
-// examples/typechecking/assign_to_immutable.an:12:5
-// 11 |     y = 32
-// 12 |     y += 1	// error: Cannot assign to y, declare it with var to make it mutable
+// examples/typechecking/assign_to_immutable.an:11:5
+// 10 | non_lvalue () =
+//    |     // error: Cannot assign to lvalue, declare it as a mutable variable first with var
+// 11 |     [1, 2] := [3, 4]
+//    |     ^^^^^^
+// 
+// examples/typechecking/assign_to_immutable.an:15:5
+// 14 |     y = 32
+// 15 |     y += 1	// error: Cannot assign to y, declare it with var to make it mutable
 //    |     ^
 // 
-// Found 4 errors and 0 warnings
+// Found 5 errors and 0 warnings
 

@@ -17,7 +17,7 @@ use crate::{
     },
     shared_arc::Shared,
     type_inference::{
-        ImplState, Locateable, TypeChecker, Variance,
+        CurrentFunction, ImplState, Locateable, TypeChecker, Variance,
         errors::TypeErrorKind,
         get_type::{get_partial_type, implicit_result_omitted_type_args, try_get_generalized_type},
         kinds::Kind,
@@ -206,11 +206,15 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             Expr::Chain(chain) => self.infer_chain(chain, expected),
             Expr::Return(return_) => {
                 self.check_return(return_.expression, id);
-                if self.in_loop_part {
-                    self.perform_early_return(return_.expression, id);
+                if return_.non_local {
+                    self.perform_non_local_return(id);
+                    if let Some(loop_part) = self.loop_part {
+                        self.capture_for_loop_return(loop_part);
+                    }
                 }
                 Type::NEVER
             },
+            Expr::ReturnPoint(point) => self.infer_return_point(point, expected, id),
             Expr::Assignment(assignment) => self.infer_assignment(assignment),
             Expr::Error => match previous_type {
                 Some(typ) => {
@@ -695,7 +699,13 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// Will error if passed a builtin type
     fn check_builtin(&mut self, builtin: Builtin, locator: impl Locateable) -> Type {
         match builtin {
-            Builtin::Unit | Builtin::Char | Builtin::Bool | Builtin::Ptr | Builtin::Array | Builtin::Never => {
+            Builtin::Unit
+            | Builtin::Char
+            | Builtin::Bool
+            | Builtin::Ptr
+            | Builtin::Array
+            | Builtin::Never
+            | Builtin::NonLocalReturn => {
                 let name = Arc::new(builtin.to_string());
                 let location = locator.locate(self);
                 let (actual, expected) = (NameKind::Type, NameKind::Value);
@@ -751,6 +761,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         };
         Shared::make_mut(&mut expected_function_type).return_type = actual_return_type.clone();
 
+        let first_coerce_variable = self.next_type_variable_id.get();
         // This coerce covers inserting any necessary implicit arguments to this function call
         self.coerce(
             &actual_function_type,
@@ -760,6 +771,15 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             TypeErrorKind::Callee,
         );
         self.request_temporary_impls(call.function, false);
+        // Matching the callee against the expected function type leaves the call's row open
+        // through a fresh end only that row holds. Left open, each call would add an end to the
+        // row of the function it is in, which every drop there then unifies against.
+        let callee_effects = self.unbound_effect_variables(&actual_function_type);
+        for id in self.unbound_effect_variables(&effects_var) {
+            if id.0 >= first_coerce_variable && !callee_effects.contains(&id) {
+                self.try_default_effect_to_pure(id, call_expr.locate(self));
+            }
+        }
 
         // FIXME: This is a hack. Type inference benefits if we can push down more expected types by
         // binding the return, which can affect argument types, but it can also lead to coercion errors.
@@ -775,6 +795,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         // Infer the arguments. For `+ - * / %`, allow auto-deref of operands.
         let deref_operands = self.is_arithmetic_operator(call.function);
         let mut explicit_implicits = Vec::new();
+        let mut index_collection = None;
         for (index, (arg, expected_arg_type)) in call.arguments.iter().zip(expected_parameter_types).enumerate() {
             let kind = TypeErrorKind::CallArgument { index };
             if index > 0 && matches!(self.follow_type(&expected_arg_type.typ), Type::Function(_)) {
@@ -784,7 +805,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 // Already inferred to resolve the callee, inferring it again would repeat its side effects
                 Some((first, typ)) if *first == arg.expr => typ.clone(),
                 // TODO: Remove hack for Extract/Insert
-                _ if index_method.is_some() && index == 0 => {
+                _ if index_method.is_some() && index <= 1 => {
                     let hint = self.next_type_variable();
                     self.infer_expr(arg.expr, &hint)
                 },
@@ -792,7 +813,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             };
             let actual = match index_method {
                 Some(method) if index == 0 => {
+                    index_collection = Some(expected_arg_type.typ.clone());
                     self.check_index_collection(arg.expr, actual, method, &expected_arg_type.typ)
+                },
+                Some(method) if index == 1 && index_collection.is_some() => {
+                    let collection = index_collection.take().unwrap();
+                    self.check_index_argument(arg.expr, actual, method, &collection, &expected_arg_type.typ)
                 },
                 _ => self.coerce_argument(arg.expr, actual, &expected_arg_type.typ, kind, deref_operands),
             };
@@ -800,6 +826,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 explicit_implicits.push((expected_arg_type.typ, actual));
             }
         }
+        self.request_in_flight_impls(call.arguments.iter().map(|argument| argument.expr));
 
         // FIXME: Another related hack. Try to bind the return type now, this time if it has no unbound
         // type variables. Doing so results in some better results when resolving implicits early below.
@@ -862,9 +889,41 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         self.coerce(&actual, expected, collection, None, kind)
     }
 
+    /// Check the index of an index call, which was already inferred to have the actual type. Impls
+    /// like the one for HashMap take their key by reference, so the index is borrowed when only
+    /// such an impl exists for the collection.
+    fn check_index_argument(
+        &mut self, index: ExprId, actual: Type, method: TraitMember, collection: &Type, expected: &Type,
+    ) -> Type {
+        let kind = TypeErrorKind::CallArgument { index: 1 };
+
+        if actual.reference_element(&self.bindings).is_none() && self.is_concrete_type_or_numeric_typevar(&actual) {
+            let reference = self.reference_type(ReferenceKind::Ref, self.next_variable(Kind::Place), actual.clone());
+            if !self.index_impl_exists_for(method, collection, &actual)
+                && self.index_impl_exists_for(method, collection, &reference)
+            {
+                let actual = self.coerce(&actual, &reference, index, None, kind.clone());
+                self.unify(&reference, expected, kind, index);
+                return actual;
+            }
+        }
+        self.coerce(&actual, expected, index, None, kind)
+    }
+
     /// Whether an impl of the trait of index method `method` could exist for `collection`
     fn index_impl_exists(&mut self, method: TraitMember, collection: &Type) -> bool {
         let trait_type = self.trait_type((method.trait_type_name(), method.generic_count as usize), collection.clone());
+        self.implicit_candidate_exists(&trait_type)
+    }
+
+    /// Whether an impl of the given index method's trait could exist for the collection with this
+    /// index
+    fn index_impl_exists_for(&mut self, method: TraitMember, collection: &Type, index: &Type) -> bool {
+        let mut trait_type =
+            self.trait_type((method.trait_type_name(), method.generic_count as usize), collection.clone());
+        if let Type::Application(_, args) = &mut trait_type {
+            Shared::make_mut(args)[1] = index.clone();
+        }
         self.implicit_candidate_exists(&trait_type)
     }
 
@@ -992,11 +1051,17 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         };
 
         // Remember the return type so that it can be checked by `return` statements
-        let old_return_type = self.function_return_type.clone();
+        let old_function = self.current_function.clone();
         if !lambda.returns_from_enclosing_function() {
-            self.function_return_type = Some(function_type.return_type.clone());
+            let return_type = function_type.return_type.clone();
+            self.current_function = Some(CurrentFunction { return_type, lambda: expr, self_name });
         }
-        let old_in_loop_part = std::mem::replace(&mut self.in_loop_part, lambda.is_loop_part());
+        let loop_part = match lambda.kind {
+            cst::LambdaKind::Function => None,
+            cst::LambdaKind::Handle => self.loop_part,
+            cst::LambdaKind::ForBody | cst::LambdaKind::WhileCondition | cst::LambdaKind::WhileBody => Some(expr),
+        };
+        let old_loop_part = std::mem::replace(&mut self.loop_part, loop_part);
         let old_effect_row = std::mem::replace(&mut self.current_effect_row, function_type.effects.clone());
         let old_deferred_effects = std::mem::take(&mut self.deferred_effects);
 
@@ -1043,17 +1108,27 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let kind = match lambda.kind {
             cst::LambdaKind::ForBody | cst::LambdaKind::WhileBody => TypeErrorKind::LoopBody,
             cst::LambdaKind::WhileCondition => TypeErrorKind::Condition,
-            cst::LambdaKind::Function | cst::LambdaKind::LoopReturnHandler => TypeErrorKind::FunctionBody,
+            cst::LambdaKind::Function | cst::LambdaKind::Handle => TypeErrorKind::FunctionBody,
         };
-        self.check_expr(lambda.body, &return_type, kind);
+        if lambda.kind == cst::LambdaKind::Handle {
+            // The body and each branch of a handle are branches of its result, so one that diverges
+            // shouldn't decide the type of the others
+            let hint = self.branch_hint(&return_type);
+            let body_type = self.infer_expr(lambda.body, &hint);
+            if !self.diverges(&body_type) {
+                self.check_inferred(&body_type, &return_type, lambda.body, kind);
+            }
+        } else {
+            self.check_expr(lambda.body, &return_type, kind);
+        }
 
-        self.function_return_type = old_return_type;
-        self.in_loop_part = old_in_loop_part;
+        self.current_function = old_function;
+        self.loop_part = old_loop_part;
         self.current_effect_row = old_effect_row;
         let deferred_effects = std::mem::replace(&mut self.deferred_effects, old_deferred_effects);
 
         let delayed = self.pop_implicits_scope();
-        self.discharge_effects(deferred_effects, &function_type, expr, delayed);
+        let delayed_effects = self.discharge_effects(deferred_effects, &function_type, expr, delayed);
 
         // pop_implicits_scope modifies the function by inserting implicit arguments, we need
         // to check captures only after that step in case any of those arguments are captured.
@@ -1063,7 +1138,15 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             let implicits_in_scope = self.collect_implicits_in_scope();
             if let Some(scope) = self.implicits.last_mut() {
                 let environment = function_type.environment.clone();
-                scope.push_deferred_closure_check(expr, environment, self_name, lambda.is_move, implicits_in_scope);
+                let effects = (!delayed_effects.is_empty()).then(|| (delayed_effects, function_type.clone()));
+                scope.push_deferred_closure_check(
+                    expr,
+                    environment,
+                    self_name,
+                    lambda.is_move,
+                    implicits_in_scope,
+                    effects,
+                );
             }
         } else {
             self.check_for_closure(expr, &function_type.environment, self_name, lambda.is_move, &[]);
@@ -1322,7 +1405,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         }
 
         // Map each field name to its index in the type's declaration order.
-        // This is used when lowering to MIR when structs are converted into tuples.
+        // This is used when lowering to Mir when structs are converted into tuples.
         let mut field_order = BTreeMap::new();
         let field_types = match impl_ {
             Some(_) => self.impl_member_types(&typ),
@@ -1331,6 +1414,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let owner = self.field_owner(&typ);
         let methods = impl_.map_or_else(Default::default, |(_, trait_)| trait_.method_flags(self.compiler));
 
+        self.request_in_flight_impls(constructor.fields.iter().map(|(_, field)| *field));
         for (name, expr) in &constructor.fields {
             let name_string = &self.current_context()[*name];
             let field = field_types.get(name_string).cloned();
@@ -1433,6 +1517,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
         let mut handled_effect: Option<Type> = None;
 
+        // Decided by the borrow checker once the effects of this handle are known. Until then this
+        // is a row with an open end, as for a reference, so the type is known apart from its
+        // places.
+        let resume_places_end = self.next_variable(Kind::Place);
+        let resume_places = Type::places(&[resume_places_end.clone()], &self.bindings, &TypeBindings::default());
+
         // The effects each branch performs
         let mut branch_rows = Vec::with_capacity(handle.cases.len());
 
@@ -1467,12 +1557,11 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 },
             }
 
-            // resume is a closure capturing its environment by reference.
-            // The coroutine lowering pass supplies a closure with an env pointing to `(coro, handlers..)`.
+            // resume owns the rest of the handled computation, so calling it uses it up
             let resume_type = Type::Function(Shared::new(FunctionType {
-                once: Type::MANY,
+                once: Type::ONCE,
                 parameters: vec![ParameterType::explicit(r)],
-                environment: Type::Primitive(types::PrimitiveType::ResumeEnv),
+                environment: Type::resume_env(resume_places.clone()),
                 return_type: result_type.clone(),
                 effects: Type::pure(),
             }));
@@ -1501,7 +1590,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let body_lambda = self.unwrap_lambda(handle.expression);
 
         // `Some(handler_name)` exempts the variable from being captured as a closure.
-        // This is instead handled as a special case in mir generation
+        // This is instead handled as a special case in the Mir builder
         self.infer_lambda(body_lambda, &body_type, handle.expression, Some(handle.handler_name));
 
         // Any unhandled effects escape this handler. Matching the handled effect against the body's
@@ -1525,6 +1614,15 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         }
         let leftover = early.unwrap_or_else(|| subtract(self));
 
+        // If the body and every branch diverge, so does the handle
+        let lambdas = std::iter::once(handle.expression).chain(handle.cases.iter().map(|(_, branch)| *branch));
+        let all_diverge = lambdas
+            .map(|lambda| self.unwrap_lambda(lambda).body)
+            .all(|body| self.expr_types.get(&body).is_some_and(|typ| self.diverges(typ)));
+        if all_diverge && matches!(self.follow_type(&result_type), Type::Variable(_)) {
+            self.unify(&result_type, &Type::NEVER, TypeErrorKind::General, handle.expression);
+        }
+
         // Reunifying with each row here lets us give a single error message of each unhandled capability
         let combined = self.fresh_effect_row();
         self.unify(&leftover, &combined, TypeErrorKind::Effects, handle.expression);
@@ -1533,18 +1631,15 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             self.unify(branch_row, &combined, TypeErrorKind::Effects, handle.expression);
         }
         self.propagate_effects(&combined, handle.expression);
+        self.item.resume_sites.insert(handle.expression, (resume_places_end, combined));
 
         result_type
     }
 
     /// True if `row` contains more than one effect with the same head as `handled`
     fn performs_effect_at_several_types(&self, row: &Type, handled: &Type) -> bool {
-        let none = TypeBindings::default();
-        let head = |effect: &Type| effect.effect_head(&self.bindings, &none);
-        let handled = self.collect_effects(handled, &none);
-        let Some(handled) = handled.first().and_then(head) else { return false };
-        let row = self.collect_effects(row, &none);
-        row.iter().filter(|effect| head(effect).as_ref() == Some(&handled)).count() > 1
+        let Some(Some(handled)) = self.effect_heads(handled).into_iter().next() else { return false };
+        self.effect_heads(row).into_iter().filter(|head| *head == Some(handled)).count() > 1
     }
 
     /// Remove `handled`'s effect(s) out of `row`
@@ -1807,7 +1902,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
     /// Return can unify with any type locally so we don't need the expected type here
     fn check_return(&mut self, returned_expr: ExprId, id: ExprId) {
-        match self.function_return_type.as_ref().cloned() {
+        match self.current_function.as_ref().map(|function| function.return_type.clone()) {
             Some(expected_return) => {
                 self.check_expr(returned_expr, &expected_return, TypeErrorKind::Return);
             },
@@ -1818,29 +1913,36 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         }
     }
 
-    /// A `return` in the condition or body of a loop should still return from the enclosing
-    /// function. Since these are closures, we turn the `return` at `id` (which was already checked
-    /// as a normal `return`) into the call `Std.EarlyReturn.early_return returned`. The loop is
-    /// wrapped in a handler for this effect which returns from the function, see
-    /// `desugar_loop_call`.
-    fn perform_early_return(&mut self, returned: ExprId, id: ExprId) {
-        let Some(return_type) = self.function_return_type.clone() else { return };
-        let location = id.locate(self);
-        let effects = self.fresh_effect_row();
-        let expected = Type::Function(Shared::new(FunctionType {
-            once: self.next_once_variable(),
-            parameters: vec![ParameterType::explicit(return_type)],
-            environment: self.next_type_variable(),
-            return_type: Type::NEVER,
-            effects: effects.clone(),
-        }));
-        let origin = self.early_return_origin();
-        let callee = self.variable_of_origin("early_return", origin, expected.clone(), location);
-        let actual = self.infer_expr_at(callee, &expected, ExprPosition::Callee);
-        self.unify(&actual, &expected, TypeErrorKind::Callee, callee);
+    /// A return within the lambdas of the point's body returns a value to this point, which returns
+    /// it from the enclosing function.
+    ///
+    /// Returning to the point is the [Builtin::NonLocalReturn] effect. The point handles it, so it
+    /// is left out of the effects the point passes on from its body. Its capability is the point
+    /// itself. If the point is itself within a loop or handle, it returns to the point around it by
+    /// performing the effect in turn.
+    fn infer_return_point(&mut self, point: &cst::ReturnPoint, expected: &Type, id: ExprId) -> Type {
+        let return_type = self.current_function.as_ref().map_or(Type::ERROR, |function| function.return_type.clone());
+        self.name_types.insert(point.returned, return_type);
 
-        let call = cst::Call { function: callee, arguments: vec![cst::Argument::explicit(returned)] };
-        self.current_extended_context_mut().insert_expr(id, Expr::Call(call));
+        let body_row = self.fresh_effect_row();
+        let outer_row = std::mem::replace(&mut self.current_effect_row, body_row);
+        let typ = self.infer_expr(point.body, expected);
+        let body_row = std::mem::replace(&mut self.current_effect_row, outer_row);
+
+        let mut new_bindings = TypeBindings::default();
+        let leftover = self.subtract_effect(&body_row, &Type::NON_LOCAL_RETURN, &mut new_bindings);
+        self.bindings.extend(new_bindings);
+        self.propagate_effects(&leftover, id);
+        if point.non_local {
+            self.perform_non_local_return(id);
+        }
+        typ
+    }
+
+    /// Add [Builtin::NonLocalReturn] to the effects of the function being checked, for returning to
+    /// the return point with the given id
+    fn perform_non_local_return(&mut self, id: ExprId) {
+        let effects = Type::effects(&[Type::NON_LOCAL_RETURN], &self.bindings, &TypeBindings::default());
         self.propagate_effects(&effects, id);
     }
 
@@ -1854,6 +1956,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         for element in elements {
             self.check_expr(*element, &element_type, TypeErrorKind::ArrayElement);
         }
+        self.request_in_flight_impls(elements.iter().copied());
         let array_args = Shared::new(vec![Type::U32(elements.len() as u32), element_type]);
         Type::Application(Shared::new(Type::ARRAY), array_args)
     }

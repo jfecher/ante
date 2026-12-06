@@ -1,12 +1,19 @@
-use std::{cell::RefCell, sync::Arc};
+use crate::mir::TypeKind;
+use std::sync::Arc;
 
+use dashmap::{DashMap, mapref::entry::Entry};
 use inc_complete::DbGet;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::{
+    definition_collection::kind_of_generic_param,
     incremental::{GetItem, GetItemRaw, GetTypeBody, RawItem, TypeCheck},
     iterator_extensions::mapvec,
-    mir::{EffectKey, EvidenceEntry, FunctionType, Generic, Type, builder::Context},
+    mir::{
+        builder::Context,
+        named::TypeTable,
+        types::{EffectKey, EffectName, EvidenceEntry, FunctionType, Generic, Type, TypeId, next_type_id},
+    },
     name_resolution::{Origin, builtin::Builtin},
     parser::{
         cst::{Name, TopLevelItem, TopLevelItemKind, TypeDefinition, TypeDefinitionBody},
@@ -15,6 +22,7 @@ use crate::{
     },
     type_inference::{
         TypeBody,
+        kinds::Kind,
         types::{Type as TCType, TypeBindings, TypeVariableId},
     },
 };
@@ -38,7 +46,7 @@ where
             compiler: self.compiler,
             type_bindings: &self.types.bindings,
             generics_in_scope: &self.generics_in_scope,
-            in_progress: RefCell::new(FxHashSet::default()),
+            named: self.named_types,
         }
     }
 
@@ -51,41 +59,56 @@ where
         self.convert_context().shared_inner_layout_of(typ, None).map(|(layout, _)| layout)
     }
 
-    /// Like [Self::shared_inner_layout_of] but only for `shared mut`. Used to decide whether `:=` mutates in place.
+    /// The layout of what a shared mut type points to, or None for any other type. This is used to
+    /// decide whether `:=` mutates in place.
     pub(super) fn shared_mut_inner_layout_of(&self, typ: &TCType) -> Option<Type> {
         self.convert_context().shared_inner_layout_of(typ, None).and_then(|(layout, mutable)| mutable.then_some(layout))
     }
 
-    /// Returns the nth field of the tuple type, or [Type::ERROR] if there is none
-    pub(super) fn tuple_field_type(tuple: &Type, n: usize) -> Type {
-        match tuple {
-            Type::Tuple(fields) => fields.get(n).cloned().unwrap_or(Type::ERROR),
-            _ => Type::ERROR,
-        }
+    /// The structure of the type, which is the body of a named type applied to its arguments
+    pub(super) fn unfold(&self, typ: &Type) -> Type {
+        self.named_types.table.unfold(typ)
+    }
+
+    /// Returns the nth field of the tuple or named type
+    pub(super) fn tuple_field_type(&self, tuple: &Type, n: usize) -> Type {
+        let fields = self.named_types.table.fields(tuple);
+        *fields.get(n).unwrap_or_else(|| panic!("`{tuple}` has no field {n}"))
     }
 
     /// The index of the impl data within a dictionary of the given type, which is always its last
-    /// field. See [ConvertTypeContext::dictionary_type].
-    pub(super) fn impl_data_index(dictionary_type: &Type) -> u32 {
-        match dictionary_type {
-            Type::Tuple(fields) => fields.len().saturating_sub(1) as u32,
-            _ => 0,
-        }
+    /// field.
+    pub(super) fn impl_data_index(&self, dictionary_type: &Type) -> u32 {
+        let fields = self.named_types.table.fields(dictionary_type);
+        assert!(!fields.is_empty(), "`{dictionary_type}` is not a dictionary");
+        fields.len() as u32 - 1
     }
 }
 
-/// Maps type inference generics to Mir generics
-type GenericsInScope = FxHashMap<crate::type_inference::generics::Generic, crate::mir::Generic>;
+/// Maps type inference generics to FlatProgram generics
+type GenericsInScope = FxHashMap<crate::type_inference::generics::Generic, Generic>;
 
 pub(super) struct ConvertTypeContext<'a, Db> {
     compiler: &'a Db,
     type_bindings: &'a TypeBindings,
     generics_in_scope: &'a GenericsInScope,
+    named: &'a NamedTypes,
+}
 
-    /// Tracks the (Origin, args) pairs whose user-defined type bodies are currently
-    /// being expanded. Without this, recursive ADTs like `Nat = | Zero | Succ Nat`
-    /// cause unbounded recursion. This does not guard against polymorphic recursion.
-    in_progress: RefCell<FxHashSet<(Origin, Arc<Vec<TCType>>)>>,
+/// The named type of each type definition, along with its body. Shared by the items of a program
+/// built in parallel.
+#[derive(Default)]
+pub(crate) struct NamedTypes {
+    ids: DashMap<TopLevelName, Declared, FxBuildHasher>,
+    pub(super) table: TypeTable,
+}
+
+#[derive(Clone)]
+struct Declared {
+    id: TypeId,
+    name: Name,
+    /// The kind of each parameter, which decides how the argument given to it is converted
+    kinds: Arc<[Kind]>,
 }
 
 #[derive(Clone)]
@@ -117,11 +140,14 @@ impl<Db> ConvertTypeContext<'_, Db>
 where
     Db: DbGet<TypeCheck> + DbGet<GetItem> + DbGet<GetItemRaw> + DbGet<GetTypeBody>,
 {
-    /// TODO: The split of this from [Context::convert_type] ended up being unnecessary.
+    /// TODO: Converting types separately from the builder's own context ended up being unnecessary.
     pub(super) fn convert_type(&self, typ: &TCType, args: Option<&[TCType]>) -> Type {
         match typ.follow(self.type_bindings) {
             TCType::Primitive(primitive_type) => self.convert_primitive_type(*primitive_type),
-            TCType::Generic(generic) => self.generics_in_scope.get(generic).map_or(Type::ERROR, |g| Type::Generic(*g)),
+            TCType::Generic(generic) => match self.generics_in_scope.get(generic) {
+                Some(generic) => TypeKind::Generic(*generic).into(),
+                None => panic!("the generic `{generic}` is not in scope"),
+            },
             TCType::Variable(id) => {
                 // Any unbound variables at this point should be defaultable with only slight
                 // changes in behavior. Implicits should already be found so this won't affect
@@ -144,6 +170,11 @@ where
                     TCType::Primitive(crate::type_inference::types::PrimitiveType::ImplData(_)) => {
                         return self.impl_data_type(new_args);
                     },
+                    // A generic standing for a type constructor, such as the f in `f a`
+                    head @ (TCType::Generic(_) | TCType::Variable(_)) => {
+                        let new_args = mapvec(new_args.iter(), |arg| self.convert_type(arg, None));
+                        return Type::apply(self.convert_type(head, None), &new_args);
+                    },
                     _ => (),
                 }
                 self.convert_type(constructor, Some(new_args))
@@ -152,17 +183,17 @@ where
             TCType::Forall(_, typ) => self.convert_type(typ, args),
             TCType::Tuple(elements) => {
                 let elements = mapvec(elements.iter(), |t| self.convert_type(t, None));
-                Type::Tuple(Arc::new(elements))
+                Type::tuple(elements)
             },
-            // Carry through to MIR so monomorphization can substitute into Array lengths.
-            TCType::U32(n) => Type::U32(*n),
+            // Carry through to Mir so monomorphization can substitute into Array lengths.
+            TCType::U32(n) => Type::u32(*n),
             // A row used as a type (e.g. a row-generic instantiation binding) is its evidence.
             TCType::Effects(_) => self.evidence_type(typ),
             TCType::Place(..) | TCType::Places(_) | TCType::PlaceProjection(..) => Type::UNIT,
         }
     }
 
-    /// The canonical evidence type of an effect row, see [Type::Evidence]
+    /// The canonical evidence type of an effect row
     pub(super) fn evidence_type(&self, effects: &TCType) -> Type {
         self.row_evidence_type(&self.split_row(effects))
     }
@@ -182,16 +213,19 @@ where
         })
     }
 
-    /// The mir generic a row's open end converts to
+    /// The generic a row's open end converts to
     fn row_generic(&self, generic: &TCType) -> Generic {
-        match self.convert_type(generic, None) {
-            Type::Generic(generic) => generic,
+        match self.convert_type(generic, None).kind() {
+            TypeKind::Generic(generic) => *generic,
             other => panic!("row end `{generic:?}` is not a generic in scope, it converted to `{other}`"),
         }
     }
 
     /// Converts an effect in a row to the key used to refer to it within evidence
     pub(super) fn effect_key(&self, effect: &TCType) -> EffectKey {
+        if is_non_local_return(effect, self.type_bindings) {
+            return EffectKey { effect: EffectName::NonLocalReturn, args: Vec::new() };
+        }
         let Some((name, args)) = effect.definition_head(self.type_bindings) else {
             panic!("effect_key: not an effect type: {effect:?}");
         };
@@ -201,7 +235,7 @@ where
     /// The identity of the effect `name` applied to `args` within evidence
     pub(super) fn effect_key_of(&self, name: TopLevelName, args: Option<&[TCType]>) -> EffectKey {
         let args = mapvec(args.unwrap_or(&[]), |arg| self.convert_type(arg, None));
-        EffectKey { effect: name, args }
+        EffectKey { effect: EffectName::Declared(name), args }
     }
 
     /// Resolves a row into its concrete effects and its open ends.
@@ -259,24 +293,27 @@ where
         Type::tuple(mapvec(parameter_types, |typ| self.convert_type(typ, None)))
     }
 
-    /// The layout of a dictionary of the trait `trait_`, named `name`, applied to `args`: each of the
-    /// trait's members followed by the data of the impl the dictionary was created from, see
-    /// [Context::impl_data_index]. Each method takes a pointer to that impl data as its first parameter,
-    /// which is how it reads the impl's parameters.
-    fn dictionary_type(&self, trait_: &TraitDefinition, args: Option<&[TCType]>) -> Type {
+    /// The layout of a dictionary of the given trait applied to the arguments. It holds each of the
+    /// trait's members followed by the data of the impl the dictionary was created from. Each
+    /// method takes a pointer to that impl data as its first parameter, which is how it reads the
+    /// impl's parameters.
+    fn dictionary_type(&self, trait_: &TraitDefinition, args: Option<&[TCType]>) -> (Type, Option<Arc<[Name]>>) {
         let body = GetTypeBody(trait_.type_name(), args.map(<[_]>::to_vec)).get(self.compiler);
         let methods = trait_.method_flags(self.compiler);
-        let mut fields = mapvec(trait_fields(&body).iter().zip(methods), |((_, member), is_method)| {
+        let members = trait_fields(&body);
+        let mut fields = mapvec(members.iter().zip(methods), |((_, member), is_method)| {
             let member = self.convert_type(member, None);
             if is_method { method_field_type(member) } else { member }
         });
 
         let impl_data = args.and_then(|args| args.get(trait_.impl_generic_index()));
-        fields.push(impl_data.map_or(Type::ERROR, |impl_data| self.convert_type(impl_data, None)));
-        Type::tuple(fields)
+        let impl_data = impl_data.expect("a dictionary type is given its impl data");
+        fields.push(self.convert_type(impl_data, None));
+        let names = members.iter().map(|(name, _)| name.clone()).chain([Arc::new("impl_data".to_string())]);
+        (Type::tuple(fields), Some(names.collect()))
     }
 
-    /// The type body of the trait of a trait dictionary type, see [trait_fields]
+    /// The type body of the trait of a trait dictionary type
     pub(super) fn trait_members(&self, dictionary: &TCType) -> Arc<TypeBody> {
         let Some((name, args)) = dictionary.definition_head(self.type_bindings) else {
             panic!("`{dictionary:?}` is not a trait");
@@ -293,11 +330,19 @@ where
         self.build_function_type(function_type, parameters)
     }
 
-    /// Builds an effect's capability tuple type. The resulting tuple has each effect in declared order.
-    pub(super) fn effect_capability_tuple_type(&self, effect_item: TopLevelId, args: Option<&[TCType]>) -> Type {
-        let RawItem(item, _) = GetItemRaw(effect_item).get(self.compiler);
+    /// The capability of the effect applied to the arguments, which is the named type holding each
+    /// of its operations
+    pub(super) fn effect_capability_tuple_type(&self, effect: TopLevelName, args: Option<&[TCType]>) -> Type {
+        self.named_type(effect, args)
+    }
+
+    /// The body of an effect's capability, holding each operation in declared order, along with
+    /// their names. An operation may take a function performing the effect itself, so this is
+    /// only ever converted once, as the body of a named type.
+    fn capability_body(&self, effect_item: TopLevelId, args: Option<&[TCType]>) -> (Type, Option<Arc<[Name]>>) {
+        let RawItem(item, context) = GetItemRaw(effect_item).get(self.compiler);
         let TopLevelItemKind::EffectDefinition(effect) = &item.kind else {
-            panic!("effect_capability_tuple_type: item is not an effect definition");
+            panic!("capability_body: item is not an effect definition");
         };
         let checked = TypeCheck(effect_item).get(self.compiler);
         let fields = mapvec(effect.body.iter(), |decl| {
@@ -305,7 +350,8 @@ where
             let method_type = crate::type_inference::type_body::apply_type_constructor(&method_type, args, &checked);
             self.convert_operation_type(&method_type)
         });
-        Type::Tuple(Arc::new(fields))
+        let names = effect.body.iter().map(|decl| context.names[decl.name].clone()).collect();
+        (Type::tuple(fields), Some(names))
     }
 
     /// An effect operation's own signature, as provided by a handler branch: no capability parameters, `Pointer` environment.
@@ -315,7 +361,7 @@ where
         };
         let parameters = mapvec(&function_type.parameters, |typ| self.convert_type(&typ.typ, None));
         let return_type = self.convert_type(&function_type.return_type, None);
-        Type::Function(Arc::new(FunctionType { parameters, environment: Type::POINTER, return_type }))
+        Type::from(FunctionType { parameters, environment: Type::POINTER, return_type })
     }
 
     pub(super) fn build_function_type(
@@ -326,7 +372,25 @@ where
             other => self.convert_type(other, None),
         };
         let return_type = self.convert_type(&function_type.return_type, None);
-        Type::Function(Arc::new(FunctionType { parameters, environment, return_type }))
+        Type::from(FunctionType { parameters, environment, return_type })
+    }
+
+    /// What a call of a function of the given type is given as its unwinds_if. These are the
+    /// generics of the definition being built through which the type could come to hold a resume.
+    /// None means it may hold one whatever they are.
+    pub(super) fn unwinds_if(&self, typ: &TCType) -> Option<Type> {
+        use crate::type_inference::generics::Generic;
+        let generics = std::cell::RefCell::new(Vec::new());
+        let always = typ.may_hold_resume_if(self.type_bindings, &|generic| {
+            match self.generics_in_scope.get(&generic) {
+                Some(generic) => generics.borrow_mut().push(Type::from(TypeKind::Generic(*generic))),
+                // Never given a type, so it never is the environment of a resume either
+                None if matches!(generic, Generic::Inferred(_)) => (),
+                None => return true,
+            }
+            false
+        });
+        (!always).then(|| Type::tuple(generics.into_inner()))
     }
 
     fn is_open_end(&self, typ: &TCType) -> bool {
@@ -340,27 +404,34 @@ where
         }
     }
 
-    /// Resolves a [Self::split_row] entry to its capability tuple type
+    /// Resolves an entry of an effect row to its capability tuple type
     pub(super) fn effect_capability_tuple_type_of(&self, effect: &TCType) -> Type {
+        // The capability is the return point being returned to
+        if is_non_local_return(effect, self.type_bindings) {
+            return Type::POINTER;
+        }
         let Some((name, args)) = effect.definition_head(self.type_bindings) else {
             panic!("effect_capability_tuple_type_of: not an effect type: {effect:?}");
         };
-        self.effect_capability_tuple_type(name.top_level_item, args)
+        self.effect_capability_tuple_type(name, args)
     }
 
     fn convert_type_variable(&self, id: TypeVariableId, default: Type) -> Type {
         let generic = crate::type_inference::generics::Generic::Inferred(id);
-        self.generics_in_scope.get(&generic).map_or(default, |g| Type::Generic(*g))
+        self.generics_in_scope.get(&generic).map_or(default, |g| TypeKind::Generic(*g).into())
     }
 
-    /// Build the MIR `Type::Array { length, element }` for an applied `Array n t`.
+    /// Builds the Mir array type for an applied `Array n t`.
     fn convert_array_application(&self, new_args: &[TCType]) -> Type {
         assert_eq!(new_args.len(), 2, "Array applied to wrong arity; kind-checking should reject this");
         let length_type = new_args[0].follow(self.type_bindings);
         let elem = self.convert_type(&new_args[1], None);
         let length = match length_type {
-            TCType::U32(n) => Type::U32(*n),
-            TCType::Generic(generic) => self.generics_in_scope.get(generic).map_or(Type::ERROR, |g| Type::Generic(*g)),
+            TCType::U32(n) => Type::u32(*n),
+            TCType::Generic(generic) => match self.generics_in_scope.get(generic) {
+                Some(generic) => TypeKind::Generic(*generic).into(),
+                None => panic!("the array length `{generic}` is not in scope"),
+            },
             other => unreachable!("Array length is not a TypeLevelU32 or Generic: {other:?}"),
         };
         Type::array_with_length(length, elem)
@@ -371,7 +442,7 @@ where
             Origin::TopLevelDefinition(id) => {
                 let (item, _) = GetItem(id.top_level_item).get(self.compiler);
                 if let Some(definition) = Self::type_definition(&item) {
-                    // `shared` types are always represented as a pointer in MIR.
+                    // Shared types are always represented as a pointer in Mir.
                     if definition.shared && id.local_name_id == definition.name {
                         return Type::POINTER;
                     }
@@ -380,19 +451,12 @@ where
                         if Self::is_empty_effect(definition) {
                             return Type::evidence(Vec::new());
                         }
-                        let capability = self.effect_capability_tuple_type(id.top_level_item, args);
+                        let capability = self.effect_capability_tuple_type(id, args);
                         let key = self.effect_key_of(id, args);
                         return Type::evidence(vec![EvidenceEntry::Capability { key, capability }]);
                     }
                 }
-                let key = (origin, Arc::new(args.unwrap_or(&[]).to_vec()));
-                if !self.in_progress.borrow_mut().insert(key.clone()) {
-                    // The type recursively references itself in a non-pointer position.
-                    return Type::ERROR;
-                }
-                let result = self.expand_user_defined_body(id, args);
-                self.in_progress.borrow_mut().remove(&key);
-                result
+                self.named_type(id, args)
             },
             Origin::Local(_) => unreachable!("Types cannot be declared locally"),
             Origin::TraitMember(_) | Origin::EffectOperation { .. } => unreachable!("Ability members are not types"),
@@ -401,6 +465,59 @@ where
             },
             Origin::Builtin(builtin) => self.convert_builtin_type(builtin),
         }
+    }
+
+    /// The named type of the given type definition applied to the arguments. Its body is converted
+    /// the first time any item refers to it.
+    fn named_type(&self, name: TopLevelName, args: Option<&[TCType]>) -> Type {
+        let declared = self.declare_named(name);
+        let args = args.unwrap_or(&[]).iter().zip(declared.kinds.iter());
+        let args = mapvec(args, |(arg, kind)| match kind {
+            Kind::Effect => self.evidence_type(arg),
+            Kind::Place => Type::UNIT,
+            _ => self.convert_type(arg, None),
+        });
+        Type::named(declared.id, declared.name, args)
+    }
+
+    fn declare_named(&self, name: TopLevelName) -> Declared {
+        if let Some(declared) = self.named.ids.get(&name) {
+            return declared.clone();
+        }
+        let (item, context) = GetItem(name.top_level_item).get(self.compiler);
+        let definition = Self::type_definition(&item).expect("a named type is a type definition");
+        let declared = Declared {
+            id: next_type_id(),
+            name: context[name.local_name_id].clone(),
+            kinds: definition.generics.iter().map(kind_of_generic_param).collect(),
+        };
+        let id = declared.id;
+        match self.named.ids.entry(name) {
+            Entry::Occupied(declared) => return declared.get().clone(),
+            Entry::Vacant(entry) => {
+                // Declared before anyone else can find the id, since they may unfold it
+                self.named.table.declare(id, declared.name.clone(), definition.generics.len() as u32);
+                entry.insert(declared.clone());
+            },
+        };
+
+        // The body is in terms of the definition's own generics, in the order it declares them
+        let own = mapvec(&definition.generics, |parameter| {
+            crate::type_inference::generics::Generic::Named(Origin::Local(parameter.name))
+        });
+        let generics_in_scope = own.iter().enumerate().map(|(i, generic)| (*generic, Generic(i as u32))).collect();
+        let type_bindings = TypeBindings::default();
+        let context = ConvertTypeContext {
+            compiler: self.compiler,
+            type_bindings: &type_bindings,
+            generics_in_scope: &generics_in_scope,
+            named: self.named,
+        };
+        let own = mapvec(own, TCType::Generic);
+        let (body, field_names) = context.expand_user_defined_body(name, (!own.is_empty()).then_some(&own[..]));
+        self.named.table.set_field_names(id, field_names);
+        self.named.table.define(id, body);
+        declared
     }
 
     /// Look through `Type::Application` and `Type::UserDefined` to find a top-level type
@@ -417,18 +534,28 @@ where
                 let (item, _) = GetItem(id.top_level_item).get(self.compiler);
                 let definition = Self::type_definition(&item)?;
                 (definition.shared && id.local_name_id == definition.name)
-                    .then(|| (self.expand_user_defined_body(*id, args), definition.mutable))
+                    .then(|| (self.named_type(*id, args), definition.mutable))
             },
             _ => None,
         }
     }
 
-    fn expand_user_defined_body(&self, id: TopLevelName, args: Option<&[TCType]>) -> Type {
+    /// The body of the given type definition applied to the arguments, along with the source name
+    /// of each of its fields if it is a struct
+    fn expand_user_defined_body(&self, id: TopLevelName, args: Option<&[TCType]>) -> (Type, Option<Arc<[Name]>>) {
         if let Some(trait_) = TraitDefinition::get(id, self.compiler) {
             return self.dictionary_type(&trait_, args);
         }
+        let (item, _) = GetItem(id.top_level_item).get(self.compiler);
+        if Self::type_definition(&item).is_some_and(|definition| definition.kind.is_effect()) {
+            return self.capability_body(id.top_level_item, args);
+        }
         let body = GetTypeBody(id, args.map(|args| args.to_vec())).get(self.compiler);
-        self.convert_type_body(&body, self.common_field_count(id))
+        let field_names = match body.as_ref() {
+            TypeBody::Product { fields, .. } => Some(fields.iter().map(|(name, _)| name.clone()).collect()),
+            TypeBody::Sum(_) => None,
+        };
+        (self.convert_type_body(&body, self.common_field_count(id)), field_names)
     }
 
     /// Number of with-clause fields on the union type `id` names
@@ -481,28 +608,33 @@ where
             Builtin::Char => Type::CHAR,
             Builtin::Bool => Type::BOOL,
             Builtin::Ptr => Type::POINTER,
-            Builtin::Array => unreachable!("bare Array reached MIR; kind-checking should reject partial application"),
+            Builtin::Array => unreachable!("bare Array reached Mir; kind-checking should reject partial application"),
             // LLVM has no bottom type. The builder pairs every divergent call with an
             // `Unreachable` terminator, so the erased Unit is dead at runtime.
             Builtin::Never => Type::UNIT,
             Builtin::Intrinsic => unreachable!("Builtin::Intrinsic is not a type"),
+            // An effect used as a type is the evidence of the row holding just that effect
+            Builtin::NonLocalReturn => {
+                let key = EffectKey { effect: EffectName::NonLocalReturn, args: Vec::new() };
+                Type::evidence(vec![EvidenceEntry::Capability { key, capability: Type::POINTER }])
+            },
         }
     }
 
     fn convert_primitive_type(&self, typ: crate::type_inference::types::PrimitiveType) -> Type {
         match typ {
-            crate::type_inference::types::PrimitiveType::Error => Type::ERROR,
+            crate::type_inference::types::PrimitiveType::Error => unreachable!("a program with errors reached Mir"),
             crate::type_inference::types::PrimitiveType::Unit => Type::UNIT,
             crate::type_inference::types::PrimitiveType::Bool => Type::BOOL,
             crate::type_inference::types::PrimitiveType::Pointer => Type::POINTER,
             crate::type_inference::types::PrimitiveType::Char => Type::CHAR,
-            // See `Builtin::Never` above.
+            // Nothing ever holds a value of it
             crate::type_inference::types::PrimitiveType::Never => Type::UNIT,
             crate::type_inference::types::PrimitiveType::Int(kind) => Type::int(kind),
             crate::type_inference::types::PrimitiveType::Float(kind) => Type::float(kind),
             crate::type_inference::types::PrimitiveType::Reference => Type::POINTER,
             crate::type_inference::types::PrimitiveType::Array => {
-                unreachable!("bare Array reached MIR; applied form is handled in convert_type")
+                unreachable!("bare Array reached Mir; applied form is handled in convert_type")
             },
             crate::type_inference::types::PrimitiveType::NoClosureEnv => Type::NO_CLOSURE_ENV,
             crate::type_inference::types::PrimitiveType::ResumeEnv => Type::POINTER,
@@ -525,12 +657,17 @@ pub(super) fn trait_fields(body: &TypeBody) -> &[(Name, TCType)] {
 /// The type of a dictionary field holding a method of the function type `method`, which takes a
 /// pointer to its impl's data as its first parameter
 pub(super) fn method_field_type(method: Type) -> Type {
-    match method {
-        Type::Function(function) => {
-            let mut function = Arc::unwrap_or_clone(function);
+    match method.kind() {
+        TypeKind::Function(function) => {
+            let mut function = function.clone();
             function.parameters.insert(0, Type::POINTER);
-            Type::Function(Arc::new(function))
+            Type::from(function)
         },
-        other => other,
+        _ => method,
     }
+}
+
+/// True if the effect is [Builtin::NonLocalReturn]
+fn is_non_local_return(effect: &TCType, bindings: &crate::type_inference::types::TypeBindings) -> bool {
+    *effect.follow(bindings) == TCType::NON_LOCAL_RETURN
 }

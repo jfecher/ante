@@ -1,6 +1,6 @@
-// Regression test: aborting handlers are lowered to `_setjmp`/longjmp, and `_setjmp` was
-// declared without LLVM's `returns_twice` attribute. LLVM assumed deleted the stores to
-// `s` made by the `emit` handler before `stop` longjmp'd back, and printed 0.
+// Regression test: `stop` exits its `handle` from within the `resume` of the `emit` handler
+// around it. At -O2 the stores to `s` which that handler made before the exit used to be
+// deleted, printing 0.
 effect Emit =
     emit: fn I64 -> Unit
 

@@ -2,7 +2,12 @@ use inc_complete::DbGet;
 
 use crate::{
     incremental::{GetItem, GetItemRaw, GetTypeBody, TypeCheck},
-    mir::{AtomicOrdering, AtomicRmwOp, Instruction, Value, builder::Context},
+    iterator_extensions::mapvec,
+    mir::{
+        BinaryOp, Prim, UnaryOp, Value,
+        builder::Context,
+        types::{AtomicOrdering, AtomicRmwOp},
+    },
     name_resolution::{Origin, builtin::Builtin},
     parser::{
         cst::{self, Argument},
@@ -30,87 +35,45 @@ where
         let args = &call.arguments[1..];
         let result_type = self.convert_type(&self.types.result.maps.expr_types[&call_id], None);
 
-        let push_1arg_ins = |this: &mut Self, f: fn(Value) -> Instruction| {
-            assert_eq!(args.len(), 1);
-            let arg = this.expression(args[0].expr);
-            this.push_instruction(f(arg), result_type.clone())
-        };
-
-        let push_2arg_ins = |this: &mut Self, f: fn(Value, Value) -> Instruction| {
-            assert_eq!(args.len(), 2);
-            let arg1 = this.expression(args[0].expr);
-            let arg2 = this.expression(args[1].expr);
-            this.push_instruction(f(arg1, arg2), result_type.clone())
+        let push_prim = |this: &mut Self, arity: usize, prim: &dyn Fn(&[Value]) -> Prim| {
+            assert_eq!(args.len(), arity);
+            let arguments = mapvec(args, |arg| this.expression(arg.expr));
+            this.push(prim(&arguments), result_type)
         };
 
         // TODO: Support more AtomicOrderings. We only use SeqCst
         let push_atomic_rmw = |this: &mut Self, op: AtomicRmwOp| {
-            assert_eq!(args.len(), 2);
-            let pointer = this.expression(args[0].expr);
-            let value = this.expression(args[1].expr);
-            let ins = Instruction::AtomicRmw { op, pointer, value, ordering: AtomicOrdering::SeqCst };
-            this.push_instruction(ins, result_type.clone())
+            push_prim(this, 2, &|a| Prim::AtomicRmw {
+                op,
+                pointer: a[0],
+                value: a[1],
+                ordering: AtomicOrdering::SeqCst,
+            })
         };
 
-        Some(match intrinsic.as_ref() {
-            "AddInt" if self.overflow_checks => push_2arg_ins(self, Instruction::TrappingAddInt),
-            "AddInt" | "WrappingAddInt" => push_2arg_ins(self, Instruction::AddInt),
-            "OverflowingAddInt" => push_2arg_ins(self, Instruction::OverflowingAddInt),
-            "TrappingAddInt" => push_2arg_ins(self, Instruction::TrappingAddInt),
-            "AddFloat" => push_2arg_ins(self, Instruction::AddFloat),
+        let name = match intrinsic.as_ref() {
+            "AddInt" | "SubInt" | "MulInt" if self.overflow_checks => format!("Trapping{intrinsic}"),
+            wrapping if wrapping.starts_with("Wrapping") => wrapping["Wrapping".len()..].to_string(),
+            other => other.to_string(),
+        };
+        if let Some(op) = binary_op(&name) {
+            if !matches!(op, BinaryOp::OverflowingAddInt | BinaryOp::OverflowingSubInt | BinaryOp::OverflowingMulInt) {
+                return Some(push_prim(self, 2, &|a| Prim::Binary(op, a[0], a[1])));
+            }
+            // The operation gives a plain tuple, which is repacked as the pair type of the result
+            let [a, b] = [0, 1].map(|i| self.expression(args[i].expr));
+            let fields = [self.type_of_value(&a), super::Type::BOOL];
+            let tuple = self.push(Prim::Binary(op, a, b), super::Type::tuple(fields.to_vec()));
+            let fields = mapvec(0..2, |index| self.push(Prim::IndexTuple { tuple, index }, fields[index as usize]));
+            return Some(self.push(Prim::MakeTuple(fields), result_type));
+        }
+        if let Some(op) = unary_op(&name) {
+            return Some(push_prim(self, 1, &|a| Prim::Unary(op, a[0])));
+        }
 
-            "SubInt" if self.overflow_checks => push_2arg_ins(self, Instruction::TrappingSubInt),
-            "SubInt" | "WrappingSubInt" => push_2arg_ins(self, Instruction::SubInt),
-            "OverflowingSubInt" => push_2arg_ins(self, Instruction::OverflowingSubInt),
-            "TrappingSubInt" => push_2arg_ins(self, Instruction::TrappingSubInt),
-            "SubFloat" => push_2arg_ins(self, Instruction::SubFloat),
-
-            "MulInt" if self.overflow_checks => push_2arg_ins(self, Instruction::TrappingMulInt),
-            "MulInt" | "WrappingMulInt" => push_2arg_ins(self, Instruction::MulInt),
-            "OverflowingMulInt" => push_2arg_ins(self, Instruction::OverflowingMulInt),
-            "TrappingMulInt" => push_2arg_ins(self, Instruction::TrappingMulInt),
-            "MulFloat" => push_2arg_ins(self, Instruction::MulFloat),
-
-            "DivSigned" => push_2arg_ins(self, Instruction::DivSigned),
-            "DivUnsigned" => push_2arg_ins(self, Instruction::DivUnsigned),
-            "DivFloat" => push_2arg_ins(self, Instruction::DivFloat),
-
-            "ModSigned" => push_2arg_ins(self, Instruction::ModSigned),
-            "ModUnsigned" => push_2arg_ins(self, Instruction::ModUnsigned),
-            "ModFloat" => push_2arg_ins(self, Instruction::ModFloat),
-
-            "LessSigned" => push_2arg_ins(self, Instruction::LessSigned),
-            "LessUnsigned" => push_2arg_ins(self, Instruction::LessUnsigned),
-            "LessFloat" => push_2arg_ins(self, Instruction::LessFloat),
-
-            "EqInt" => push_2arg_ins(self, Instruction::EqInt),
-            "EqFloat" => push_2arg_ins(self, Instruction::EqFloat),
-
-            "SignExtend" => push_1arg_ins(self, Instruction::SignExtend),
-            "ZeroExtend" => push_1arg_ins(self, Instruction::ZeroExtend),
-
-            "SignedToFloat" => push_1arg_ins(self, Instruction::SignedToFloat),
-            "UnsignedToFloat" => push_1arg_ins(self, Instruction::UnsignedToFloat),
-            "FloatToSigned" => push_1arg_ins(self, Instruction::FloatToSigned),
-            "FloatToUnsigned" => push_1arg_ins(self, Instruction::FloatToUnsigned),
-            "FloatPromote" => push_1arg_ins(self, Instruction::FloatPromote),
-            "FloatDemote" => push_1arg_ins(self, Instruction::FloatDemote),
-
-            "BitwiseAnd" => push_2arg_ins(self, Instruction::BitwiseAnd),
-            "BitwiseOr" => push_2arg_ins(self, Instruction::BitwiseOr),
-            "BitwiseXor" => push_2arg_ins(self, Instruction::BitwiseXor),
-            "BitwiseNot" => push_1arg_ins(self, Instruction::BitwiseNot),
-            "BitwiseShl" => push_2arg_ins(self, Instruction::BitwiseShl),
-            "BitwiseShr" => push_2arg_ins(self, Instruction::BitwiseShr),
-
-            "Truncate" => push_1arg_ins(self, Instruction::Truncate),
-
-            "Deref" => push_1arg_ins(self, Instruction::Deref),
+        Some(match name.as_str() {
             "Write" => {
-                assert_eq!(args.len(), 2);
-                let pointer = self.expression(args[0].expr);
-                let value = self.expression(args[1].expr);
-                self.push_instruction(Instruction::Store { pointer, value }, super::Type::UNIT);
+                push_prim(self, 2, &|a| Prim::Store { pointer: a[0], value: a[1] });
                 Value::Unit
             },
             "Forget" => {
@@ -118,68 +81,71 @@ where
                 self.expression(args[0].expr);
                 Value::Unit
             },
-            "Transmute" => push_1arg_ins(self, Instruction::Transmute),
-
             "SizeOf" => {
-                // TODO: Why don't we panic on error here again? Can it be removed?
-                // The argument has type `Type t`, we need to extract `t` from it.
-                // The Mir builder must still be resiliant to type errors
-                let t = self.get_t_from_type_t(args).unwrap_or(super::Type::ERROR);
-                self.push_instruction(Instruction::SizeOf(t), result_type.clone())
+                let t = self.get_t_from_type_t(args);
+                self.push(Prim::SizeOf(t), result_type)
             },
             "ArrayLen" => {
                 // The argument has type `Type (Array n t)`. We need the inner type so
                 // monomorphization can specialize the array's length to a constant.
-                let t = self.get_t_from_type_t(args).unwrap_or(super::Type::ERROR);
-                self.push_instruction(Instruction::ArrayLen(t), result_type.clone())
+                let t = self.get_t_from_type_t(args);
+                self.push(Prim::ArrayLen(t), result_type)
             },
             "AtomicLoad" => {
-                assert_eq!(args.len(), 1);
-                let pointer = self.expression(args[0].expr);
-                let ins = Instruction::AtomicLoad { pointer, ordering: AtomicOrdering::SeqCst };
-                self.push_instruction(ins, result_type.clone())
+                push_prim(self, 1, &|a| Prim::AtomicLoad { pointer: a[0], ordering: AtomicOrdering::SeqCst })
             },
-            "AtomicStore" => {
-                assert_eq!(args.len(), 2);
-                let pointer = self.expression(args[0].expr);
-                let value = self.expression(args[1].expr);
-                let ins = Instruction::AtomicStore { pointer, value, ordering: AtomicOrdering::SeqCst };
-                self.push_instruction(ins, result_type.clone())
-            },
+            "AtomicStore" => push_prim(self, 2, &|a| Prim::AtomicStore {
+                pointer: a[0],
+                value: a[1],
+                ordering: AtomicOrdering::SeqCst,
+            }),
             "AtomicSwap" => push_atomic_rmw(self, AtomicRmwOp::Xchg),
             "AtomicFetchAdd" => push_atomic_rmw(self, AtomicRmwOp::Add),
             "AtomicFetchSub" => push_atomic_rmw(self, AtomicRmwOp::Sub),
             "AtomicFetchAnd" => push_atomic_rmw(self, AtomicRmwOp::And),
             "AtomicFetchOr" => push_atomic_rmw(self, AtomicRmwOp::Or),
             "AtomicFetchXor" => push_atomic_rmw(self, AtomicRmwOp::Xor),
-            "AtomicCompareAndSwap" => {
-                assert_eq!(args.len(), 3);
-                let pointer = self.expression(args[0].expr);
-                let expected = self.expression(args[1].expr);
-                let desired = self.expression(args[2].expr);
-                let ins = Instruction::AtomicCmpxchg {
-                    pointer,
-                    expected,
-                    desired,
-                    success: AtomicOrdering::SeqCst,
-                    failure: AtomicOrdering::SeqCst,
-                };
-                self.push_instruction(ins, result_type.clone())
-            },
+            "AtomicCompareAndSwap" => push_prim(self, 3, &|a| Prim::AtomicCmpxchg {
+                pointer: a[0],
+                expected: a[1],
+                desired: a[2],
+                success: AtomicOrdering::SeqCst,
+                failure: AtomicOrdering::SeqCst,
+            }),
             other => panic!("Unknown intrinsic `{other}`"),
         })
     }
 
     /// Given arguments where the first (and only) argument has the type `Type t`, return `t`
-    fn get_t_from_type_t(&self, args: &[Argument]) -> Option<super::Type> {
-        if args.len() != 1 {
-            return None;
-        }
-
-        let type_t = self.types.result.maps.expr_types[&args[0].expr].follow(&self.types.bindings);
+    fn get_t_from_type_t(&self, args: &[Argument]) -> super::Type {
+        let type_t = match args {
+            [arg] => self.types.result.maps.expr_types[&arg.expr].follow(&self.types.bindings),
+            _ => panic!("a type intrinsic takes one argument"),
+        };
         match &type_t {
-            TCType::Application(_, args) if args.len() == 1 => Some(self.convert_type(&args[0], None)),
-            _ => None,
+            TCType::Application(_, args) if args.len() == 1 => self.convert_type(&args[0], None),
+            _ => panic!("the argument of a type intrinsic is a `Type t`"),
         }
     }
 }
+
+/// Each intrinsic named after an operator is that operator
+macro_rules! operators {
+    ($($binary:ident),*; $($unary:ident),*) => {
+        fn binary_op(name: &str) -> Option<BinaryOp> {
+            [$((stringify!($binary), BinaryOp::$binary)),*].into_iter().find(|(op, _)| *op == name).map(|(_, op)| op)
+        }
+
+        fn unary_op(name: &str) -> Option<UnaryOp> {
+            [$((stringify!($unary), UnaryOp::$unary)),*].into_iter().find(|(op, _)| *op == name).map(|(_, op)| op)
+        }
+    };
+}
+
+operators!(
+    AddInt, OverflowingAddInt, TrappingAddInt, AddFloat, SubInt, OverflowingSubInt, TrappingSubInt, SubFloat, MulInt,
+    OverflowingMulInt, TrappingMulInt, MulFloat, DivSigned, DivUnsigned, DivFloat, ModSigned, ModUnsigned, ModFloat,
+    LessSigned, LessUnsigned, LessFloat, EqInt, EqFloat, BitwiseAnd, BitwiseOr, BitwiseXor, BitwiseShl, BitwiseShr;
+    BitwiseNot, SignExtend, ZeroExtend, SignedToFloat, UnsignedToFloat, FloatToSigned, FloatToUnsigned, FloatPromote,
+    FloatDemote, Truncate, Deref, Transmute
+);

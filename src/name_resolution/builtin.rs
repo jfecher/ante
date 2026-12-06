@@ -21,6 +21,10 @@ pub enum Builtin {
     Never,
     /// The core `intrinsic` function used in the stdlib as a placeholder for compiler intrinsics
     Intrinsic,
+    /// The effect of returning from an enclosing function from within a loop or handle expression.
+    /// It has no operations and can't be named, so only the [crate::parser::cst::ReturnPoint]
+    /// it returns to handles it. It tells which calls may unwind to one.
+    NonLocalReturn,
 }
 
 impl Builtin {
@@ -54,6 +58,7 @@ impl Builtin {
             Builtin::Array => Some(Type::ARRAY),
             Builtin::Never => Some(Type::NEVER),
             Builtin::Intrinsic => None,
+            Builtin::NonLocalReturn => Some(Type::NON_LOCAL_RETURN),
         }
     }
 }
@@ -68,6 +73,7 @@ impl std::fmt::Display for Builtin {
             Builtin::Array => write!(f, "Array"),
             Builtin::Never => write!(f, "Never"),
             Builtin::Intrinsic => write!(f, "intrinsic"),
+            Builtin::NonLocalReturn => write!(f, "NonLocalReturn"),
         }
     }
 }

@@ -7,6 +7,13 @@ bad_returns_ref () =
     x = 5
     fn () -> ref x
 
+// Copying a captured reference does not let a closure outlive what it refers to
+adder (x: ref I32) = fn (y: I32) -> x.* + y
+
+bad_copied_ref () =
+    base = 10
+    adder base
+
 main () = ()
 
 // args: --check --no-color
@@ -27,5 +34,12 @@ main () = ()
 //  8 |     fn () -> ref x	// error: This reference to x outlives its scope
 //    |     ^^^^^^^^^^^^^^
 // 
-// Found 2 errors and 0 warnings
+// examples/typechecking/borrows/closure_capture_escape.an:15:5
+// 13 | bad_copied_ref () =
+// 14 |     base = 10	// note: base is only valid until the end of this scope
+//    |     ----
+// 15 |     adder base	// error: This reference to base outlives its scope
+//    |     ^^^^^^^^^^
+// 
+// Found 3 errors and 0 warnings
 

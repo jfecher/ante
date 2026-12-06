@@ -1,0 +1,158 @@
+effect Plain =
+    ask: fn Unit -> I32
+
+effect Stored =
+    once yield: fn I32 -> Unit
+
+apply (f: once fn Unit [env] -> a can e) {Drop env e}: a can e = f ()
+
+use_plain (): I32 can Plain = ask () + 1
+use_stored (): Unit can Stored = yield 1
+
+bad_closure (): I32 =
+    handle use_plain ()
+    | ask () -> apply fn () -> resume 1
+
+bad_loop (): I32 =
+    handle use_plain ()
+    | ask () ->
+        var out = 0
+        for i in 0 .. 3 do
+            if i == 1 then
+                out := resume 10
+                break
+        out
+
+bad_value (): I32 =
+    handle use_plain ()
+    | ask () ->
+        k = resume
+        k 1
+
+// The body of a nested `handle` runs in place, but a closure within it does not
+bad_closure_in_handle (): I32 =
+    handle use_plain ()
+    | ask () ->
+        handle apply fn () -> resume 1
+        | yield _ -> 0
+
+// The `resume` of a `once` operation is a value, but there is only one of it
+bad_twice (): Unit =
+    handle use_stored ()
+    | yield _ ->
+        k = resume
+        k ()
+        k ()
+
+type Kept env =
+   | Nothing
+   | Later (once fn Unit [env] -> Kept env)
+
+finish (kept: Kept env): Unit =
+    match kept
+    | Nothing -> ()
+    | Later k -> finish (k ())
+
+effect Other =
+    other: fn Unit -> Unit
+
+use_both (): Unit can Stored, Other =
+    other ()
+    yield 1
+
+// Resuming goes on to perform `other`, whose handler belongs to whoever called this function
+bad_escapes_function () =
+    handle
+        use_both ()
+        Kept.Nothing
+    | yield _ -> Kept.Later resume
+
+// Here that is the outer `handle`, which `resume` may reach but not leave
+bad_escapes_handler () =
+    handle
+        kept = handle
+                use_both ()
+                Kept.Nothing
+            | yield _ -> Kept.Later resume
+        kept
+    | other () -> resume ()
+
+ok_stays_in_handler (): Unit =
+    handle
+        kept = handle
+                use_both ()
+                Kept.Nothing
+            | yield _ -> Kept.Later resume
+        finish kept
+    | other () -> resume ()
+
+main () = ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/resume_kinds.an:14:32
+// 13 |     handle use_plain ()
+//    |     // error: resume can only be called directly in its handler branch unless ask is declared once
+// 14 |     | ask () -> apply fn () -> resume 1
+//    |                                ^^^^^^
+// 
+// examples/typechecking/resume_kinds.an:22:24
+// 21 |             if i == 1 then
+//    |                 // error: Cannot move resume in a for loop because it may be executed multiple times
+// 22 |                 out := resume 10
+//    |                        ^^^^^^
+// 23 |                 break
+// 
+// examples/typechecking/resume_kinds.an:22:24
+// 21 |             if i == 1 then
+//    |                 // error: resume can only be called directly in its handler branch unless ask is declared once
+// 22 |                 out := resume 10
+//    |                        ^^^^^^
+// 23 |                 break
+// 
+// examples/typechecking/resume_kinds.an:29:13
+// 28 |     | ask () ->
+//    |         // error: resume can only be called directly in its handler branch unless ask is declared once
+// 29 |         k = resume
+//    |             ^^^^^^
+// 30 |         k 1
+// 
+// examples/typechecking/resume_kinds.an:36:31
+// 35 |     | ask () ->
+//    |         // error: resume can only be called directly in its handler branch unless ask is declared once
+// 36 |         handle apply fn () -> resume 1
+//    |                               ^^^^^^
+// 37 |         | yield _ -> 0
+// 
+// examples/typechecking/resume_kinds.an:45:9
+// 43 |         k = resume
+// 44 |         k ()	// note: k was previously moved here
+//    |         -
+// 45 |         k ()	// error: Use of moved value k
+//    |         ^
+// 
+// examples/typechecking/resume_kinds.an:65:5
+// 64 | bad_escapes_function () =
+//    |     // error: This holds a resume which would outlive the handlers of the effects it resumes into
+// 65 |     handle
+//    |     ^^^^^^
+//    |         // note: this handle performs other effects, so its resume has to stay within the function or handle handling them
+// 66 |         use_both ()
+//    | -------------------
+// 67 |         Kept.Nothing
+// 
+// examples/typechecking/resume_kinds.an:77:9
+// 73 |         kept = handle
+//    |                 // note: this handle performs other effects, so its resume has to stay within the function or handle handling them
+// 74 |                 use_both ()
+//    | ---------------------------
+// 75 |                 Kept.Nothing
+// 76 |             | yield _ -> Kept.Later resume
+//    |         // error: This holds a resume which would outlive the handlers of the effects it resumes into
+// 77 |         kept
+//    |         ^^^^
+// 78 |     | other () -> resume ()
+// 
+// Found 8 errors and 0 warnings
+

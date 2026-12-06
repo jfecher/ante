@@ -7,6 +7,11 @@ reader (a: Arc I32): I32 =
     as_ref a
 
 main () =
+    // Spawn a thread with a capturing closure, then join
+    base = 100
+    t = spawn (do base + 42)
+    println (join t)
+
     original = Arc.of 99
     c = clone original
     t = spawn (do reader c)
@@ -17,6 +22,7 @@ main () =
 
 // args: --delete-binary --no-color
 // expected stdout:
+// 142
 // 99
 // 99
 

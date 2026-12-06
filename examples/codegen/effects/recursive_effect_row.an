@@ -1,0 +1,33 @@
+// A type may hold itself in the effect row of a function it holds
+
+effect Emit t =
+    emit: fn t -> Unit
+
+type Gen = next: (fn Unit -> Unit can Emit Gen), id: I32
+
+impl copy_gen: Copy Gen with
+    (.*) = deref
+
+emit_second (): Unit can Emit Gen =
+    emit (Gen emit_third 2)
+
+emit_third (): Unit can Emit Gen =
+    emit (Gen emit_second 3)
+
+main () =
+    var gen = Gen emit_second 1
+    var steps = 0
+    while steps < 4 do
+        println gen.id
+        handle gen.next ()
+        | emit next ->
+            gen := next
+            resume ()
+        steps += 1
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 1
+// 2
+// 3
+// 2

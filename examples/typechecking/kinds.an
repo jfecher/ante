@@ -1,3 +1,4 @@
+import Std.Array.array_get_unchecked
 
 // Non-generic user-defined type used as annotation
 type Foo = foo: Unit
@@ -20,9 +21,44 @@ bad_app (x: Foo Bool) : Foo Bool = x
 // Error case: Box has Kind::TypeConstructorSimple(1), not Kind::Type
 bad_unapplied (x: Box) : Box = x
 
+// Error case: a type variable takes no arguments
+trait Functor f =
+    map: fn (f I32) -> f I32
+
+// A `U32`-kinded generic for type-level array lengths
+type Buffer (n: U32) (t: type) =
+    storage: Array n t
+
+// `type` is the default; `(t: type)` is equivalent to bare `t`
+type Pair (a: type) (b: type) =
+    fst: a
+    snd: b
+
+// Use-site inference: `n` and `t` get their kinds from `Array n t`
+get_first (arr: ref Array n t): ref t =
+    array_get_unchecked arr 0
+
+// Explicit `forall` overrides inference for an annotated signature
+take_len: forall (n: U32) t. fn (ref Array n t) -> Usz =
+    fn arr -> array_len arr
+
+// Use-site error: `n` is used both as a `U32` argument (slot 0 of Array)
+// and as a regular type (the field's own type, kind `type`).
+type Bad n t =
+    arr: Array n t
+    extra: n
+
+bad_fn (x: n) (_array: Array n t) = x
+
+// Conflict between explicit annotation and inferred usage
+type Mismatch (n: type) =
+    arr: Array n I32
+
 // args: -e ast-t --no-color
 // expected exit status: 1
 // expected stdout:
+// import Std.Array.array_get_unchecked
+// 
 // type Foo =
 //     foo: Unit
 // 
@@ -38,29 +74,88 @@ bad_unapplied (x: Box) : Box = x
 // (bad_app: fn (error) -> (error) is pure) (x: (error)): Foo Bool = (x: (error))
 // 
 // (bad_unapplied: fn Box -> Box is pure) (x: Box): Box = (x: Box)
+// 
+// type Functor f ($impl = _) =
+//     map: fn (f I32) -> f I32
+// 
+// type Buffer (n: U32) (t: type) =
+//     storage: Array n t
+// 
+// type Pair (a: type) (b: type) =
+//     fst: a
+//     snd: b
+// 
+// (get_first: fn (ref 'arr (Array n t)) -> ref 'arr t is pure) (arr: ref 'arr (Array n t)): ref t =
+//     (array_get_unchecked: fn (ref 'arr (Array n t)) Usz -> ref 'arr t is pure) (arr: ref 'arr (Array n t)) 0
+// 
+// (take_len: fn (ref '_ (Array n t)) -> Usz is pure) =
+//     fn (arr: ref '_ (Array n t)) -> (array_len: fn (ref '_ (Array n t)) -> Usz is pure) (arr: ref '_ (Array n t))
+// 
+// type Bad n t =
+//     arr: Array n t
+//     extra: n
+// 
+// (bad_fn: fn n (Array n t) -> n is pure) (x: n) (_array: Array n t) = (x: n)
+// 
+// type Mismatch (n: type) =
+//     arr: Array n I32
 
 // expected stderr:
-// examples/typechecking/kinds.an:18:13
-// 17 | // Error case: Foo has Kind::Type, applying it to Bool is a kind mismatch
-// 18 | bad_app (x: Foo Bool) : Foo Bool = x	// error: Expected 0 arguments but found 1
+// examples/typechecking/kinds.an:19:13
+// 18 | // Error case: Foo has Kind::Type, applying it to Bool is a kind mismatch
+// 19 | bad_app (x: Foo Bool) : Foo Bool = x	// error: Expected 0 arguments but found 1
 //    |             ^^^^^^^^
 // 
-// examples/typechecking/kinds.an:18:25
-// 17 | // Error case: Foo has Kind::Type, applying it to Bool is a kind mismatch
-// 18 | bad_app (x: Foo Bool) : Foo Bool = x	// error: Expected 0 arguments but found 1
+// examples/typechecking/kinds.an:19:25
+// 18 | // Error case: Foo has Kind::Type, applying it to Bool is a kind mismatch
+// 19 | bad_app (x: Foo Bool) : Foo Bool = x	// error: Expected 0 arguments but found 1
 //    |                         ^^^^^^^^
 // 
-// examples/typechecking/kinds.an:21:19
-// 20 | // Error case: Box has Kind::TypeConstructorSimple(1), not Kind::Type
+// examples/typechecking/kinds.an:22:19
+// 21 | // Error case: Box has Kind::TypeConstructorSimple(1), not Kind::Type
 //    | // error: Expected a type here, this type constructor is missing 1 argument
-// 21 | bad_unapplied (x: Box) : Box = x
+// 22 | bad_unapplied (x: Box) : Box = x
 //    |                   ^^^
 // 
-// examples/typechecking/kinds.an:21:26
-// 20 | // Error case: Box has Kind::TypeConstructorSimple(1), not Kind::Type
+// examples/typechecking/kinds.an:22:26
+// 21 | // Error case: Box has Kind::TypeConstructorSimple(1), not Kind::Type
 //    | // error: Expected a type here, this type constructor is missing 1 argument
-// 21 | bad_unapplied (x: Box) : Box = x
+// 22 | bad_unapplied (x: Box) : Box = x
 //    |                          ^^^
 // 
-// Found 4 errors and 0 warnings
+// examples/typechecking/kinds.an:26:13
+// 25 | trait Functor f =
+// 26 |     map: fn (f I32) -> f I32	// error: Expected 0 arguments but found 1
+//    |             ^^^^^^^
+// 
+// examples/typechecking/kinds.an:26:24
+// 25 | trait Functor f =
+// 26 |     map: fn (f I32) -> f I32	// error: Expected 0 arguments but found 1
+//    |                        ^^^^^
+// 
+// examples/typechecking/kinds.an:48:16
+// 47 | type Bad n t =
+//    |     // error: Expected a type constructor of kind U32, but found one of kind type
+// 48 |     arr: Array n t
+//    |                ^
+// 49 |     extra: n
+// 
+// examples/typechecking/kinds.an:51:16
+//    | // error: _array goes out of scope without being moved, but its type Array n t does not implement Drop
+//    | // note: Move it, implement `Drop` for its type, add a `Drop` constraint, or consume it with `Std.Mem.forget`
+// 51 | bad_fn (x: n) (_array: Array n t) = x
+//    |                ^^^^^^
+// 
+// examples/typechecking/kinds.an:51:30
+//    | // error: Expected a type constructor of kind U32, but found one of kind type
+// 51 | bad_fn (x: n) (_array: Array n t) = x
+//    |                              ^
+// 
+// examples/typechecking/kinds.an:55:16
+// 54 | type Mismatch (n: type) =
+//    |     // error: Expected a type constructor of kind U32, but found one of kind type
+// 55 |     arr: Array n I32
+//    |                ^
+// 
+// Found 10 errors and 0 warnings
 

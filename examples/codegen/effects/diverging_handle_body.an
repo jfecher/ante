@@ -1,0 +1,21 @@
+// A `handle` whose body diverges takes its type from its branches, even with no expected type
+effect Abort =
+    abort: fn I32 -> Never
+
+from_branch (n: I32): I32 =
+    y = handle abort n | abort v -> v * 2
+    y + 1
+
+// If the body and every branch diverge, so does the `handle`
+never_returns (n: I32): I32 can Abort =
+    y = handle abort n | abort v -> abort (v + 1)
+    y
+
+main () =
+    println "${from_branch 20}"
+    println "${handle never_returns 5 | abort v -> v}"
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 41
+// 6

@@ -3,10 +3,17 @@
 //! This is done as part of the borrow-checking pass since only that pass knows which places are
 //! still owned at each exit of a scope. Each drop is an ordinary call using the `Drop` impl that
 //! inference already found for the value (see [super::value_impls]), so we never search for impls
-//! here. Drops are recorded in [Drops](super::fresh_expr::Drops) for the MIR builder to emit.
+//! here. Drops are recorded in [Drops](super::fresh_expr::Drops) for the Mir builder to emit.
 //!
 //! - A binding is dropped at the end of its scope, in reverse declaration order, and at each
 //!   `return`, `break`, or `continue` that leaves its scope.
+//! - When a function unwinds, each function it unwinds through runs its [DropSlot::OnAbort] drops
+//!   for what it still owns. A return within a loop or handle unwinds to the [cst::ReturnPoint] of
+//!   that loop or handle the same way, which then returns.
+//! - A loop condition or body, or the body or a branch of a handle, runs in place and may move what
+//!   the code around it owns. So where it unwinds from, it drops whatever it may move from there on
+//!   any other path out of it which unwinds, and the call or handle it belongs to treats these as
+//!   moved when it unwinds in turn. It can only drop what it captures, so anything else leaks.
 //! - A place moved in only some branches of an `if` or `match` is dropped at the end of the others.
 //! - If a place is partially moved, each field it still owns is dropped instead.
 //! - The parameter of a `Drop` impl's `drop` is always dropped field by field.
@@ -28,14 +35,15 @@ use crate::{
     },
     shared_arc::Shared,
     type_inference::{
-        Locateable, LoopExit, TypeChecker,
+        Locateable, TypeChecker,
         affine::{MoveScope, prelude_trait},
         borrows::BorrowChecker,
         errors::TypeErrorKind,
+        free_variables::FreeVars,
         fresh_expr::DropSlot,
         places::{Place, PlaceRoot, ScopeDepth},
         type_body::TypeBody,
-        types::{Type, TypeBindings},
+        types::{Type, TypeBindings, TypeVariableId},
         value_impls::{Owned, OwnedRoot, OwnedSegment},
     },
 };
@@ -65,6 +73,9 @@ enum DroppedName {
 /// Why a place is dropped
 pub(super) enum DropCause {
     ScopeEnd,
+    /// The place's value was moved into an expression which unwinds before using it. The place
+    /// counts as moved, but its value is still to be dropped.
+    InFlight,
     /// The place is assigned to at this location
     AssignedOver(Location),
 }
@@ -105,7 +116,8 @@ pub(super) struct ClosureState {
     /// The number of move scopes enclosing the closure's body
     move_scopes: usize,
 
-    /// Each `return` reached so far, along with what the body had moved at that point
+    /// Each return reached so far, along with what the body had moved at that point. This includes
+    /// the landing of each [cst::ReturnPoint], where a return within a loop or handle returns.
     returns: Vec<(MoveScope, ExprId)>,
 }
 
@@ -115,6 +127,57 @@ pub(super) enum BranchEnd {
     Slot(DropSlot),
     /// At the end of this lambda, which is the body or a branch of a `handle`
     InLambda(ExprId),
+    /// Nowhere, since the end of the branch may run after the drops of another. Anything still
+    /// owned there leaks.
+    Nowhere,
+}
+
+/// A loop condition or body, or the body or a branch of a handle, being walked. These run in place.
+pub(super) struct InPlaceState {
+    /// The index of the first move scope the lambda's unwind sites are relative to
+    move_scopes: usize,
+
+    /// Each place the lambda may unwind from reached so far
+    sites: Vec<UnwindSite>,
+}
+
+/// An in-place lambda whose body was just walked
+pub(super) struct InPlaceLambda {
+    lambda: ExprId,
+    body_depth: ScopeDepth,
+    sites: Vec<UnwindSite>,
+}
+
+/// A place an in-place lambda may unwind from
+pub(super) struct UnwindSite {
+    /// The drops run when unwinding from here
+    slot: DropSlot,
+    /// What was moved by then, since the in-place lambda holding the site started. This includes
+    /// any scope the lambda's walk was started in, such as the moves a handle branch starts with.
+    moves: MoveScope,
+    /// The in-place lambdas the site is within, within the lambda holding the site. Innermost first.
+    within: Vec<ExprId>,
+    /// The effect row of the innermost lambda the site is within, which the drops there can use
+    row: Type,
+    /// The head of each effect which may unwind from here, if known
+    effects: Option<Vec<Origin>>,
+    /// True for a break or continue, which only unwinds to its loop
+    loop_jump: bool,
+}
+
+/// Whether unwinding from the given site may reach a branch of a handle of the handled effect, and
+/// whether it may unwind past the handle
+fn site_targets(site: &UnwindSite, handled: Option<Origin>) -> (bool, bool) {
+    match (&site.slot, &site.effects, handled) {
+        (DropSlot::BeforeJump(_), ..) => (false, true),
+        _ if site.loop_jump => (false, true),
+        // A call to a function performing no effects may still unwind if it holds a resume or
+        // a return point
+        (_, Some(effects), Some(handled)) => {
+            (effects.contains(&handled), effects.is_empty() || effects.iter().any(|effect| *effect != handled))
+        },
+        _ => (true, true),
+    }
 }
 
 impl<'local, 'inner> TypeChecker<'local, 'inner> {
@@ -349,20 +412,10 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     /// Drop what each scope from index `outermost` onward still owns at `slot`, which leaves all
     /// of these scopes
     fn drop_scopes_before(&mut self, slot: DropSlot, outermost: usize) {
-        self.drop_scopes_with(slot, outermost, |_, _, _| ());
-    }
-
-    /// Same as [Self::drop_scopes_before] but also calls `each_scope` with the index of each scope
-    /// and its drops
-    fn drop_scopes_with(
-        &mut self, slot: DropSlot, outermost: usize, mut each_scope: impl FnMut(&mut Self, usize, &[ExprId]),
-    ) {
         let scopes = self.drop_scopes.split_off(outermost);
         let mut drops = Vec::new();
-        for (offset, scope) in scopes.iter().enumerate().rev() {
-            let first_drop = drops.len();
+        for scope in scopes.iter().rev() {
             self.drop_owned(scope, &mut drops);
-            each_scope(self, outermost + offset, &drops[first_drop..]);
         }
         self.drop_scopes.extend(scopes);
         self.record_drops(slot, drops);
@@ -386,7 +439,7 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     ///
     /// The resumed value is evaluated before the drops, so it may not refer to anything the branch owns.
     pub(super) fn drop_before_tail_resume(&mut self, call_expr: ExprId, call: &cst::Call) {
-        let Some(boundary) = self.function_depth else { return };
+        let Some(boundary) = self.frame_depth else { return };
         for argument in &call.arguments {
             self.check_escapes(argument.expr, boundary);
         }
@@ -399,37 +452,279 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         }
     }
 
-    /// A `break`, `continue`, or `return` in a loop is a `call` to an effect which never resumes.
-    /// Nothing after it in the surrounding loop condition or body will run, so we need to drop
-    /// anything still owned there before `call`, the same way we would before a jump.
-    pub(super) fn drop_before_loop_jump(&mut self, call_expr: ExprId, call: &cst::Call) {
-        let Some(Some(part)) = self.loop_parts.last() else { return };
-        let outermost = part.drop_scopes;
+    /// Calls [Self::drop_on_abort] for a call of the given callee if the call may unwind. The Mir
+    /// builder checks for unwinding under the same condition.
+    pub(super) fn drop_on_abort_if_may_unwind(&mut self, callee: ExprId, site: ExprId) {
+        if self.call_may_unwind(callee) {
+            self.drop_on_abort(site, None, false);
+        }
+    }
 
-        let Some(exit) = self.tc.loop_exit(call.function) else { return };
+    /// Drop everything the function being walked still owns at the given call or handle expression,
+    /// for when that expression unwinds. It unwinds when a handler case reached from it exits, so
+    /// the function never continues past it. These drops only run in that case. The effects and
+    /// loop_jump arguments are as in [UnwindSite].
+    pub(super) fn drop_on_abort(&mut self, site: ExprId, effects: Option<Vec<Origin>>, loop_jump: bool) {
+        let Some(outermost) = self.function_scope() else { return };
+        let was_dropping_on_abort = std::mem::replace(&mut self.dropping_on_abort, true);
+        // What was evaluated last is dropped first
+        let mut drops = Vec::new();
+        let in_flight = std::mem::take(&mut self.in_flight);
+        for expr in in_flight.iter().rev() {
+            self.drop_in_flight(*expr, &mut drops);
+        }
+        self.in_flight = in_flight;
+        self.record_drops(DropSlot::OnAbort(site), drops);
+        self.drop_scopes_before(DropSlot::OnAbort(site), outermost);
+        self.dropping_on_abort = was_dropping_on_abort;
+        self.record_unwind_site(DropSlot::OnAbort(site), effects, loop_jump);
+    }
 
-        if exit == LoopExit::Return
-            && let Some(boundary) = self.function_depth
-        {
-            for argument in &call.arguments {
-                self.check_escapes(argument.expr, boundary);
+    /// Calls [Self::drop_on_abort] for a call or handle whose in-place lambdas may have moved the
+    /// given places before unwinding. These lambdas drop them instead.
+    pub(super) fn drop_on_abort_excluding(
+        &mut self, site: ExprId, moved: &[Place], effects: Option<Vec<Origin>>, loop_jump: bool,
+    ) {
+        if moved.is_empty() {
+            return self.drop_on_abort(site, effects, loop_jump);
+        }
+        let location = site.locate(self.tc);
+        self.moves.push_scope();
+        for path in moved {
+            self.moves.record_move(path.clone(), location.clone());
+        }
+        self.drop_on_abort(site, effects, loop_jump);
+        self.moves.pop_scope();
+    }
+
+    /// The head of each effect a call of the callee may perform, if they are known. These are the
+    /// effects whose handlers it may unwind to.
+    pub(super) fn callee_effects(&self, callee: ExprId) -> Option<Vec<Origin>> {
+        let function = self.tc.expr_function_type(callee)?;
+        self.tc.effect_heads(&function.effects).into_iter().collect()
+    }
+
+    /// True if a call of the callee may unwind. The Mir builder checks for unwinding under the same
+    /// condition.
+    pub(super) fn call_may_unwind(&self, callee: ExprId) -> bool {
+        self.tc.expr_types.get(&callee).is_none_or(|typ| typ.call_may_unwind(&self.tc.bindings))
+    }
+
+    /// Remember that the innermost in-place lambda being walked, if any, may unwind from the given
+    /// slot
+    pub(super) fn record_unwind_site(&mut self, slot: DropSlot, effects: Option<Vec<Origin>>, loop_jump: bool) {
+        let Some(Some(state)) = self.in_place.last() else { return };
+        let moves = self.moves.moves_since(state.move_scopes);
+        let site = UnwindSite { slot, moves, within: Vec::new(), row: self.current_row(), effects, loop_jump };
+        let Some(Some(state)) = self.in_place.last_mut() else { return };
+        state.sites.push(site);
+    }
+
+    /// Start walking the body of the lambda, which runs in place if in_place is true. Its unwind
+    /// sites are relative to the move scope at index move_scopes.
+    pub(super) fn enter_in_place(&mut self, in_place: bool, move_scopes: usize) {
+        self.in_place.push(in_place.then(|| InPlaceState { move_scopes, sites: Vec::new() }));
+    }
+
+    /// Finish walking a lambda's body after [Self::enter_in_place]. If it runs in place, it is left
+    /// for the call or handle it belongs to.
+    pub(super) fn exit_in_place(&mut self, lambda: ExprId, body_depth: ScopeDepth) {
+        let Some(Some(state)) = self.in_place.pop() else { return };
+        let finished = InPlaceLambda { lambda, body_depth, sites: state.sites };
+        self.finished_in_place.push(finished);
+    }
+
+    /// The in-place lambdas of the call or handle being walked, whose walk started once
+    /// finished_in_place had count entries
+    pub(super) fn take_in_place(&mut self, count: usize) -> Vec<InPlaceLambda> {
+        self.finished_in_place.split_off(count)
+    }
+
+    /// Each place outside of the lambda which was moved at one of the given unwind sites within it
+    fn moved_at<'b>(&self, sites: impl IntoIterator<Item = &'b UnwindSite>, body_depth: ScopeDepth) -> Vec<Place> {
+        let mut moved: Vec<Place> = Vec::new();
+        for (path, _) in sites.into_iter().flat_map(|site| site.moves.moved_paths()) {
+            let outer = self.atom_depth(path).is_some_and(|depth| depth < body_depth);
+            if outer && matches!(path.root, PlaceRoot::Variable(_)) && !moved.contains(path) {
+                moved.push(path.clone());
             }
         }
+        // Dropping a place already drops everything within it
+        let covered = |path: &Place| moved.iter().any(|other| path.is_descendant_of(other));
+        moved.iter().filter(|path| !covered(path)).cloned().collect()
+    }
 
-        // The jump may be inside the body or a branch of a `handle` within the loop. These run in
-        // place but are still lambdas, so they need to capture anything they drop on behalf of the
-        // loop.
-        self.drop_scopes_with(DropSlot::BeforeCall(call_expr), outermost, |this, scope, drops| {
-            for &(lambda, lambda_scope) in &this.handle_lambdas {
-                if lambda_scope > scope {
-                    for drop in drops {
-                        this.tc.capture_for_drop(lambda, *drop);
-                    }
+    /// Called once the body of the handle of the handled effect was walked. Unwinding to one of its
+    /// branches which never resumes from where the body moved something means it is moved for the
+    /// branch, so we drop it wherever else the body may unwind to the branch from. Returns what the
+    /// branch starts having moved.
+    pub(super) fn balance_handle_body(&mut self, handled: Option<Origin>) -> Vec<Place> {
+        let mut body = self.finished_in_place.pop().expect("the body of a `handle` was just walked");
+        let reaches = |site: &&UnwindSite| site_targets(site, handled).0;
+        let reaching = self.moved_at(body.sites.iter().filter(reaches), body.body_depth);
+        if !reaching.is_empty() {
+            for site in body.sites.iter_mut().filter(|site| site_targets(site, handled).0) {
+                self.drop_at_unwind_site(site, body.lambda, &reaching);
+            }
+        }
+        self.finished_in_place.push(body);
+        reaching
+    }
+
+    /// The given lambdas are the loop condition or body, or the body and branches of a handle,
+    /// which run in place as part of the call or handle being walked. Each may move what the code
+    /// around it owns, yet leave from some other point by unwinding past the call or handle, such
+    /// as for a return within it or an effect handled outside of it. What it moved on the way to
+    /// each of these is only known statically there. So at each place one of them may unwind past
+    /// the call or handle from, we drop what any of them may move before another, and return each
+    /// of these places for the call or handle to treat as moved when it unwinds. A place that isn't
+    /// captured where it would be dropped leaks instead.
+    ///
+    /// A branch of a handle runs before the body unwinds from where it performed the operation the
+    /// branch handles, and starts with what the body moved there. Where the body may unwind to a
+    /// branch as well as past the handle, dropping more there would mean the branch starts without
+    /// it, so that leaks if it unwinds past instead. For a handle, the handle argument holds its
+    /// body and the effect it handles.
+    ///
+    /// Each unwind site is then passed on to the in-place lambda this call or handle is in, if any,
+    /// where it unwinds through the call or handle in turn. A break or continue only unwinds to the
+    /// loop it is in, so is left out of the loop's call.
+    ///
+    /// Expects the move scopes to be as they were before the lambdas of the call or handle were
+    /// walked.
+    pub(super) fn balance_in_place(
+        &mut self, mut lambdas: Vec<InPlaceLambda>, handle: Option<(ExprId, Option<Origin>)>,
+    ) -> Vec<Place> {
+        if handle.is_none() {
+            for lambda in &mut lambdas {
+                lambda.sites.retain(|site| !site.loop_jump);
+            }
+        }
+        let handled = handle.and_then(|(_, handled)| handled);
+        let is_body = |lambda: &InPlaceLambda| handle.is_some_and(|(body, _)| body == lambda.lambda);
+        let past = |site: &&UnwindSite| site_targets(site, handled).1;
+        let mut moved = Vec::new();
+        for lambda in &lambdas {
+            moved.extend(self.moved_at(lambda.sites.iter().filter(past), lambda.body_depth));
+        }
+        let covered = |path: &Place| moved.iter().any(|other| path.is_descendant_of(other));
+        let moved = mapvec(moved.iter().filter(|path| !covered(path)), Clone::clone);
+
+        let parent_moves = match self.in_place.last() {
+            Some(Some(parent)) => Some(self.moves.moves_since(parent.move_scopes)),
+            _ => None,
+        };
+        let mut passed_on = Vec::new();
+        for lambda in lambdas {
+            let in_body = is_body(&lambda);
+            for mut site in lambda.sites {
+                // The body dropped what it could where it may reach a branch
+                let targets = site_targets(&site, handled);
+                if targets.1 && !(in_body && targets.0) && !moved.is_empty() {
+                    self.drop_at_unwind_site(&mut site, lambda.lambda, &moved);
+                }
+                if let Some(parent_moves) = &parent_moves {
+                    let mut moves = parent_moves.clone();
+                    moves.overlay(&site.moves);
+                    site.moves = moves;
+                    site.within.push(lambda.lambda);
+                    passed_on.push(site);
                 }
             }
-        });
+        }
+        if let Some(Some(parent)) = self.in_place.last_mut() {
+            parent.sites.extend(passed_on);
+        }
+        moved
+    }
 
-        if exit == LoopExit::Jump {
+    /// Drop each of the moved places still owned at the given unwind site of the lambda. Each
+    /// counts as moved there from then on.
+    fn drop_at_unwind_site(&mut self, site: &mut UnwindSite, lambda: ExprId, moved: &[Place]) {
+        let was_dropping_on_abort =
+            std::mem::replace(&mut self.dropping_on_abort, matches!(site.slot, DropSlot::OnAbort(_)));
+        let location = lambda.locate(self.tc);
+        let lambdas = site.within.iter().copied().chain(std::iter::once(lambda)).collect::<Vec<_>>();
+        self.moves.reenter_scope(std::mem::take(&mut site.moves));
+        self.function_rows.push(site.row.clone());
+        self.balancing_in_place = true;
+        let mut drops = Vec::new();
+        for path in moved {
+            let mut path_drops = Vec::new();
+            self.drop_place(path, false, &DropCause::ScopeEnd, &mut path_drops);
+            if self.can_drop_within(&lambdas, &path_drops) {
+                drops.extend(path_drops);
+            }
+            self.moves.record_move(path.clone(), location.clone());
+        }
+        site.moves = self.moves.pop_scope();
+        self.function_rows.pop();
+        self.balancing_in_place = false;
+        self.dropping_on_abort = was_dropping_on_abort;
+        // The body and branches of a handle may not mention what they now drop, so they capture it
+        let handle_lambdas = lambdas.iter().filter(|lambda| self.tc.item.handle_lambdas.contains(lambda));
+        for handle_lambda in handle_lambdas.copied().collect::<Vec<_>>() {
+            for drop in &drops {
+                self.tc.capture_for_drop(handle_lambda, *drop);
+            }
+        }
+        self.record_drops(site.slot, drops);
+    }
+
+    /// True if the bindings would bind an open end of the given effect row, adding effects to it
+    fn binds_row_end(&self, row: &Type, bindings: &TypeBindings) -> bool {
+        let none = TypeBindings::default();
+        let entries = self.tc.collect_effects(row, &none);
+        entries.iter().any(|entry| matches!(entry, Type::Variable(id) if bindings.contains_key(id)))
+    }
+
+    /// True if the drops only refer to what each loop condition or body among the lambdas captures.
+    /// These decide their captures before they are borrow checked, unlike the body and branches of
+    /// a handle.
+    fn can_drop_within(&self, lambdas: &[ExprId], drops: &[ExprId]) -> bool {
+        let mut used = FreeVars::default();
+        for drop in drops {
+            used.find_free_variables(*drop, self.tc);
+        }
+        let context = self.tc.current_extended_context();
+        let loop_parts = lambdas.iter().filter(|lambda| self.tc.is_loop_part(**lambda));
+        loop_parts.into_iter().all(|lambda| {
+            let captures = context.get_closure_environment(*lambda);
+            used.free_vars.iter().all(|name| {
+                context.drops().names_temporary(*name) || captures.is_some_and(|captures| captures.contains(name))
+            })
+        })
+    }
+
+    /// Drop the value of the given expression, which is in flight
+    fn drop_in_flight(&mut self, expr: ExprId, drops: &mut Vec<ExprId>) {
+        let Some(typ) = self.tc.expr_types.get(&expr).cloned() else { return };
+        if self.tc.diverges(&typ) {
+            return;
+        }
+        // An earlier site the function may unwind from already named the value itself
+        let named = self.tc.current_extended_context().drops().temporary(expr).is_some();
+        match self.tc.try_build_move_path(expr) {
+            // The value was moved out of this place, which is why the place no longer drops it
+            Some(place) if !named => {
+                if self.moves.moved(&place).is_some_and(|(moved, _)| place.is_within(moved)) {
+                    self.drop_place(&place, false, &DropCause::InFlight, drops);
+                }
+            },
+            _ => {
+                if !self.tc.copy_impl_found(&Owned::new(OwnedRoot::Value(expr)), &typ) {
+                    let name = self.name_temporary(expr, "argument", typ);
+                    self.drop_place(&Place::variable(name), false, &DropCause::ScopeEnd, drops);
+                }
+            },
+        }
+    }
+
+    /// A break or continue in a loop is a call to an effect which never resumes. Nothing after it
+    /// in the surrounding loop condition or body will run. What is still owned there is dropped as
+    /// the call unwinds.
+    pub(super) fn leave_loop(&mut self, call: &cst::Call) {
+        if matches!(self.loop_parts.last(), Some(Some(_))) && self.tc.is_loop_jump(call.function) {
             self.jump_to_loop();
         }
     }
@@ -455,8 +750,23 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     /// Remember what the innermost closure had moved by the time it reached the `return` expression `jump`
     pub(super) fn return_from_closure(&mut self, jump: ExprId) {
         let Some(Some(state)) = self.closures.last_mut() else { return };
-        let moves = self.moves.state_since(state.move_scopes);
+        let moves = self.moves.moves_since(state.move_scopes);
         state.returns.push((moves, jump));
+    }
+
+    /// A return within the lambdas of the given [cst::ReturnPoint] returns from the innermost
+    /// closure there once the in-place lambdas within it have unwound. Those lambdas may have moved
+    /// each of the given moved places.
+    pub(super) fn return_to_point(&mut self, point: ExprId, moved: &[Place]) {
+        let Some(Some(state)) = self.closures.last() else { return };
+        let mut moves = self.moves.moves_since(state.move_scopes);
+        let location = point.locate(self.tc);
+        for path in moved {
+            moves.insert_moved_path(path.clone(), location.clone());
+        }
+        if let Some(Some(state)) = self.closures.last_mut() {
+            state.returns.push((moves, point));
+        }
     }
 
     /// If its type doesn't already say, decide whether the lambda whose body was just walked is a
@@ -475,9 +785,15 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
 
         // A capture bound within an alias pattern is moved as part of the alias, so check its place
         // within the alias
-        let captures = state.as_ref().map_or(&[][..], |state| &state.captures);
+        let (captures, returns) =
+            state.as_ref().map_or((&[][..], &[][..]), |state| (&state.captures[..], &state.returns[..]));
         let places = mapvec(captures, |name| self.tc.binding_place(*name));
-        let moved = moves.moved_paths().filter(|(path, _)| places.iter().any(|place| path.overlaps(place)));
+        // A return never reaches the end of the body, so check what was moved before each as well
+        let mut exits = MoveScope::default();
+        for exit in std::iter::once(moves).chain(returns.iter().map(|(moves, _)| moves)) {
+            exits.merge_moves(exit);
+        }
+        let moved = exits.moved_paths().filter(|(path, _)| places.iter().any(|place| path.overlaps(place)));
         let moved = mapvec(moved, |(path, location)| (path.clone(), location.clone()));
 
         self.tc.bind_if_unbound(&function.once, if moved.is_empty() { Type::MANY } else { Type::ONCE });
@@ -621,14 +937,18 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         let mut reaching = Vec::with_capacity(branches.len());
         for (scope, end) in branches {
             let Some(scope) = scope else { continue };
-            self.moves.reenter_scope(scope);
             let slot = match end {
                 BranchEnd::Slot(slot) => slot,
                 BranchEnd::InLambda(lambda) => {
                     self.push_function_row(lambda);
                     DropSlot::After(self.lambda_body(lambda))
                 },
+                BranchEnd::Nowhere => {
+                    reaching.push(scope);
+                    continue;
+                },
             };
+            self.moves.reenter_scope(scope);
             let mut drops = Vec::new();
             for path in &moved {
                 self.drop_place(path, false, &DropCause::ScopeEnd, &mut drops);
@@ -714,13 +1034,16 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     /// Reports an error if none was found.
     fn drop_value(&mut self, value: ExprId, dropped: &Dropped) -> Option<ExprId> {
         let Some(dictionary) = self.tc.drop_dictionary(&dropped.owned) else {
-            self.report_missing_drop(dropped);
+            // A value which is moved wherever the function completes has no Drop impl looked
+            // up for it. If the function unwinds while still owning it, it is leaked.
+            if !self.dropping_on_abort {
+                self.report_missing_drop(dropped);
+            }
             return None;
         };
         self.tc.check_expr(value, &dropped.typ, TypeErrorKind::General);
         let (drop, effects) = self.tc.dictionary_drop_call(value, dictionary, dropped.location.clone());
-        self.check_drop_effects(effects, dropped);
-        Some(drop)
+        self.check_drop_effects(effects, dropped).then_some(drop)
     }
 
     /// True if values of `dropped`'s type need to be dropped at all. Reports an error if nothing
@@ -742,8 +1065,17 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         &mut self, place: &Place, typ: Type, take_apart: bool, cause: &DropCause, drops: &mut Vec<ExprId>,
     ) {
         let PlaceRoot::Variable(root) = place.root else { return };
+        if self.never_dropped.contains(&root) {
+            return;
+        }
+        // A type which is still being inferred where the function may unwind has no Drop
+        // impl looked up for it yet
+        if self.dropping_on_abort && typ.contains_unbound_variable(&self.tc.bindings) {
+            return;
+        }
         let Some(owned) = self.tc.owned_place(place) else { return };
-        let partially_moved = match self.moves.moved(place) {
+        let moved = if matches!(cause, DropCause::InFlight) { None } else { self.moves.moved(place) };
+        let partially_moved = match moved {
             Some((moved, _)) if place.is_within(moved) => return,
             Some(_) => true,
             None => false,
@@ -753,18 +1085,35 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         if typ.contains_error(&self.tc.bindings) || self.tc.copy_impl_found(&owned, &typ) {
             return;
         }
+
+        // A function may unwind from many places while owning the same value. Each of them
+        // uses the same expression to drop it so that the code for it can be shared.
+        let whole = !partially_moved && !take_apart;
+        // A drop balancing an in-place lambda checks its effects where it runs
+        let shared = self.dropping_on_abort && !self.balancing_in_place;
+        if whole
+            && shared
+            && let Some(drop) = self.abort_drops.get(&owned)
+        {
+            drops.push(*drop);
+            return;
+        }
+
         // Errors from an assignment point to the assignment rather than the place's declaration
         let (name, location) = match cause {
             DropCause::AssignedOver(location) => (DroppedName::AssignedOver, location.clone()),
             DropCause::ScopeEnd if self.is_temporary(root) => (DroppedName::Temporary, root.locate(self.tc)),
-            DropCause::ScopeEnd => (DroppedName::Place(place.clone()), root.locate(self.tc)),
+            DropCause::ScopeEnd | DropCause::InFlight => (DroppedName::Place(place.clone()), root.locate(self.tc)),
         };
         let dropped = Dropped { name, typ, location, owned };
-        if !partially_moved && !take_apart {
+        if whole {
             if self.drop_is_known(&dropped)
                 && let Some(value) = self.tc.place_expr(place, &dropped.location)
                 && let Some(drop) = self.drop_value(value, &dropped)
             {
+                if shared {
+                    self.abort_drops.insert(dropped.owned.clone(), drop);
+                }
                 drops.push(drop);
             }
             return;
@@ -867,7 +1216,9 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         if !matches!(self.tc.follow_type(&dropped.typ), Type::Variable(_)) {
             return true;
         }
-        self.report_missing_drop(dropped);
+        if !self.dropping_on_abort {
+            self.report_missing_drop(dropped);
+        }
         false
     }
 
@@ -881,13 +1232,37 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
 
     /// Add `effects`, the effects `drop` performs on `dropped`, to the innermost function being
     /// walked, or report an error if they aren't allowed there
-    fn check_drop_effects(&mut self, effects: Type, dropped: &Dropped) {
+    ///
+    /// Returns false if the drop may not run here.
+    fn check_drop_effects(&mut self, effects: Type, dropped: &Dropped) -> bool {
         let row = self.current_row();
         // `try_unify` rather than `unify` so that a mismatch is reported as a disallowed drop
         // effect rather than a type error
         if let Ok(bindings) = self.tc.try_unify(&effects, &row) {
+            // Drops balancing an in-place lambda are left out rather than given effects the lambda
+            // doesn't otherwise have
+            if self.balancing_in_place && self.binds_row_end(&row, &bindings) {
+                return false;
+            }
+            // An end left open for drops is bound to the drop's effects and a fresh end, which
+            // stays open for later drops and is closed along with the end it replaced
+            let open_for_drops =
+                |id: &TypeVariableId| self.tc.loop_row_ends.contains(id) || self.tc.effect_bounds.contains_key(id);
+            let extended: Vec<TypeVariableId> = bindings.keys().copied().filter(open_for_drops).collect();
             self.tc.bindings.extend(bindings);
-            return;
+            let none = TypeBindings::default();
+            for id in extended {
+                for entry in self.tc.collect_effects(&Type::Variable(id), &none) {
+                    if let Type::Variable(end) = entry {
+                        self.tc.deferred_effect_defaults.push(end);
+                    }
+                }
+            }
+            return true;
+        }
+        // A value the function may not drop is leaked if it unwinds while owning it
+        if self.dropping_on_abort || self.balancing_in_place {
+            return false;
         }
         let none = TypeBindings::default();
         let mut effects = self.tc.collect_effects(&effects, &none);
@@ -897,6 +1272,7 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         let typ = self.tc.type_to_string(&dropped.typ);
         let location = dropped.location.clone();
         self.tc.compiler.accumulate(Diagnostic::DropEffectNotAllowed { name, typ, effects, location });
+        false
     }
 
     /// The effect row of the innermost function being walked

@@ -1,0 +1,33 @@
+main () =
+    0xff
+    0b1010
+    0o17
+    0xdead_beef
+    0b1111_0000
+    0xffu8
+    0b1010i16
+
+invalid_suffix () = 3_2_fdsa
+
+// args: -e ast --no-color
+// expected exit status: 1
+// expected stdout:
+// main () =
+//     255
+//     10
+//     15
+//     3735928559
+//     240
+//     255_U8
+//     10_I16
+// 
+// invalid_suffix () = 32
+
+// expected stderr:
+// examples/parser/integer_literals.an:10:21
+//    | // error: Invalid suffix after integer literal. Expected an integer type like i32 or a space to separate the two tokens
+// 10 | invalid_suffix () = 3_2_fdsa
+//    |                     ^^^^
+// 
+// Found 1 error and 0 warnings
+

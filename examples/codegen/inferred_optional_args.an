@@ -1,5 +1,4 @@
 import Std.Collections.HashMap.module, type, drop_hashmap
-import Std.Hash.hash_u8
 
 // The map's `Hash` impl is omitted from the return type so it is inferred from the body
 build (): HashMap U8 I32 can Panic =

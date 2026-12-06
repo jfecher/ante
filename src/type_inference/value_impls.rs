@@ -13,7 +13,7 @@
 //! The borrow walk only reads the results, see [TypeChecker::copy_impl_found] and
 //! [TypeChecker::drop_dictionary]. It never searches for implicits itself.
 
-use std::{collections::BTreeSet, rc::Rc};
+use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
 
@@ -224,11 +224,11 @@ impl TypeChecker<'_, '_> {
     }
 
     /// Add to the free variables of `lambda` whatever the `Drop` impls of values it may drop refer
-    /// to. These values are those it owns, plus what it captures by value. We have
+    /// to. These values are those it owns, plus the captures in `dropped`. We have
     /// to do this here since drops are only inserted once the lambda is borrow checked, after its
     /// environment is decided. If we can't search for a value's impl yet, any local `Drop` impl in
     /// its scope could drop it, so we capture them all.
-    pub(super) fn capture_drop_impls(&mut self, lambda: &mut FreeVars, is_move: bool, moved: &BTreeSet<NameId>) {
+    pub(super) fn capture_drop_impls(&mut self, lambda: &mut FreeVars, dropped: impl IntoIterator<Item = NameId>) {
         // Dictionaries only refer to locals that are implicits in scope, so we only need to
         // capture those visible outside of the lambda
         if self.implicits_in_scope().all(|name| lambda.defined_in_fn.contains(&name)) {
@@ -237,8 +237,7 @@ impl TypeChecker<'_, '_> {
         let values = lambda.exprs.iter().flat_map(|expr| [OwnedRoot::Value(*expr), OwnedRoot::Referent(*expr)]);
         let mut roots: Vec<_> = values.collect();
         roots.extend(lambda.defined_in_fn.iter().map(|name| OwnedRoot::Name(*name)));
-        let by_value = lambda.free_vars.iter().filter(|name| is_move || moved.contains(name));
-        roots.extend(by_value.map(|name| OwnedRoot::Name(*name)));
+        roots.extend(dropped.into_iter().map(OwnedRoot::Name));
         for root in roots {
             // We only know the value's parts once we know its type
             for owned in self.values_with_impls(root) {
@@ -268,6 +267,28 @@ impl TypeChecker<'_, '_> {
     pub(super) fn request_temporary_impls(&mut self, expr: ExprId, with_parts: bool) {
         let owned = self.owned_value(expr);
         self.request_value_impls(owned, with_parts);
+    }
+
+    /// The values of the given expressions, such as the arguments of a call or the fields of a
+    /// constructor, are evaluated in order and only used once the last one is. Until then each is
+    /// in flight and owned by nothing, so if evaluating a later one unwinds, the borrow walk drops
+    /// it there. Dropping it takes its impls, which are searched for only where a later one can run
+    /// code at all.
+    pub(super) fn request_in_flight_impls(&mut self, exprs: impl IntoIterator<Item = ExprId>) {
+        let exprs: Vec<ExprId> = exprs.into_iter().collect();
+        let Some(last_running) = exprs.iter().rposition(|expr| self.may_run_code(*expr)) else { return };
+        for expr in &exprs[..last_running] {
+            self.request_temporary_impls(*expr, false);
+        }
+    }
+
+    /// False if evaluating the given expression only reads a name or builds a constant or a closure
+    pub(super) fn may_run_code(&self, expr: ExprId) -> bool {
+        use cst::Expr;
+        !matches!(
+            &self.current_extended_context()[expr],
+            Expr::Variable(_) | Expr::Literal(_) | Expr::Lambda(_) | Expr::Extern(_) | Expr::Quoted(_) | Expr::Error
+        )
     }
 
     /// Returns the value `expr` evaluates to. This is the place it reads if that place is local,

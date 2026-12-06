@@ -8,8 +8,10 @@ use crate::{
     iterator_extensions::mapvec,
     lexer::token::{FloatKind, IntegerKind},
     mir::{
-        BlockId, FunctionType, Instruction, Mir, PrimitiveType, TerminatorInstruction, Type, Value,
+        BinaryOp, Definition, DefinitionKind, Expr, FunctionType, Prim, Program, Type, UnaryOp, Value, Var,
         existentialization::{Shared, builder::FunctionBuilder, types::Types},
+        named::TypeTable,
+        resolve::LetsCache,
     },
 };
 
@@ -35,27 +37,28 @@ const TYPE_INFO_SIZE: u64 = 24;
 
 /// Evaluates the `value` in `definition`, which may only use arithmetic and tuples. Its
 /// parameter points to a type info table of the type infos in `parameter`.
-fn evaluate(definition: &crate::mir::Definition, value: &Value, parameter: &Constant) -> Constant {
-    let mut values = FxHashMap::default();
-    for id in &definition.entry_block().instructions {
+fn evaluate(definition: &Definition, value: &Value, parameter: &Constant) -> Constant {
+    let mut values: FxHashMap<Var, Constant> = FxHashMap::default();
+    let mut expr = definition.body;
+    while let Expr::Let { var, value, rest } = &definition.exprs[expr] {
         let get = |value: &Value| match value {
             Value::Integer(constant) => Constant::Int(constant.as_u64()),
-            Value::Parameter(..) => Constant::Pointer(0),
-            Value::InstructionResult(id) => values.get(id).cloned().unwrap_or_else(|| panic!("{id:?} not evaluated")),
-            other => panic!("cannot evaluate `{other}`"),
+            Value::Var(var) if definition.parameters.contains(var) => Constant::Pointer(0),
+            Value::Var(var) => values.get(var).cloned().unwrap_or_else(|| panic!("{var:?} not evaluated")),
+            other => panic!("cannot evaluate `{other:?}`"),
         };
         let binary = |a: &Value, b: &Value, f: fn(u64, u64) -> u64| Constant::Int(f(get(a).int(), get(b).int()));
-        let result = match &definition.instructions[*id] {
-            Instruction::IndexTuple { tuple, index } => match get(tuple) {
+        let result = match value {
+            Prim::IndexTuple { tuple, index } => match get(tuple) {
                 Constant::Tuple(fields) => fields[*index as usize].clone(),
                 other => panic!("{other:?} is not a tuple"),
             },
-            Instruction::MakeTuple(fields) => Constant::Tuple(mapvec(fields, get)),
-            Instruction::PointerOffset { pointer, offset } => match get(pointer) {
+            Prim::MakeTuple(fields) => Constant::Tuple(mapvec(fields, get)),
+            Prim::PointerOffset { pointer, offset } => match get(pointer) {
                 Constant::Pointer(base) => Constant::Pointer(base + get(offset).int()),
                 other => panic!("{other:?} is not a pointer"),
             },
-            Instruction::Deref(pointer) => match (get(pointer), parameter) {
+            Prim::Unary(UnaryOp::Deref, pointer) => match (get(pointer), parameter) {
                 (Constant::Pointer(offset), Constant::Tuple(infos)) => {
                     let info = infos[(offset / TYPE_INFO_SIZE) as usize].clone();
                     match info {
@@ -65,25 +68,29 @@ fn evaluate(definition: &crate::mir::Definition, value: &Value, parameter: &Cons
                 },
                 other => panic!("cannot load from {other:?}"),
             },
-            Instruction::AddInt(a, b) => binary(a, b, u64::wrapping_add),
-            Instruction::SubInt(a, b) => binary(a, b, u64::wrapping_sub),
-            Instruction::MulInt(a, b) => binary(a, b, u64::wrapping_mul),
-            Instruction::BitwiseAnd(a, b) => binary(a, b, |a, b| a & b),
-            Instruction::BitwiseOr(a, b) => binary(a, b, |a, b| a | b),
-            Instruction::BitwiseXor(a, b) => binary(a, b, |a, b| a ^ b),
-            Instruction::BitwiseShl(a, b) => binary(a, b, |a, b| a.wrapping_shl(b as u32)),
-            Instruction::BitwiseShr(a, b) => binary(a, b, |a, b| a.wrapping_shr(b as u32)),
-            Instruction::LessUnsigned(a, b) => binary(a, b, |a, b| (a < b) as u64),
-            Instruction::BitwiseNot(a) => Constant::Int(!get(a).int()),
-            Instruction::ZeroExtend(a) => get(a),
+            Prim::Binary(op, a, b) => match op {
+                BinaryOp::AddInt => binary(a, b, u64::wrapping_add),
+                BinaryOp::SubInt => binary(a, b, u64::wrapping_sub),
+                BinaryOp::MulInt => binary(a, b, u64::wrapping_mul),
+                BinaryOp::BitwiseAnd => binary(a, b, |a, b| a & b),
+                BinaryOp::BitwiseOr => binary(a, b, |a, b| a | b),
+                BinaryOp::BitwiseXor => binary(a, b, |a, b| a ^ b),
+                BinaryOp::BitwiseShl => binary(a, b, |a, b| a.wrapping_shl(b as u32)),
+                BinaryOp::BitwiseShr => binary(a, b, |a, b| a.wrapping_shr(b as u32)),
+                BinaryOp::LessUnsigned => binary(a, b, |a, b| (a < b) as u64),
+                other => panic!("cannot evaluate `{other:?}`"),
+            },
+            Prim::Unary(UnaryOp::BitwiseNot, a) => Constant::Int(!get(a).int()),
+            Prim::Unary(UnaryOp::ZeroExtend, a) => get(a),
             other => panic!("cannot evaluate `{other:?}`"),
         };
-        values.insert(*id, result);
+        values.insert(*var, result);
+        expr = *rest;
     }
     match value {
-        Value::InstructionResult(id) => values[id].clone(),
+        Value::Var(var) => values[var].clone(),
         Value::Integer(constant) => Constant::Int(constant.as_u64()),
-        other => panic!("cannot evaluate `{other}`"),
+        other => panic!("cannot evaluate `{other:?}`"),
     }
 }
 
@@ -91,33 +98,35 @@ fn evaluate(definition: &crate::mir::Definition, value: &Value, parameter: &Cons
 fn type_info(shared: &Shared, typ: &Type, bindings: &[Type]) -> Constant {
     let needed = mapvec(0..bindings.len() as u32, |generic| generic);
     let name = Arc::new("test".to_string());
-    let mut builder = FunctionBuilder::new(shared, name, crate::mir::next_definition_id(), Type::UNIT, &needed);
-    builder.set_metadata(Value::Parameter(BlockId::ENTRY_BLOCK, 0), &[]);
+    let id = crate::mir::types::next_definition_id();
+    let mut builder = FunctionBuilder::new(shared, name, id, DefinitionKind::Function, Type::UNIT, &needed);
+    let table = builder.push_parameter(Type::POINTER);
+    builder.set_metadata(table, &[]);
     let info = builder.type_info(typ);
 
     // Returned so it is not removed as unused
-    builder.function.blocks[BlockId::ENTRY_BLOCK].terminator = Some(TerminatorInstruction::Return(info));
-    let definition = builder.finish();
+    let definition = builder.finish_returning(info);
 
     // The concrete bindings' own type infos, which need no runtime information
     let concrete = mapvec(bindings, |binding| type_info(shared, binding, &[]));
     evaluate(&definition, &info, &Constant::Tuple(concrete))
 }
 
-fn shared(mir: &Mir, reserved: FxHashMap<usize, usize>) -> Shared<'_> {
-    Shared::new(mir, Default::default(), Types::new(8, reserved))
+fn shared(program: &Program, reserved: FxHashMap<usize, usize>) -> Shared<'_> {
+    let lets = Box::leak(Box::new(LetsCache::new(program)));
+    Shared::new(lets, Default::default(), Types::new(&program.types, 8, reserved))
 }
 
 fn function(arity: usize, environment: Type) -> Type {
     let parameters = vec![Type::UNIT; arity];
-    Type::Function(Arc::new(FunctionType { parameters, environment, return_type: Type::UNIT }))
+    Type::from(FunctionType { parameters, environment, return_type: Type::UNIT })
 }
 
 #[test]
 fn runtime_layouts_match_static_layouts() {
-    let mir = Mir::default();
+    let program = Program::default();
     let reserved = [(1, 2)].into_iter().collect();
-    let shared = shared(&mir, reserved);
+    let shared = shared(&program, reserved);
 
     let (g0, g1) = (Type::generic(0), Type::generic(1));
     let templates = [
@@ -137,7 +146,7 @@ fn runtime_layouts_match_static_layouts() {
         ]),
         Type::tuple(vec![g0.clone()]),
         Type::tuple(vec![g0.clone(), g1.clone()]),
-        Type::array_with_length(Type::U32(3), Type::tuple(vec![g0.clone(), Type::BOOL])),
+        Type::array_with_length(Type::u32(3), Type::tuple(vec![g0.clone(), Type::BOOL])),
         function(1, Type::tuple(vec![g0.clone(), Type::POINTER])),
         function(1, g1.clone()),
     ];
@@ -154,7 +163,7 @@ fn runtime_layouts_match_static_layouts() {
         Type::NO_CLOSURE_ENV,
         Type::tuple(vec![Type::int(IntegerKind::U8), Type::int(IntegerKind::U64)]),
         Type::tuple(vec![Type::int(IntegerKind::U16), Type::int(IntegerKind::U8), Type::int(IntegerKind::U8)]),
-        Type::array_with_length(Type::U32(3), Type::int(IntegerKind::U16)),
+        Type::array_with_length(Type::u32(3), Type::int(IntegerKind::U16)),
         Type::union(vec![
             Type::tuple(vec![Type::int(IntegerKind::U8)]),
             Type::tuple(vec![Type::int(IntegerKind::U32), Type::CHAR]),
@@ -177,12 +186,12 @@ fn runtime_layouts_match_static_layouts() {
 
 #[test]
 fn nat_generic_array_lengths() {
-    let mir = Mir::default();
-    let shared = shared(&mir, Default::default());
+    let program = Program::default();
+    let shared = shared(&program, Default::default());
     let template = Type::array_with_length(Type::generic(0), Type::tuple(vec![Type::generic(1), Type::BOOL]));
     for length in [0, 1, 5] {
         for element in [Type::int(IntegerKind::U8), Type::int(IntegerKind::U32), Type::tuple(Vec::new())] {
-            let arguments = vec![Type::U32(length), element];
+            let arguments = vec![Type::u32(length), element];
             let expected = type_info(&shared, &template.substitute(&arguments), &[]);
             let actual = type_info(&shared, &template, &arguments);
             assert_eq!(actual, expected, "the layout of `{template}` with {arguments:?}");
@@ -192,8 +201,56 @@ fn nat_generic_array_lengths() {
 
 #[test]
 fn plain_functions_are_closures_over_an_empty_environment() {
-    let types = Types::new(8, [(1, 1)].into_iter().collect());
-    let plain = function(1, Type::Primitive(PrimitiveType::NoClosureEnv));
+    let named = TypeTable::default();
+    let types = Types::new(&named, 8, [(1, 1)].into_iter().collect());
+    let plain = function(1, Type::NO_CLOSURE_ENV);
     let closure = function(1, Type::UNIT);
     assert_eq!(types.static_layout(&plain), types.static_layout(&closure));
+}
+
+#[test]
+fn runtime_layouts_of_named_types_match_static_layouts() {
+    use crate::mir::types::next_type_id;
+    let program = Program::default();
+    let declare = |name: &str, body: Type| {
+        let id = next_type_id();
+        let name = Arc::new(name.to_string());
+        program.types.declare(id, name.clone(), 2);
+        program.types.define(id, body);
+        move |args: Vec<Type>| Type::named(id, name.clone(), args)
+    };
+    let (g0, g1) = (Type::generic(0), Type::generic(1));
+    let pair = declare("Pair", Type::tuple(vec![g0.clone(), Type::int(IntegerKind::U8), g1.clone()]));
+    let either = declare(
+        "Either",
+        Type::tuple(vec![
+            Type::tag_type(),
+            Type::union(vec![Type::tuple(vec![g0.clone()]), Type::tuple(vec![g1.clone()])]),
+        ]),
+    );
+    let shared = shared(&program, Default::default());
+
+    let templates = [
+        pair(vec![g0.clone(), g1.clone()]),
+        either(vec![g1.clone(), Type::int(IntegerKind::U32)]),
+        // A named type holding another
+        pair(vec![either(vec![g0.clone(), Type::BOOL]), g1.clone()]),
+    ];
+    let bindings = [
+        Type::int(IntegerKind::U8),
+        Type::int(IntegerKind::U64),
+        Type::UNIT,
+        Type::tuple(vec![Type::int(IntegerKind::U16), Type::int(IntegerKind::U8)]),
+        pair(vec![Type::CHAR, Type::int(IntegerKind::U32)]),
+    ];
+    for template in &templates {
+        for first in &bindings {
+            for second in &bindings {
+                let arguments = vec![first.clone(), second.clone()];
+                let expected = type_info(&shared, &template.substitute(&arguments), &[]);
+                let actual = type_info(&shared, template, &arguments);
+                assert_eq!(actual, expected, "the layout of `{template}` with `{first}` and `{second}`");
+            }
+        }
+    }
 }

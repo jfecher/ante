@@ -1,5 +1,5 @@
 import Std.Collections.Heap.impl, maxheap_of
-import Std.Collections.SeqMap.module, type, impl
+import Std.Collections.SeqMap.module, impl
 
 // The Cmp implicit of `maxheap_of` is requested before the Stream implicit of `map`, but its
 // element type is only known once Stream is found, which needs the literal 1 defaulted

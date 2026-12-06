@@ -7,6 +7,9 @@ main () =
 
     foo a b = 1 + a * b
 
+    x = 1*2 + 19 == 3*7
+    print x
+
 // args: -e ast --no-color
 // expected stdout:
 // main () =
@@ -14,4 +17,6 @@ main () =
 //     (((1 + 2) * 3) / 4) * (5 - 6)
 //     double x = x * 2
 //     foo a b = 1 + (a * b)
+//     x = ((1 * 2) + 19) == (3 * 7)
+//     print x
 

@@ -1,0 +1,147 @@
+import Std.Collections.Vec
+
+loop_assign () =
+    r = mut (ref 0)
+    for i in 0 .. 10 do
+        r := ref i
+
+global: mut (ref I32) = mut (ref 0)
+
+get_global (): mut (ref I32) = global
+
+indirect_assign () =
+    for i in 0 .. 10 do
+        x = i
+        get_global () := ref x
+    ()
+
+var_reference_reassign () =
+    var a = 1
+    var r = mut a
+    if true then
+        var b = 2
+        r := mut b
+
+write_through_alias () =
+    var a = ref 5
+    if true then
+        m = mut a
+        y = 10
+        // m: mut 'a (ref '_ I32)
+        // y can't live as long as the local a refers to
+        m := ref y
+
+// `a := v` inside `store` is invisible at the call site: only the shared place row records
+// that `r` may now refer to `y`.
+store (a: mut 'a (ref 'b I32)) (v: ref 'b I32): Unit can Mutate 'a = a := v
+
+store_through_call () =
+    var r = ref 0
+    if true then
+        y = 10
+        store (mut r) y
+
+type Holder 'a = value: ref 'a I32
+
+store_holder (dst: mut 'd (Holder 'a)) (src: Holder 'a): Unit can Mutate 'd =
+    dst := src
+
+aggregate_through_call () =
+    var out = Holder (ref 0)
+    if true then
+        y = 10
+        h = Holder (ref y)
+        store_holder (mut out) h
+
+push_in_loop () =
+    var vec = Vec.empty ()
+    for i in 0 .. 3 do
+        push vec (ref i)
+
+reads (_v: mut 'v (Vec (ref 'e I32))) (_: ref 'k I32) = ()
+
+writes (v: mut 'v (Vec (ref 'e I32))) (elem: ref 'e I32) =
+    push v elem
+
+vec_read () =
+    var nums = Vec.empty ()
+    push nums (ref 1)
+    if true then
+        reads (mut nums) 5
+
+vec_write () =
+    var nums = Vec.empty ()
+    push nums (ref 1)
+    if true then
+        writes (mut nums) 5
+
+main () = ()
+
+impl drop_holder: Drop (Holder 'a) pure with
+    drop _ = ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/borrows/store_into_outer.an:6:14
+// 4 |     r = mut (ref 0)
+// 5 |     for i in 0 .. 10 do	// note: i is only valid until the end of this scope
+//   |         -
+// 6 |         r := ref i	// error: This reference to i outlives its scope
+//   |              ^^^^^
+// 
+// examples/typechecking/borrows/store_into_outer.an:15:26
+// 13 |     for i in 0 .. 10 do
+// 14 |         x = i	// note: x is only valid until the end of this scope
+//    |         -
+// 15 |         get_global () := ref x	// error: This reference to x outlives its scope
+//    |                          ^^^^^
+// 16 |     ()
+// 
+// examples/typechecking/borrows/store_into_outer.an:23:14
+// 21 |     if true then
+// 22 |         var b = 2	// note: b is only valid until the end of this scope
+//    |             -
+// 23 |         r := mut b	// error: This reference to b outlives its scope
+//    |              ^^^^^
+// 
+// examples/typechecking/borrows/store_into_outer.an:32:14
+// 28 |         m = mut a
+// 29 |         y = 10	// note: y is only valid until the end of this scope
+//    |         -
+// 30 |         // m: mut 'a (ref '_ I32)
+// 31 |         // y can't live as long as the local a refers to
+// 32 |         m := ref y	// error: This reference to y outlives its scope
+//    |              ^^^^^
+// 
+// examples/typechecking/borrows/store_into_outer.an:42:23
+// 40 |     if true then
+// 41 |         y = 10	// note: y is only valid until the end of this scope
+//    |         -
+// 42 |         store (mut r) y	// error: This reference to y outlives its scope
+//    |                       ^
+// 
+// examples/typechecking/borrows/store_into_outer.an:54:32
+// 51 |     if true then
+// 52 |         y = 10	// note: y is only valid until the end of this scope
+//    |         -
+// 53 |         h = Holder (ref y)
+// 54 |         store_holder (mut out) h	// error: This reference to y outlives its scope
+//    |                                ^
+// 
+// examples/typechecking/borrows/store_into_outer.an:59:19
+// 57 |     var vec = Vec.empty ()
+// 58 |     for i in 0 .. 3 do	// note: i is only valid until the end of this scope
+//    |         -
+// 59 |         push vec (ref i)	// error: This reference to i outlives its scope
+//    |                   ^^^^^
+// 
+// examples/typechecking/borrows/store_into_outer.an:76:27
+// 75 |     if true then
+//    |         // error: This reference to a temporary value outlives its scope
+//    |         // note: this value is only valid until the end of this scope
+// 76 |         writes (mut nums) 5
+//    |                           ^
+// 
+// Found 8 errors and 0 warnings
+

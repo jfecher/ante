@@ -112,6 +112,7 @@ pub fn type_check_impl(context: &TypeCheckSCC, compiler: &DbHandle) -> Arc<TypeC
         if let TopLevelItemKind::Definition(definition) = &item.kind {
             checker.check_borrows(definition, depth);
         }
+        checker.create_entry_point(*item_id);
         (*item_id, checker.finish_item())
     });
 
@@ -210,12 +211,12 @@ struct TypeChecker<'local, 'inner> {
     /// while type checking, this should always be non-empty.
     current_item: Option<TopLevelId>,
 
-    /// The return type of the current function. Used to type check `return` statements.
-    function_return_type: Option<Type>,
+    /// The function a return at the point being checked returns from
+    current_function: Option<CurrentFunction>,
 
-    /// True if the innermost lambda being checked is the condition or body of a loop. A `return`
-    /// here performs an effect to leave the loop, see [Self::perform_early_return].
-    in_loop_part: bool,
+    /// The innermost loop condition or body being checked, unless the function a return returns
+    /// from is within it
+    loop_part: Option<ExprId>,
 
     /// The effect row of the function whose body is currently being checked.
     current_effect_row: Type,
@@ -301,6 +302,9 @@ struct TypeChecker<'local, 'inner> {
     /// check when binding it. See [Self::check_effect_bound].
     effect_bounds: FxHashMap<TypeVariableId, Type>,
 
+    /// The top-level main function, its effects, and its pattern, if the SCC defines a valid one
+    main: Option<(TopLevelName, Type, PatternId)>,
+
     /// The Prelude's `Mutate` effect
     mutate_name: TopLevelName,
 
@@ -368,6 +372,27 @@ struct ItemState {
 
     /// The body and each branch of every `handle` in the item
     handle_lambdas: FxHashSet<ExprId>,
+
+    /// The locals each loop condition or body containing a return captures so that the return can
+    /// drop them
+    loop_return_captures: FxHashMap<ExprId, Vec<NameId>>,
+
+    /// Maps the body of each handle in the item to the variable for the places its resumes may not
+    /// outlive, and to the effects the handle expression itself performs. The borrow checker binds
+    /// the variable.
+    resume_sites: FxHashMap<ExprId, (Type, Type)>,
+}
+
+/// The function a return returns from
+#[derive(Clone)]
+struct CurrentFunction {
+    /// Used to type check return statements
+    return_type: Type,
+
+    lambda: ExprId,
+
+    /// The name the function is defined with if it may refer to itself
+    self_name: Option<NameId>,
 }
 
 /// An impl of a trait whose constructor is being checked. Each of the impl's methods takes a
@@ -426,8 +451,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             item_types: Default::default(),
             declared_types: Default::default(),
             current_item: None,
-            function_return_type: None,
-            in_loop_part: false,
+            current_function: None,
+            loop_part: None,
             current_effect_row: Type::pure(),
             deferred_effects: Vec::new(),
             item_contexts,
@@ -447,6 +472,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             handle_environments: Default::default(),
             loop_row_ends: Default::default(),
             effect_bounds: Default::default(),
+            main: None,
             variable_kinds: Default::default(),
             type_subject_traits: Default::default(),
             requests_value_impls: true,
@@ -466,7 +492,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 let typ = if let TopLevelItemKind::Definition(definition) = &item.kind {
                     let next_id = &mut this.next_type_variable_id.get();
 
-                    // TODO: This prevents a MIR panic in examples/codegen/sync/mutex_counter.an
+                    // TODO: This prevents a Mir builder panic in examples/codegen/sync/mutex_counter.an
                     // from a subtype'd function having a different expected type at its definition
                     // vs call site. This should ideally be fixable with only `get_partial_type`.
                     let typ = match get_type::try_get_seeded_and_declared_type(
@@ -602,12 +628,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         self.std_definition_origin(SourceFileId::prelude(), name)
     }
 
-    /// Returns the origin of the `Std.EarlyReturn.early_return` operation
-    fn early_return_origin(&mut self) -> Origin {
-        let module = SourceFileId::new(CrateId::STDLIB, std::path::Path::new("EarlyReturn.an"));
-        self.std_definition_origin(module, "early_return")
-    }
-
     /// Returns the origin of the definition `name` exported by the stdlib `module`, caching it.
     fn std_definition_origin(&mut self, module: SourceFileId, name: &'static str) -> Origin {
         let exported = ExportedDefinitions(module).get(self.compiler);
@@ -635,22 +655,16 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         origin
     }
 
-    /// If `callee` resolved to an operation which exits a loop, return which kind. We check what
-    /// `callee` resolved to rather than its syntax since these operations can also be called by
-    /// name or through an alias.
-    fn loop_exit(&mut self, callee: ExprId) -> Option<LoopExit> {
+    /// True if callee resolved to `Std.Stream.(break)` or `Std.Stream.(continue)`, which the
+    /// loop itself handles. We check what callee resolved to rather than its syntax since these
+    /// operations can also be called by name or through an alias.
+    fn is_loop_jump(&mut self, callee: ExprId) -> bool {
         let path = match self.resolved_expr(callee).as_ref() {
             cst::Expr::Variable(path) => *path,
-            _ => return None,
+            _ => return false,
         };
-        let origin @ Origin::EffectOperation { .. } = self.path_origin(path)? else { return None };
-        if origin == self.prelude_definition_origin("break") || origin == self.prelude_definition_origin("continue") {
-            Some(LoopExit::Jump)
-        } else if origin == self.early_return_origin() {
-            Some(LoopExit::Return)
-        } else {
-            None
-        }
+        let Some(origin @ Origin::EffectOperation { .. }) = self.path_origin(path) else { return false };
+        origin == self.prelude_definition_origin("break") || origin == self.prelude_definition_origin("continue")
     }
 
     /// Returns the `IO` effect alias defined in the Prelude
@@ -1074,15 +1088,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     }
 }
 
-/// The ways a loop can be exited by calling one of the operations loops desugar to
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LoopExit {
-    /// `Std.Stream.(break)` or `Std.Stream.(continue)`, which the loop itself handles
-    Jump,
-    /// `Std.EarlyReturn.early_return`, which returns from the function the loop is in
-    Return,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Variance {
     /// `a <: b` Most type relations are covariant
@@ -1147,7 +1152,7 @@ pub(super) enum CoercionOutcome {
     None,
     /// The expression at the given `expr` was replaced; the caller should re-check it.
     ReplacedExpr,
-    /// The expression at `expr` was wrapped to `ref expr` or `read expr`.
+    /// The expression at the given id was wrapped in a ref or imm expression.
     /// The caller should undo any moves caused by `expr` when this occurs.
     AutoRef,
     /// The Call at `call_expr` had implicit arguments spliced in; the function expression
@@ -1214,7 +1219,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                         return CoercionOutcome::ReplacedExpr;
                     }
                 }
-                // Auto-ref: coerce `t` to `ref t` or `read t` by wrapping `expr` in a reference expression.
+                // Auto-ref coerces t to `ref t` or `imm t` by wrapping the expression in a
+                // reference expression.
                 // FIXME: simplify these rules. The `|| actual_is_place` allows us to bind to unbound
                 // type variables which requires us to do some messy tracking, preventing them from
                 // being bound to references themselves later. But without this type inference
@@ -1228,9 +1234,9 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 {
                     let kind = match self.follow_type(expected_ctor) {
                         Type::Primitive(PrimitiveType::Reference) => match self.uniform_mode(&expected_args[0]) {
-                            // TODO: Remove distinction between Mut and Read
+                            // TODO: Remove distinction between Mut and Imm
                             Some(PlaceMode::Mut) => actual_is_concrete.then_some(ReferenceKind::Mut),
-                            Some(PlaceMode::Read) => Some(ReferenceKind::Read),
+                            Some(PlaceMode::Imm) => Some(ReferenceKind::Imm),
                             None => Some(ReferenceKind::Ref),
                         },
                         _ => None,
@@ -1306,7 +1312,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             CoercionOutcome::ReplacedExpr => self.check_expr(expr, expected, kind),
             CoercionOutcome::None => {
                 // A dictionary's trait effect args may be narrower than the parameter's, in which
-                // case the mir builder adapts the dictionary to it
+                // case the Mir builder adapts the dictionary to it
                 if self.trait_has_effect_args(expected) {
                     self.coerce_dictionary(actual, expected, expr, kind);
                 } else {
@@ -1363,7 +1369,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         OnceCoercion::Wrapped
     }
 
-    /// Coerce a function value to a wider effect row, recording it for the MIR builder to wrap in a
+    /// Coerce a function value to a wider effect row, recording it for the Mir builder to wrap in a
     /// closure of the expected type. That closure captures the value, so the expected environment
     /// is bound to `actual` itself. Returns false if no coercion applies and the caller should unify.
     fn try_function_row_coercion(&mut self, actual: &Type, expected: &Type, expr: ExprId, kind: TypeErrorKind) -> bool {
@@ -1455,7 +1461,22 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
     /// True if `env` is the environment of a handler's `resume`
     fn is_resume_env(&self, env: &Type) -> bool {
-        matches!(self.follow_type(env), Type::Primitive(PrimitiveType::ResumeEnv))
+        env.is_resume_env(&self.bindings)
+    }
+
+    /// What the operation the path refers to lets its handlers do with resume
+    pub(super) fn resume_kind(&self, path: PathId) -> cst::ResumeKind {
+        let Some(Origin::EffectOperation { name, index }) = self.path_origin(path) else {
+            return cst::ResumeKind::Scoped;
+        };
+        let crate::incremental::RawItem(item, _) =
+            crate::incremental::GetItemRaw(name.top_level_item).get(self.compiler);
+        match &item.kind {
+            cst::TopLevelItemKind::EffectDefinition(effect) => {
+                effect.body.get(index as usize).map_or(cst::ResumeKind::Scoped, |operation| operation.resume)
+            },
+            _ => cst::ResumeKind::Scoped,
+        }
     }
 
     /// True if both rows have the same entries in the same order and the same open effect end.
@@ -1587,7 +1608,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         cst::Expr::Call(cst::Call { function: func_expr, arguments: vec![cst::Argument::explicit(arg_id)] })
     }
 
-    /// Synthesize a `ref`/`read` expression wrapping the original expression for
+    /// Synthesize a ref or imm expression wrapping the original expression for
     /// auto-ref coercion. The original expression at `expr` is copied to a new
     /// ExprId and the returned expression references it.
     fn auto_ref_coercion(&mut self, expr: ExprId, kind: ReferenceKind, element_type: Type) -> cst::Expr {
@@ -1645,7 +1666,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                     let b = b.follow_two(&self.bindings, new_bindings);
 
                     // If both are type variables, bind the higher id
-                    // TODO: Investigate further, this fixes some Mir panics but is indicative of
+                    // TODO: Investigate further, this fixes some Mir builder panics but is indicative of
                     // problems elsewhere
                     match b {
                         Type::Variable(b_id) if b_id > *a_id => {
@@ -1727,7 +1748,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                     self.subtype(&a_args[1], &b_args[1], element_variance, RowMode::Exact, new_bindings)
                 } else {
                     // A trait dictionary may only be adapted to wider effect args where the adaptation is
-                    // recorded for the mir builder. See [Self::subtype_widening].
+                    // recorded for the Mir builder.
                     self.subtype(a_constructor, b_constructor, Variance::Invariant, RowMode::Exact, new_bindings)?;
                     for (a_arg, b_arg) in a_args.iter().zip(b_args.iter()) {
                         self.subtype(a_arg, b_arg, Variance::Invariant, RowMode::Exact, new_bindings)?;
@@ -1794,7 +1815,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     }
 
     /// True if `typ` is a trait applied to at least one effect row, the only dictionaries whose
-    /// rows the mir builder can widen.
+    /// rows the Mir builder can widen.
     pub(super) fn trait_has_effect_args(&self, typ: &Type) -> bool {
         let Some((trait_, Some(_))) = typ.trait_application(&self.bindings, self.compiler) else { return false };
         !trait_.effect_generics().all_false()
@@ -1828,6 +1849,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     }
 
     /// Flatten `effect` into a list of effects
+    /// The head of each effect in the row, if known
+    fn effect_heads(&self, row: &Type) -> Vec<Option<Origin>> {
+        let none = TypeBindings::default();
+        mapvec(self.collect_effects(row, &none), |effect| effect.effect_head(&self.bindings, &none))
+    }
+
     fn collect_effects(&self, effect: &Type, new_bindings: &TypeBindings) -> Vec<Type> {
         match effect.follow_two(&self.bindings, new_bindings) {
             Type::Effects(row) => {
@@ -2081,7 +2108,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                             .map(|(name, (field_type, index))| {
                                 let field_type = match field_type.reference_element(&self.bindings) {
                                     Some((places, element)) if read_only => {
-                                        self.reference_type(cst::ReferenceKind::Read, places, element)
+                                        self.reference_type(cst::ReferenceKind::Imm, places, element)
                                     },
                                     _ => field_type,
                                 };
@@ -2201,7 +2228,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     }
 
     /// If the current item is the main function, ensure it has the expected signature
-    /// `fn Unit -> Unit can IO` and create the entry point which calls it
+    /// `fn Unit -> Unit can IO` and remember it for [Self::create_entry_point]
     fn check_for_main(&mut self, pattern: PatternId, typ: &Type, is_top_level: bool) {
         let Some(item) = self.current_item else { return };
 
@@ -2213,8 +2240,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         if self.current_extended_context()[name].as_str() != "main" {
             return;
         }
-
-        self.default_unshared_effects_to_pure(typ, typ);
 
         let main_effects = self.next_variable(kinds::Kind::Effect);
 
@@ -2231,18 +2256,44 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         // than on main after the inferred type is closed.
         let is_function = self.unify(typ, &expected, TypeErrorKind::MainFn, pattern);
 
+        // A drop may still add an effect of IO to the row of main once it is borrow checked, so
+        // each open end of the row is bounded by IO rather than closed here
         let io = self.get_io_effects();
-        let effects_allowed = self.unify(&main_effects, &io, TypeErrorKind::MainEffects, pattern);
+        let effects_allowed = self.try_unify(&main_effects, &io).is_ok();
+        if effects_allowed {
+            for end in self.collect_effects(&main_effects, &TypeBindings::default()) {
+                if let Type::Variable(end) = end {
+                    self.effect_bounds.insert(end, io.clone());
+                    self.deferred_effect_defaults.push(end);
+                }
+            }
+        } else {
+            self.default_unshared_effects_to_pure(typ, typ);
+            self.unify(&main_effects, &io, TypeErrorKind::MainEffects, pattern);
+        }
 
         if is_function && effects_allowed && is_top_level {
-            self.create_entry_point(TopLevelName::new(item, name), pattern);
+            self.main = Some((TopLevelName::new(item, name), main_effects, pattern));
         }
     }
 
-    /// Create the call `Std.Prelude.run_main main` for the program's entry point to run.
-    /// This expression is grabbed later and used in Mir when creating the true entry
-    /// point which calls main via this expression.
-    fn create_entry_point(&mut self, main: TopLevelName, pattern: PatternId) {
+    /// Create the call `Std.Prelude.run_main main` for the program's entry point to run, if the
+    /// item defines main. This expression is grabbed later and used in Mir when creating the true
+    /// entry point which calls main via this expression.
+    ///
+    /// This is done once main is borrow checked since passing it to run_main needs to know each
+    /// effect it has, including those of its drops.
+    fn create_entry_point(&mut self, item: TopLevelId) {
+        let Some((main, effects, pattern)) = self.main.take_if(|(main, ..)| main.top_level_item == item) else {
+            return;
+        };
+        for end in self.collect_effects(&effects, &TypeBindings::default()) {
+            self.bind_if_unbound(&end, Type::pure());
+        }
+        // Nothing borrow checks the call, so it has no use for impls to copy or drop values with
+        let requests_value_impls = std::mem::replace(&mut self.requests_value_impls, false);
+        self.push_implicits_scope();
+
         let location = self.current_extended_context().pattern_location(pattern);
         let run_main = self.private_prelude_definition_origin("run_main");
         let run_main = self.variable_of_origin("run_main", run_main, Type::ERROR, location.clone());
@@ -2258,6 +2309,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         self.current_effect_row = old_effect_row;
         self.deferred_effects = old_deferred_effects;
 
+        self.pop_implicits_scope();
+        self.requests_value_impls = requests_value_impls;
         self.current_extended_context_mut().set_entry_point(call);
     }
 }

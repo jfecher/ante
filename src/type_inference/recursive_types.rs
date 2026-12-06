@@ -56,7 +56,10 @@ impl<'local, 'inner> InlineWalk<'local, 'inner> {
             self.visit(&field, &mut generics);
         }
 
-        let inline: Rc<[bool]> = definition.generics.iter().map(|generic| generics.contains(&generic.name)).collect();
+        let impl_generic = definition.impl_generic_index();
+        let inline = definition.generics.iter().enumerate();
+        let inline = inline.map(|(i, generic)| Some(i) == impl_generic || generics.contains(&generic.name));
+        let inline: Rc<[bool]> = inline.collect();
         self.inline_generics.insert(name, Some(inline.clone()));
         inline
     }
@@ -131,9 +134,10 @@ impl<'local, 'inner> InlineWalk<'local, 'inner> {
             return;
         };
 
-        // `shared` types are always behind a pointer
+        // Shared types are always behind a pointer, and an effect's capability only holds
+        // functions. A trait's dictionary holds each of its members and its impl's data inline.
         let is_shared = definition.shared && name.local_name_id == definition.name;
-        if is_shared || definition.kind.is_ability() {
+        if is_shared || definition.kind.is_effect() {
             return;
         }
 

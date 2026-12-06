@@ -15,11 +15,33 @@ pick (first: Bool) (a: Loud) (b: Loud): Unit can Print =
         println "else"
     println "end ${b.id}"
 
+// Each way out of an `and` chain with an `is` drops only what was evaluated on the way there:
+// when an earlier condition fails, the value a later `is` would have matched does not exist.
+find (id: I32): Maybe Loud can Print =
+    println "find ${id}"
+    if id > 0 then Some (Loud id) else None
+
+id_of (loud: Loud): I32 can Print = loud.id
+
+check (ready: Bool) (id: I32): Unit can Print =
+    if ready and find id is Some loud then println "found ${id_of loud}"
+    println "checked"
+
+choose (ready: Bool) (id: I32): I32 can Print =
+    if find id is Some loud and ready then id_of loud else 0 - 1
+
 main () =
     pick false (Loud 1) (Loud 2)
     pick true (Loud 3) (Loud 4)
     pick true (Loud (0 - 5)) (Loud 6)
     pick true (Loud 107) (Loud 8)
+
+    check false 1
+    check true 0
+    check true 2
+    println (choose false 3)
+    println (choose true 4)
+    println (choose true 0)
 
 // args: --delete-binary --no-color
 // expected stdout:
@@ -39,3 +61,19 @@ main () =
 // drop 107
 // end 8
 // drop 8
+// checked
+// find 0
+// checked
+// find 2
+// drop 2
+// found 2
+// checked
+// find 3
+// drop 3
+// -1
+// find 4
+// drop 4
+// 4
+// find 0
+// -1
+

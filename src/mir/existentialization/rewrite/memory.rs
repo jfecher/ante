@@ -1,15 +1,15 @@
 //! Rewriting aggregates, loads, stores, allocations, and atomics. A static value keeps its
 //! instruction, and a dynamic one is built in or copied through its storage.
 
+use crate::mir::TypeKind;
 use crate::{
     iterator_extensions::mapvec,
     mir::{
-        Instruction, InstructionId, Type, Value,
+        Prim, Type, UnaryOp, Value, Var,
         existentialization::{
             atomics::AtomicOperation,
             builder::{Op, usz_value},
             rewrite::{Hint, Rewriter},
-            types::{is_dynamic, usz},
         },
     },
 };
@@ -22,7 +22,7 @@ impl Rewriter<'_> {
             let lowered = self.lower(typ);
             // A static tuple's fields are static, and a tuple kept in SSA keeps its static fields there too
             debug_assert!(!self.builder.indirect(typ));
-            return self.builder.emit(Instruction::IndexTuple { tuple, index }, lowered);
+            return self.builder.emit(Prim::IndexTuple { tuple, index }, lowered);
         }
         let tuple = self.value(tuple);
         let offset = self.builder.offsets(&tuple_type)[index as usize];
@@ -30,11 +30,11 @@ impl Rewriter<'_> {
         if self.builder.indirect(typ) { field } else { self.builder.load_immutable(field, typ) }
     }
 
-    pub(super) fn make_tuple(&mut self, id: InstructionId, fields: &[Value], typ: &Type) -> Value {
+    pub(super) fn make_tuple(&mut self, id: Var, fields: &[Value], typ: &Type) -> Value {
         if !self.builder.indirect(typ) {
             let fields = mapvec(fields, |field| self.direct(field));
             let typ = self.lower(typ);
-            return self.builder.emit(Instruction::MakeTuple(fields), typ);
+            return self.builder.emit(Prim::MakeTuple(fields), typ);
         }
         let slot = self.storage(id, typ);
         let offsets = self.builder.offsets(typ);
@@ -43,7 +43,7 @@ impl Rewriter<'_> {
 
             // A field built in place already has its storage within this tuple
             let in_place = match field {
-                Value::InstructionResult(field) if self.hints.get(field) == Some(&Hint::Field(id, index)) => {
+                Value::Var(field) if self.hints.get(field) == Some(&Hint::Field(id, index)) => {
                     self.destinations.get(field).copied()
                 },
                 _ => None,
@@ -54,13 +54,15 @@ impl Rewriter<'_> {
         slot
     }
 
-    pub(super) fn make_array(&mut self, id: InstructionId, elements: &[Value], typ: &Type) -> Value {
+    pub(super) fn make_array(&mut self, id: Var, elements: &[Value], typ: &Type) -> Value {
         if !self.builder.indirect(typ) {
             let elements = mapvec(elements, |element| self.direct(element));
             let typ = self.lower(typ);
-            return self.builder.emit(Instruction::MakeArray(elements), typ);
+            return self.builder.emit(Prim::MakeArray(elements), typ);
         }
-        let Type::Array { element: element_type, .. } = typ else { panic!("MakeArray of non-array `{typ}`") };
+        let TypeKind::Array { element: element_type, .. } = typ.kind() else {
+            panic!("MakeArray of non-array `{typ}`")
+        };
         let slot = self.storage(id, typ);
         let stride = self.builder.stride(element_type);
         let mut offset = Op::Const(0);
@@ -75,15 +77,15 @@ impl Rewriter<'_> {
 
     pub(super) fn get_field_ptr(&mut self, struct_ptr: &Value, struct_type: &Type, index: u32) -> Value {
         let struct_ptr = self.direct(struct_ptr);
-        if is_dynamic(struct_type) {
+        if self.builder.shared.types.is_dynamic(struct_type) {
             let offset = self.builder.offsets(struct_type)[index as usize];
             return self.builder.offset(struct_ptr, offset);
         }
         let struct_type = self.lower(struct_type);
-        self.builder.emit(Instruction::GetFieldPtr { struct_ptr, struct_type, index }, Type::POINTER)
+        self.builder.emit(Prim::GetFieldPtr { struct_ptr, struct_type, index }, Type::POINTER)
     }
 
-    pub(super) fn deref(&mut self, id: InstructionId, pointer: &Value, typ: &Type) -> Value {
+    pub(super) fn deref(&mut self, id: Var, pointer: &Value, typ: &Type) -> Value {
         let pointer = self.direct(pointer);
         if !self.builder.indirect(typ) {
             return self.builder.load(pointer, typ);
@@ -102,64 +104,50 @@ impl Rewriter<'_> {
 
     pub(super) fn stack_alloc(&mut self, value: &Value) -> Value {
         let (arg, typ) = self.arg(value);
-        if self.shared().types.is_unit(&typ) {
-            // Unit holds no data, and LLVM's FastISel rejects storing it
-            // TODO: Remove this when all unit values are filtered out as 0-sized
-            let typ = self.lower(&typ);
-            return self.builder.emit(Instruction::StackAllocUninit(typ), Type::POINTER);
-        }
         if self.builder.indirect(&typ) {
             let slot = self.builder.slot(&typ);
             self.builder.store(slot, arg, &typ);
             slot
         } else {
             let value = self.builder.direct(arg, &typ);
-            self.builder.emit(Instruction::slot(value), Type::POINTER)
+            self.builder.emit(Prim::StackAlloc { value, immutable: false }, Type::POINTER)
         }
     }
 
     pub(super) fn stack_alloc_uninit(&mut self, element: &Type) -> Value {
-        if is_dynamic(element) {
-            return self.builder.slot(element);
+        if self.builder.shared.types.is_dynamic(element) {
+            return self.builder.identifiable_slot(element);
         }
         let element = self.lower(element);
-        self.builder.emit(Instruction::StackAllocUninit(element), Type::POINTER)
+        self.builder.emit(Prim::StackAllocUninit(element), Type::POINTER)
     }
 
     pub(super) fn alloc_shared(&mut self, value: &Value) -> Value {
         let (arg, typ) = self.arg(value);
         if !self.builder.indirect(&typ) {
             let value = self.builder.direct(arg, &typ);
-            return self.builder.emit(Instruction::AllocShared(value), Type::POINTER);
+            return self.builder.emit(Prim::AllocShared(value), Type::POINTER);
         }
-        let malloc_type = Type::function(vec![usz()], Type::POINTER);
-        let malloc = self.builder.emit(Instruction::Extern("malloc".to_string()), malloc_type);
-        let size = self.builder.layout(&typ).size;
-        let size = usz_value(size);
-        let pointer = self.builder.emit(Instruction::Call { function: malloc, arguments: vec![size] }, Type::POINTER);
+        let size = usz_value(self.builder.layout(&typ).size);
+        let pointer = self.builder.malloc(size);
         self.builder.store(pointer, arg, &typ);
         pointer
     }
 
-    pub(super) fn transmute(&mut self, id: InstructionId, value: &Value, typ: &Type) -> Value {
+    pub(super) fn transmute(&mut self, id: Var, value: &Value, typ: &Type) -> Value {
         let source_type = self.old_type(value);
 
         // Turning a function into data is how a function pointer is handed to C
-        if matches!(source_type, Type::Function(_)) && !matches!(typ, Type::Function(_)) {
+        if matches!(source_type.kind(), TypeKind::Function(_)) && !matches!(typ.kind(), TypeKind::Function(_)) {
             let function = self.native_function(value);
             let typ = self.lower(typ);
-            return self.builder.emit(Instruction::Transmute(function), typ);
-        }
-
-        // A closure environment nothing reads is a unit pointer
-        if self.shared().types.is_unit(&source_type) && *typ == Type::POINTER {
-            return self.builder.null();
+            return self.builder.emit(Prim::Unary(UnaryOp::Transmute, function), typ);
         }
 
         if !self.builder.indirect(&source_type) && !self.builder.indirect(typ) {
             let value = self.direct(value);
             let typ = self.lower(typ);
-            return self.builder.emit(Instruction::Transmute(value), typ);
+            return self.builder.emit(Prim::Unary(UnaryOp::Transmute, value), typ);
         }
 
         let source = self.address(value);
@@ -181,7 +169,7 @@ impl Rewriter<'_> {
         let pointer = self.direct(pointer);
         let size = match operands.first() {
             Some(operand) => self.old_type(operand),
-            None => result_type.clone(),
+            None => *result_type,
         };
         let size = self.builder.layout(&size).size;
         let operands = mapvec(operands, |operand| self.address(operand));

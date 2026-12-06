@@ -1,11 +1,35 @@
-//! This module resolves what a value refers to when it is called, see [resolve] and
-//! [known_closure]. Both the analysis and the rewrite rely on it.
+//! This module resolves what a value refers to when it is called. Both the analysis and the
+//! rewrite rely on it.
 
 use std::sync::Arc;
 
 use crate::mir::{
-    ConstantEnvironment, Definition, DefinitionId, Instruction, Mir, Type, Value, existentialization::analysis::Kind,
+    Definition, DefinitionId, Prim, Type, Value, Var,
+    existentialization::analysis::Kind,
+    resolve::{ConstantEnvironment, ConstantField, Lets, LetsCache, Resolver},
 };
+
+/// A definition before it is rewritten, along with what each of its variables is bound to
+pub(super) struct Scope<'a> {
+    cache: &'a LetsCache<'a>,
+    pub(super) definition: &'a Definition,
+    lets: &'a Lets,
+}
+
+impl<'a> Scope<'a> {
+    pub(super) fn new(cache: &'a LetsCache<'a>, definition: &'a Definition) -> Self {
+        Self { cache, definition, lets: cache.of(definition) }
+    }
+
+    fn resolver(&self) -> Resolver<'a> {
+        Resolver { definition: self.definition, lets: self.lets }
+    }
+
+    /// The primitive the value is bound to, if it is a variable bound by an [Expr::Let]
+    pub(super) fn prim(&self, value: Value) -> Option<(Var, &'a Prim)> {
+        self.resolver().prim(value)
+    }
+}
 
 /// The type arguments a definition is referenced with
 #[derive(Debug, Clone)]
@@ -19,14 +43,14 @@ impl Bindings {
     pub(super) fn get(&self, generic: u32) -> Type {
         match self {
             Bindings::Identity => Type::generic(generic),
-            Bindings::Explicit(bindings) => bindings[generic as usize].clone(),
+            Bindings::Explicit(bindings) => bindings[generic as usize],
         }
     }
 
     /// `typ` with each generic replaced by its binding
     pub(super) fn substitute(&self, typ: &Type) -> Type {
         match self {
-            Bindings::Identity => typ.clone(),
+            Bindings::Identity => *typ,
             Bindings::Explicit(bindings) => typ.substitute(bindings),
         }
     }
@@ -42,16 +66,13 @@ pub(super) enum Target {
     Value,
 }
 
-/// Resolve what `value` refers to within `definition`
-pub(super) fn resolve(value: &Value, definition: &Definition, kind: &impl Fn(DefinitionId) -> Kind) -> Target {
-    let (id, bindings) = match definition.follow_ids(*value) {
-        Value::Definition(id) => (id, Bindings::Identity),
-        Value::InstructionResult(result) => match &definition.instructions[result] {
-            Instruction::Instantiate(id, bindings) => (*id, Bindings::Explicit(bindings.clone())),
-            Instruction::Extern(_) => return Target::Extern,
-            _ => return Target::Value,
-        },
-        _ => return Target::Value,
+/// Resolve what a value refers to within the scope
+pub(super) fn resolve(value: &Value, scope: &Scope, kind: &impl Fn(DefinitionId) -> Kind) -> Target {
+    let (id, bindings) = match scope.resolver().definition_of(*value) {
+        Some((id, None)) => (id, Bindings::Identity),
+        Some((id, Some(bindings))) => (id, Bindings::Explicit(bindings)),
+        None if matches!(scope.prim(*value), Some((_, Prim::Extern(_)))) => return Target::Extern,
+        None => return Target::Value,
     };
     match kind(id) {
         Kind::Function => Target::Function(id, bindings),
@@ -73,19 +94,19 @@ pub(super) struct KnownClosure {
 ///
 /// This helps speed up existentialized code noticeably.
 pub(super) fn known_closure(
-    value: &Value, definition: &Definition, mir: &Mir, kind: &impl Fn(DefinitionId) -> Kind,
+    value: &Value, scope: &Scope, kind: &impl Fn(DefinitionId) -> Kind,
 ) -> Option<KnownClosure> {
-    let Value::InstructionResult(id) = definition.follow_ids(*value) else { return None };
-    let Instruction::IndexTuple { tuple, index } = &definition.instructions[id] else { return None };
-    let Value::Definition(global_id) = definition.follow_ids(*tuple) else { return None };
+    let (_, Prim::IndexTuple { tuple, index }) = scope.prim(*value)? else { return None };
+    let Value::Definition(global_id) = *tuple else { return None };
     if kind(global_id) != Kind::Global {
         return None;
     }
-    let global = &mir.definitions[&global_id];
+    let (global, _) = scope.cache.get(global_id)?;
     if global.generic_count > 0 {
         return None;
     }
-    let (function, environment) = global.constant_function_field(*index)?;
-    let Target::Function(function, bindings) = resolve(&function, global, kind) else { return None };
+    let global = Scope::new(scope.cache, global);
+    let ConstantField { function, environment } = global.resolver().constant_field(*index)?;
+    let Target::Function(function, bindings) = resolve(&function, &global, kind) else { return None };
     Some(KnownClosure { function, bindings, environment })
 }

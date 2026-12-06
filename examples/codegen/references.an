@@ -45,6 +45,15 @@ field_ref_mutate () =
     println p.x
     println p.y
 
+var_destructure () =
+    var a, b = 1, 2
+    println a
+    println b
+    a := 10
+    b := 20
+    println a
+    println b
+
 main () =
     assign_mutable_local ()
     assign_reference ()
@@ -52,6 +61,7 @@ main () =
     partial_field_assign ()
     struct_ref_assign ()
     field_ref_mutate ()
+    var_destructure ()
 
 impl drop_point: Drop Point pure with
     drop _ = ()
@@ -67,4 +77,8 @@ impl drop_point: Drop Point pure with
 // 55
 // 77
 // 4
+// 1
+// 2
+// 10
+// 20
 

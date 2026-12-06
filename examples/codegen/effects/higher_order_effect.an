@@ -1,0 +1,23 @@
+// An operation may take a function performing the operation's own effect
+
+effect Yield =
+    yield: fn (fn Unit -> Unit can Yield) -> Unit
+
+first (): Unit can Yield = yield second
+second (): Unit can Yield = yield third
+third (): Unit can Yield = ()
+
+run (f: fn Unit -> Unit can Yield) (depth: I32): Unit can Print =
+    handle f ()
+    | yield next ->
+        println "yielded at ${depth}"
+        run next (depth + 1)
+        resume ()
+
+main () =
+    run first 0
+
+// args: --delete-binary --no-color
+// expected stdout:
+// yielded at 0
+// yielded at 1

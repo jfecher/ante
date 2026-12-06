@@ -4,7 +4,7 @@ foo () =
         * baz fn x -> x + 3
         * 4
 
-    // no warning
+    // warning on `|> g`
     x |> f fn y -> y + 1 |> g
 
     // warning on `+ 1`
@@ -22,6 +22,19 @@ foo () =
     x == f fn y -> y + 1
         == g
 
+// #233: the `take_while` line parsed as `take_while fn c -> (seen.insert c.* () is None |> None)`
+// Fix: Have trailing lambdas inherit the precedence level of the outer expression
+count_uniq_chars_from_index (s: String) (i: Usz): U32 =
+    var seen = HashMap.empty ()
+    len = Usz s.length
+    substr s i len
+        |> chars
+        |> take_while fn c -> seen.insert c.* () is None
+        |> count
+
+single_line () =
+    foo |> baz fn c -> insert c is None |> count
+
 // args: -e ast --no-color
 // expected stdout:
 // foo () =
@@ -31,7 +44,14 @@ foo () =
 //     (x == f (fn y -> y + 1)) == g
 //     (x == f (fn y -> y + 1)) == g
 //     (x == f (fn y -> y + 1)) == g
-
+// 
+// count_uniq_chars_from_index (s: String) (i: Usz): U32 =
+//     mut seen = HashMap.empty ()
+//     len = Usz s.length
+//     ((substr s i len |> chars) |> take_while (fn c -> (seen.insert (.* c) ()) is None)) |> count
+// 
+// single_line () =
+//     (foo |> baz (fn c -> (insert c) is None)) |> count
 
 // expected stderr:
 // examples/parser/trailing_lambda_warning.an:4:25
@@ -43,7 +63,7 @@ foo () =
 // 5 |         * 4
 // 
 // examples/parser/trailing_lambda_warning.an:8:26
-//  7 |     // no warning
+//  7 |     // warning on `|> g`
 //    |     // warning: This operator looks like it is in the lambda body, but it is actually part of the outer expression. Use parentheses to avoid confusion
 //    |     // note: this is where the lambda body body ends
 //  8 |     x |> f fn y -> y + 1 |> g
@@ -63,5 +83,12 @@ foo () =
 // 14 |     x == f fn y -> y + 1 == g
 //    |                    ----- ^^
 // 
-// Compiled with 4 warnings
+// examples/parser/trailing_lambda_warning.an:36:41
+// 35 | single_line () =
+//    |     // warning: This operator looks like it is in the lambda body, but it is actually part of the outer expression. Use parentheses to avoid confusion
+//    |     // note: this is where the lambda body body ends
+// 36 |     foo |> baz fn c -> insert c is None |> count
+//    |                        ---------------- ^^
+// 
+// Compiled with 5 warnings
 

@@ -1,31 +1,33 @@
-//! Calls and function values, following the conventions in [super::super::convention].
+//! Calls and function values, following both calling conventions.
 
+use crate::mir::TypeKind;
 use crate::{
     iterator_extensions::mapvec,
     mir::{
-        Definition, DefinitionId, Instruction, Name, Type, Value,
+        Definition, DefinitionId, DefinitionKind, Prim, Type, UnaryOp, Value,
         existentialization::{
             Shared,
             analysis::Kind,
             builder::{Arg, At, FunctionBuilder, Op, arithmetic::word_value},
-            convention::{arity, by_address, existential_function_type, type_info_type_fields},
+            convention::{arity, existential_function_type, type_info_type_fields},
             resolve::Bindings,
         },
     },
+    parser::cst::Name,
 };
 
 impl<'a> FunctionBuilder<'a> {
-    /// A builder for code of function values standing in for `definition`, see
-    /// [existential_function_type]. Also returns the address of each of `definition`'s
-    /// parameters and the result slot.
+    /// A builder for code of function values standing in for the definition. Also returns the
+    /// address of each of the definition's parameters and the result slot.
     pub(crate) fn new_uniform(
         shared: &'a Shared<'a>, name: Name, id: DefinitionId, definition: &Definition,
     ) -> (Self, Vec<Value>, Value) {
-        let Type::Function(function) = &definition.typ else {
+        let TypeKind::Function(function) = &definition.typ.kind() else {
             panic!("existentialization: `{}` is used as a function value but is not a function", definition.name)
         };
         let arity = function.parameters.len();
-        let mut this = Self::new(shared, name, id, existential_function_type(arity), shared.needed(definition.id));
+        let typ = existential_function_type(arity);
+        let mut this = Self::new(shared, name, id, DefinitionKind::Function, typ, shared.needed(definition.id));
         let parameters = mapvec(0..arity + 2, |_| this.push_parameter(Type::POINTER));
         let (result, value) = (parameters[arity], parameters[arity + 1]);
         let mut fields = shared.types.function_value_fields(function);
@@ -38,12 +40,12 @@ impl<'a> FunctionBuilder<'a> {
             this.set_metadata(infos, &[]);
         }
 
-        let old_parameters = &definition.entry_block().parameter_types;
+        let old_parameters = &definition.parameter_types();
         assert!(old_parameters.len() <= arity + 1, "existentialization: `{}` has extra parameters", definition.name);
         let mut addresses = parameters[..arity].to_vec();
         if let Some(environment) = old_parameters.get(arity) {
             let index = fields.len();
-            fields.push(environment.clone());
+            fields.push(*environment);
             let offset = this.offsets(&Type::tuple(fields))[index];
             addresses.push(this.offset(value, offset));
         }
@@ -57,8 +59,8 @@ impl FunctionBuilder<'_> {
         &mut self, callee: DefinitionId, bindings: &Bindings, args: Vec<(Arg, Type)>, result_type: &Type,
         destination: Option<Value>,
     ) -> Value {
-        let definition = &self.shared.mir.definitions[&callee];
-        let parameters = &definition.entry_block().parameter_types;
+        let definition = &self.shared.program.definitions[&callee];
+        let parameters = &definition.parameter_types();
         assert_eq!(
             args.len(),
             parameters.len(),
@@ -69,10 +71,8 @@ impl FunctionBuilder<'_> {
         let mut arguments = Vec::with_capacity(args.len() + 2);
         arguments.extend(self.metadata_argument(callee, bindings));
         for ((arg, typ), parameter) in args.into_iter().zip(parameters) {
-            if !self.shared.passed(parameter) {
-                continue;
-            }
-            let argument = if by_address(parameter) { self.address_of(arg, &typ) } else { self.direct(arg, &typ) };
+            let argument =
+                if self.shared.by_address(parameter) { self.address_of(arg, &typ) } else { self.direct(arg, &typ) };
             arguments.push(argument);
         }
 
@@ -80,13 +80,13 @@ impl FunctionBuilder<'_> {
         if self.shared.has_result_slot(callee) {
             let slot = destination.unwrap_or_else(|| self.slot(result_type));
             arguments.push(slot);
-            self.emit(Instruction::Call { function, arguments }, Type::POINTER);
+            self.call(function, arguments, Type::POINTER);
             self.read_result(slot, result_type)
         } else {
             let lowered = self.shared.types.lower(result_type);
-            let result = self.emit(Instruction::Call { function, arguments }, lowered);
+            let result = self.call(function, arguments, lowered);
             if let Some(destination) = destination {
-                self.emit(Instruction::Store { pointer: destination, value: result }, Type::UNIT);
+                self.emit(Prim::Store { pointer: destination, value: result }, Type::UNIT);
             }
             result
         }
@@ -99,12 +99,12 @@ impl FunctionBuilder<'_> {
         destination: Option<Value>,
     ) -> Value {
         let this = self.address_of(function, function_type);
-        let code = self.emit(Instruction::Deref(this), existential_function_type(arity(function_type)));
+        let code = self.emit(Prim::Unary(UnaryOp::Deref, this), existential_function_type(arity(function_type)));
         let mut arguments = mapvec(args, |(arg, typ)| self.address_of(arg, &typ));
         let slot = destination.unwrap_or_else(|| self.slot(result_type));
         arguments.push(slot);
         arguments.push(this);
-        self.emit(Instruction::Call { function: code, arguments }, Type::POINTER);
+        self.call(code, arguments, Type::POINTER);
         self.read_result(slot, result_type)
     }
 
@@ -112,7 +112,7 @@ impl FunctionBuilder<'_> {
     pub(crate) fn function_value(
         &mut self, target: DefinitionId, bindings: &Bindings, environment: Option<(Arg, Type)>, value_type: &Type,
     ) -> Value {
-        let Type::Function(function) = value_type else {
+        let TypeKind::Function(function) = value_type.kind() else {
             panic!("existentialization: function value of non-function type `{value_type}`")
         };
         let reserved = self.shared.types.reserved(function.parameters.len());
@@ -131,20 +131,19 @@ impl FunctionBuilder<'_> {
             fields.resize(reserved + 1, zero);
             fields.push(self.direct(environment.0, &environment.1));
             let lowered = self.shared.types.lower(value_type);
-            return self.emit(Instruction::MakeTuple(fields), lowered);
+            return self.emit(Prim::MakeTuple(fields), lowered);
         }
 
         // Written a word at a time, since LLVM's FastISel rejects aggregate stores
         let slot = self.slot(value_type);
         let offsets = self.offsets(value_type);
         let info_fields = type_info_type_fields();
-        let info_offsets = Type::field_offsets(&info_fields, self.shared.types.ptr_size);
+        let info_offsets = self.shared.types.output.field_offsets(&info_fields, self.shared.types.ptr_size);
         self.store_word(slot, Op::Const(0), code);
-        for index in 0..reserved {
-            let words = match needed.get(index) {
-                Some(generic) => self.type_info_ops(&bindings.get(*generic)),
-                None => self.type_info_ops(&Type::NO_CLOSURE_ENV),
-            };
+        // The code only reads the type infos the target needs, so the rest of those reserved are
+        // left unset
+        for (index, generic) in needed.iter().enumerate() {
+            let words = self.type_info_ops(&bindings.get(*generic));
             for ((word, typ), info_offset) in words.into_iter().zip(&info_fields).zip(&info_offsets) {
                 let offset = self.add(offsets[index + 1], Op::Const(*info_offset as u64));
                 self.store_word(slot, offset, word_value(word, typ));
@@ -160,7 +159,7 @@ impl FunctionBuilder<'_> {
         match self.shared.kind(definition) {
             Kind::Function => self.function_value(definition, bindings, None, typ),
             Kind::ComputedGlobal => self.call_direct(definition, bindings, Vec::new(), typ, None),
-            Kind::Global if self.indirect(typ) => self.emit(Instruction::GlobalAddress(definition), Type::POINTER),
+            Kind::Global if self.indirect(typ) => self.emit(Prim::GlobalAddress(definition), Type::POINTER),
             Kind::Global | Kind::Extern => Value::Definition(definition),
         }
     }

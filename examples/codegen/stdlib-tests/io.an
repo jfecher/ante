@@ -1,21 +1,30 @@
 import Std.IO.create_dir, create_dir_all
-import Std.IO.File
-import Std.IO.File.impl, print_to_file, write
+import Std.IO.File.module, impl, write
 import Std.C
-import Std.C.system
-import Std.Fail.type, try, abort_on_fail, assert
+import Std.Mem.null
+import Std.String
+
+mkdtemp = extern "mkdtemp": fn C.String -> C.String can Fs
+
+/// A fresh directory, so files left by other users or concurrent runs can't collide
+make_temp_dir (): String can Fs, Panic =
+    panic_on_fail do
+
+    template = "/tmp/ante_io_test_XXXXXX" ++ "\0"
+    dir = mkdtemp (C.String template.data)
+    if dir.ptr == null () then panic "mkdtemp failed to create a temporary directory"
+    String.from_c_string dir
 
 write_test_file (path: String): Unit can Fs, Fail =
     var f = File.open path Write
     write f "line1\nline2\nline3\n"
     close f
 
-test_dir (name: String): String =
-    "/tmp/ante_io_test_dir" ++ name
-
 main () =
     abort_on_fail do
-    path = "/tmp/ante_io_test.txt"
+    dir = make_temp_dir ()
+    path = clone dir ++ "/test.txt"
+    test_dir (name: String) = clone dir ++ "/dir" ++ name
     write_test_file (clone path)
 
     // Test next_char reads the first character
@@ -58,8 +67,6 @@ main () =
     assert <| next_line f5 == "printed 42"
     close f5
 
-    // TODO: Add function to remove directories
-    _ = system (C.String "rm -rf /tmp/ante_io_test_dir\0".data)
     assert <| try (do create_dir_all (test_dir "/a//b/c/")) is Some _
     assert <| try (do create_dir_all (test_dir "/a/b/c")) is Some _
     assert <| try (do create_dir (test_dir "/a")) is Some _
@@ -67,6 +74,10 @@ main () =
     assert <| try (do create_dir (test_dir "/missing/x")) is None
     // A file is not a directory
     assert <| try (do create_dir (clone path)) is None
+
+    // TODO: Add function to remove directories
+    remove_dir = "rm -rf " ++ dir ++ "\0"
+    _ = system (C.String remove_dir.data)
 
 // args: --delete-binary --no-color
 // expected stdout:

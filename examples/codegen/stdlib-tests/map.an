@@ -1,9 +1,4 @@
-import Std.Collections.HashMap.clear, insert, insert_with, remove, get, drop_hashmap,
-    get_entry, stream_map, eq_hashmap
-import Std.Collections.HashMap
-import Std.Stream.iter, map
-import Std.Hash.type, hash_u8
-import Std.Fail.try, panic_on_fail, assert, abort_on_fail
+import Std.Collections.HashMap.module, impl
 
 main () =
     abort_on_fail do
@@ -23,6 +18,18 @@ main () =
     assert <| (get map 3 ~> try) is Some 9
     assert <| (get map 5 ~> try) is None
 
+    // The key of an index is borrowed automatically
+    assert <| map.[3].* == 9
+    four = 4u8
+    assert <| map.[four].* == 12
+    assert <| map.[ref four].* == 12
+
+    // The key's type is only decided once its literal defaults to I32
+    var defaulted = HashMap.empty ()
+    defaulted.[1] := 10
+    assert <| (get defaulted 1 ~> try) is Some 10
+    assert <| insert_in_closed_row () == 20
+
     assert <| get_entry map 3 is Some _
     assert <| get_entry map 99 is None
 
@@ -31,6 +38,7 @@ main () =
     test_insert_duplicate ()
     test_collision_management ()
     test_insert_with ()
+    test_churn ()
 
 test_iter_and_clear () =
     var single = HashMap.of [(42u8, 100u16)]
@@ -107,6 +115,38 @@ test_insert_with () =
     assert <| (get m 1 ~> try) is Some 11
     assert <| (get m 2 ~> try) is Some 20
     assert <| (get m 3 ~> try) is Some 30
+
+// `Mutate` of the local map isn't part of this row, even though the `Insert` impl is found late
+insert_in_closed_row (): I32 can Panic =
+    var m = HashMap.empty ()
+    m.[1] := 20
+    m.[1].*
+
+// Removed entries leave tombstones behind. They count towards the load of the
+// table, so a map that stays the same size never runs out of empty slots.
+test_churn () =
+    var m = HashMap.empty ()
+    for i in 0 .. 2000u64 do
+        insert m i i
+        ()
+    for i in 0 .. 1000u64 do
+        assert <| remove m (2 * i) is Some _
+    for i in 0 .. 1000u64 do
+        assert <| insert m (2 * i) i is None
+    assert <| len m == 2000
+
+    var capacity = 0
+    for i in 0 .. 20000u64 do
+        // The table may grow once to make room for tombstones, then it is rehashed in place
+        if i == 5000 then capacity := m.capacity
+        assert <| remove m i is Some _
+        assert <| insert m (i + 2000) i is None
+        assert <| (m.len + m.tombstones) * 2 <= m.capacity
+    assert <| len m == 2000
+    assert <| m.capacity == capacity
+    assert <| (get m 19999u64 ~> try) is None
+    assert <| (get m 20000u64 ~> try) is Some _
+    assert <| (get m 21999u64 ~> try) is Some _
 
 // args: --delete-binary --no-color
 // expected stdout: 42, 100
