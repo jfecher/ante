@@ -31,7 +31,7 @@ print_to_stdout (f: a can Print, e): a can Fs, e =
 print_to_stderr (f: a can Print, e): a can Fs, e =
     print_to_sink write_stderr f
 
-/// Display the given parameter to stderr without adding any Print/Fs effects.
+/// Display the given parameter to stderr without using any effects.
 /// 
 /// This function is intended for debugging purposes. Because it
 /// appears pure to the compiler, there is no guarantee it won't be
