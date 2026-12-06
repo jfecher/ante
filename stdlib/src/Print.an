@@ -17,10 +17,10 @@ print_to_sink (sink: fn (Ptr Char) Usz [env] -> Unit can Fs) {Drop env e} (f: a 
     write_string (s: String) = sink s.data (Usz s.length)
     handle f ()
     | write s -> resume (sink s.data (Usz s.length))
-    | write_char c -> resume (write_string "${c}")
-    | write_u64 x -> resume (write_string "${x}")
-    | write_i64 x -> resume (write_string "${x}")
-    | write_f64 x -> resume (write_string "${x}")
+    | write_char c -> resume (write_string (cast c))
+    | write_u64 x -> resume (write_string (cast x))
+    | write_i64 x -> resume (write_string (cast x))
+    | write_f64 x -> resume (write_string (cast x))
 
 /// Handles `Print` by piping to stdout
 print_to_stdout (f: a can Print, e): a can Fs, e =

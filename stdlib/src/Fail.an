@@ -11,13 +11,7 @@ on_fail (f: a can Fail, e) (default: once fn Unit [env] -> a can e) {Drop env e}
     handle f ()
     | fail () -> default ()
 
-/// Fails if `cond` is false
-/// Note that this is the inverse of `fail_if`
-assert (cond: Bool): Unit can Fail =
-    if not cond then fail ()
-
 /// Fails if `cond` is true
-/// Note that this is the inverse of `assert`
 fail_if (cond: Bool): Unit can Fail =
     if cond then fail ()
 

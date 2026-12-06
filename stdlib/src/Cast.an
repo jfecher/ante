@@ -158,7 +158,6 @@ impl cast_char_u64: Cast Char U64 pure with cast x = intrinsic "ZeroExtend" x
 
 impl cast_bool_i32: Cast Bool I32 pure with cast b = if b then 1 else 0
 
-// TODO: String interpolation desugars to `Cast x String`, it should use `Display` instead.
 count_digits (x: U64): U32 =
     loop x (sum = 1) ->
         if x < 10 then sum
