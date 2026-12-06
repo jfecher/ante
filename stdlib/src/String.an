@@ -1,5 +1,6 @@
 import Std.Collections.Vec
 import Std.C
+import Std.Stream.intersperse
 import Std.C.malloc, memcpy, memcmp, copy_cstring, free
 import Std.Math.CheckedNum, checked_add, checked_sub, checked_mul, f64_neg_infinity, f64_infinity
 import Std.Math.checked_num_i8, checked_num_i16, checked_num_i32, checked_num_i64, checked_num_isz
@@ -9,7 +10,7 @@ import Std.Math.f64_nan
 import Std.Mem.transmute, null, forget
 import Std.Bitwise.band, bitwise_u64
 
-export String, from_parts, append_string, clone_string, drop_string, is_valid_utf8, is_valid_utf8_bytes, eq_string, cmp_string, reverse, split, split_str, lines, substr, string_of,
+export String, from_parts, append_string, clone_string, drop_string, is_valid_utf8, is_valid_utf8_bytes, eq_string, cmp_string, reverse, split, split_str, replace, lines, substr, string_of,
     join, bytes, chars, starts_with, ends_with, contains, trim_start, trim_end, trim,
     parse_i8, parse_i16, parse_i32, parse_i64, parse_isz, parse_u8, parse_u16, parse_u32, parse_u64, parse_usz, parse_f64,
     parse_signed_int, parse_unsigned_int,
@@ -156,6 +157,12 @@ split_str (s: String) (separator: String) = move fn () can Emit String ->
             i += 1
 
     emit (substr s start len)
+
+/// Return a string with every occurrence of `from` replaced by `to`.
+///
+/// If `from` is empty, `s` is returned unchanged.
+replace (s: String) (from: String) (to: String): String =
+    join <| intersperse (split_str s from) to
 
 /// Emit each line of a string. Excludes the newline character.
 /// Empty lines are emitted as empty strings.

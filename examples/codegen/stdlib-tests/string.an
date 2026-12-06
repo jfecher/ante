@@ -1,5 +1,5 @@
 import Std.C
-import Std.String.module, impl, string_of, join
+import Std.String.module, impl, string_of, join, replace
 import Std.Stream.intersperse
 import Std.Math.f64_nan, f64_infinity, f64_neg_infinity
 
@@ -29,6 +29,14 @@ main () =
 
     // intersperse:
     assert <| (intersperse abc_stream ", " |> join) == "a, b, c"
+    // replace:
+    assert <| replace "hello world" "world" "there" == "hello there"
+    assert <| replace "aaa" "a" "b" == "bbb"
+    assert <| replace "aaa" "aa" "b" == "ba"
+    assert <| replace "hello world" "xyz" "123" == "hello world"
+    assert <| replace "abc" "" "x" == "abc"
+    assert <| replace "abcabc" "b" "" == "acac"
+    assert <| replace "a-b-c" "-" "--" == "a--b--c"
     test_predicates ()
     test_parse ()
 
