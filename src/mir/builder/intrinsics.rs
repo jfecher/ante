@@ -41,14 +41,8 @@ where
             this.push(prim(&arguments), result_type)
         };
 
-        // TODO: Support more AtomicOrderings. We only use SeqCst
-        let push_atomic_rmw = |this: &mut Self, op: AtomicRmwOp| {
-            push_prim(this, 2, &|a| Prim::AtomicRmw {
-                op,
-                pointer: a[0],
-                value: a[1],
-                ordering: AtomicOrdering::SeqCst,
-            })
+        let push_atomic_rmw = |this: &mut Self, op: AtomicRmwOp, ordering: AtomicOrdering| {
+            push_prim(this, 2, &|a| Prim::AtomicRmw { op, pointer: a[0], value: a[1], ordering })
         };
 
         let name = match intrinsic.as_ref() {
@@ -71,7 +65,10 @@ where
             return Some(push_prim(self, 1, &|a| Prim::Unary(op, a[0])));
         }
 
-        Some(match name.as_str() {
+        // An atomic intrinsic may end in the ordering it uses, and is sequentially consistent otherwise
+        let (name, ordering) = atomic_ordering(&name);
+
+        Some(match name {
             "Write" => {
                 push_prim(self, 2, &|a| Prim::Store { pointer: a[0], value: a[1] });
                 Value::Unit
@@ -92,26 +89,40 @@ where
                 self.push(Prim::ArrayLen(t), result_type)
             },
             "AtomicLoad" => {
-                push_prim(self, 1, &|a| Prim::AtomicLoad { pointer: a[0], ordering: AtomicOrdering::SeqCst })
+                assert!(
+                    !matches!(ordering, AtomicOrdering::Release | AtomicOrdering::AcqRel),
+                    "a load releases nothing"
+                );
+                push_prim(self, 1, &|a| Prim::AtomicLoad { pointer: a[0], ordering })
             },
-            "AtomicStore" => push_prim(self, 2, &|a| Prim::AtomicStore {
-                pointer: a[0],
-                value: a[1],
-                ordering: AtomicOrdering::SeqCst,
-            }),
-            "AtomicSwap" => push_atomic_rmw(self, AtomicRmwOp::Xchg),
-            "AtomicFetchAdd" => push_atomic_rmw(self, AtomicRmwOp::Add),
-            "AtomicFetchSub" => push_atomic_rmw(self, AtomicRmwOp::Sub),
-            "AtomicFetchAnd" => push_atomic_rmw(self, AtomicRmwOp::And),
-            "AtomicFetchOr" => push_atomic_rmw(self, AtomicRmwOp::Or),
-            "AtomicFetchXor" => push_atomic_rmw(self, AtomicRmwOp::Xor),
-            "AtomicCompareAndSwap" => push_prim(self, 3, &|a| Prim::AtomicCmpxchg {
-                pointer: a[0],
-                expected: a[1],
-                desired: a[2],
-                success: AtomicOrdering::SeqCst,
-                failure: AtomicOrdering::SeqCst,
-            }),
+            "AtomicStore" => {
+                assert!(
+                    !matches!(ordering, AtomicOrdering::Acquire | AtomicOrdering::AcqRel),
+                    "a store acquires nothing"
+                );
+                push_prim(self, 2, &|a| Prim::AtomicStore { pointer: a[0], value: a[1], ordering })
+            },
+            "AtomicSwap" => push_atomic_rmw(self, AtomicRmwOp::Xchg, ordering),
+            "AtomicFetchAdd" => push_atomic_rmw(self, AtomicRmwOp::Add, ordering),
+            "AtomicFetchSub" => push_atomic_rmw(self, AtomicRmwOp::Sub, ordering),
+            "AtomicFetchAnd" => push_atomic_rmw(self, AtomicRmwOp::And, ordering),
+            "AtomicFetchOr" => push_atomic_rmw(self, AtomicRmwOp::Or, ordering),
+            "AtomicFetchXor" => push_atomic_rmw(self, AtomicRmwOp::Xor, ordering),
+            "AtomicCompareAndSwap" => {
+                // A failed exchange stores nothing, so it has nothing to release
+                let failure = match ordering {
+                    AtomicOrdering::AcqRel => AtomicOrdering::Acquire,
+                    AtomicOrdering::Release => AtomicOrdering::Relaxed,
+                    other => other,
+                };
+                push_prim(self, 3, &|a| Prim::AtomicCmpxchg {
+                    pointer: a[0],
+                    expected: a[1],
+                    desired: a[2],
+                    success: ordering,
+                    failure,
+                })
+            },
             other => panic!("Unknown intrinsic `{other}`"),
         })
     }
@@ -149,3 +160,22 @@ operators!(
     BitwiseNot, SignExtend, ZeroExtend, SignedToFloat, UnsignedToFloat, FloatToSigned, FloatToUnsigned, FloatPromote,
     FloatDemote, Truncate, Deref, Transmute
 );
+
+/// Splits the ordering off the end of an atomic intrinsic's name, such as `AtomicLoadAcquire`.
+/// Any other name is returned whole.
+fn atomic_ordering(name: &str) -> (&str, AtomicOrdering) {
+    let orderings = [
+        ("Relaxed", AtomicOrdering::Relaxed),
+        ("Acquire", AtomicOrdering::Acquire),
+        ("Release", AtomicOrdering::Release),
+        ("AcqRel", AtomicOrdering::AcqRel),
+    ];
+    if name.starts_with("Atomic") {
+        for (suffix, ordering) in orderings {
+            if let Some(base) = name.strip_suffix(suffix) {
+                return (base, ordering);
+            }
+        }
+    }
+    (name, AtomicOrdering::SeqCst)
+}

@@ -1042,22 +1042,19 @@ impl<'ctx> ModuleContext<'ctx> {
             },
             Prim::SizeOf(_) | Prim::ArrayLen(_) => unreachable!("sizes are constants once generics are removed"),
             Prim::AtomicLoad { pointer, ordering } => {
-                // An atomic load is expressed as `atomicrmw or ptr, 0`, which reads and returns
-                // the current value. This avoids the separate-instruction alignment/ordering setup.
                 let ptr = self.lookup_value(pointer).into_pointer_value();
-                let zero = self.convert_type(result_type).into_int_type().const_zero();
-                self.builder
-                    .build_atomicrmw(inkwell::AtomicRMWBinOp::Or, ptr, zero, to_llvm_ordering(*ordering))
-                    .unwrap()
-                    .as_basic_value_enum()
+                let load = self.builder.build_load(self.convert_type(result_type), ptr, "").unwrap();
+                let instruction = load.as_instruction_value().expect("a load is always an instruction");
+                instruction
+                    .set_atomic_ordering(to_llvm_ordering(*ordering))
+                    .expect("Invalid ordering for an atomic load");
+                load
             },
             Prim::AtomicStore { pointer, value, ordering } => {
-                // An atomic store is expressed as `atomicrmw xchg`, discarding the previous value.
                 let ptr = self.lookup_value(pointer).into_pointer_value();
-                let value = self.lookup_value(value).into_int_value();
-                self.builder
-                    .build_atomicrmw(inkwell::AtomicRMWBinOp::Xchg, ptr, value, to_llvm_ordering(*ordering))
-                    .unwrap();
+                let value = self.lookup_value(value);
+                let store = self.builder.build_store(ptr, value).unwrap();
+                store.set_atomic_ordering(to_llvm_ordering(*ordering)).expect("Invalid ordering for an atomic store");
                 return None;
             },
             Prim::AtomicRmw { op, pointer, value, ordering } => {

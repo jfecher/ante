@@ -55,16 +55,11 @@ pub(crate) fn next_type_id() -> TypeId {
 }
 
 /// Memory ordering for atomic operations
-/// TODO: Use other variants besides SeqCst
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AtomicOrdering {
-    #[allow(dead_code)]
     Relaxed,
-    #[allow(dead_code)]
     Acquire,
-    #[allow(dead_code)]
     Release,
-    #[allow(dead_code)]
     AcqRel,
     SeqCst,
 }
