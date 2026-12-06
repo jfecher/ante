@@ -1106,9 +1106,11 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         };
 
         let kind = match lambda.kind {
-            cst::LambdaKind::ForBody | cst::LambdaKind::WhileBody => TypeErrorKind::LoopBody,
             cst::LambdaKind::WhileCondition => TypeErrorKind::Condition,
-            cst::LambdaKind::Function | cst::LambdaKind::Handle => TypeErrorKind::FunctionBody,
+            cst::LambdaKind::ForBody
+            | cst::LambdaKind::WhileBody
+            | cst::LambdaKind::Function
+            | cst::LambdaKind::Handle => TypeErrorKind::FunctionBody,
         };
         if lambda.kind == cst::LambdaKind::Handle {
             // The body and each branch of a handle are branches of its result, so one that diverges
