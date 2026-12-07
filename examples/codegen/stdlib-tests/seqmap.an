@@ -7,6 +7,9 @@ impl drop_tag: Drop Tag Print with
         print "drop "
         println t.id
 
+impl clone_tag: Clone Tag with
+    clone (t: ref Tag) = Tag t.id
+
 main () =
     abort_on_fail do
 
@@ -181,7 +184,28 @@ test_insert_with () =
     m := insert_with m 1u8 10u16 (do 0)
     m := insert_with m 1 99 (_ + 1)
     assert <| get m 1 is Some 11
+
+    // The value is cloned rather than moved if a snapshot may still be holding onto it
+    snapshot = clone m
+    m := insert_with m 1 99 (_ + 1)
+    m := insert_with m 2 7 (_ + 1)
+    assert <| get m 1 is Some 12
+    assert <| get m 2 is Some 7
+    assert <| get snapshot 1 is Some 11
+    assert <| not (contains snapshot 2)
     println "insert_with ok"
+
+    println "insert_with drops:"
+    var tags = SeqMap.empty ()
+    tags := insert_with tags 1u8 (Tag 61) (fn old -> old)
+    tags := insert_with tags 1 (Tag 62) (fn old -> old)       // drop 62
+    kept = clone tags
+    tags := insert_with tags 1 (Tag 63) (fn old -> old)       // drop 63, and clones 61
+    assert <| get tags 1 is Some tag and tag.id == 61
+    println "dropping tags:"
+    drop tags
+    println "dropping kept:"
+    drop kept                                                 // drop 61 and its clone
 
 // args: --delete-binary --no-color
 // expected stdout:
@@ -209,7 +233,6 @@ test_insert_with () =
 // drop 12
 // collapse:
 // drop 23
-// drop 21
 // drop 30
 // drop 31
 // drop 32
@@ -224,23 +247,32 @@ test_insert_with () =
 // drop 41
 // drop 42
 // drop 43
-// end of collapse
-// drop 22
-// drop 24
 // drop 44
 // drop 45
 // drop 46
 // drop 47
 // drop 48
+// end of collapse
+// drop 24
 // drop 49
+// drop 21
+// drop 22
 // overwrite:
 // drop 52
 // drop 53
 // drop 54
 // drop 55
+// drop 56
 // drop 57
 // end of overwrite
 // drop 51
-// drop 56
 // drop 58
 // insert_with ok
+// insert_with drops:
+// drop 62
+// drop 63
+// dropping tags:
+// drop 61
+// dropping kept:
+// drop 61
+

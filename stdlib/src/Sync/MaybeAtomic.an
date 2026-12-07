@@ -1,0 +1,49 @@
+import Std.Mem.Type, size_of, ref_to_ptr
+
+// TODO: This file should be private once the compiler has access modifiers.
+// It is just meant as an implementation detail for Seq & ArcSeq (And SeqMap/ArcSeqMap) sharing an implementation
+
+/// A number of type `n` which is accessed atomically when `m` is `Shared`
+/// and with plain loads and stores when `m` is `Local`.
+type MaybeAtomic n m = value: n
+
+type Local = local_marker: Unit
+type Shared = shared_marker: U8 // What is this? Don't worry about it.
+// FIXME: Hack, we differentiate between these by `sizeof`... we need type_eq.
+is_shared (marker: Type m): Bool = size_of marker != 0
+
+atomic_load (p: ref n): n = intrinsic "AtomicLoadAcquire" p
+atomic_store (p: ref n) (value: n): Unit = intrinsic "AtomicStoreRelease" p value
+atomic_add (p: ref n) (delta: n): n = intrinsic "AtomicFetchAddRelaxed" p delta
+atomic_sub (p: ref n) (delta: n): n = intrinsic "AtomicFetchSubAcqRel" p delta
+atomic_swap_if (p: ref n) (current: n) (desired: n): n = intrinsic "AtomicCompareAndSwapAcqRel" p current desired
+
+load_acquire (cell: ref MaybeAtomic n m) {Copy n}: n =
+    if is_shared (MkType: Type m) then atomic_load cell.value
+    else cell.value
+
+store_release (cell: ref MaybeAtomic n m) (value: n): Unit =
+    if is_shared (MkType: Type m) then atomic_store cell.value value
+    else ptr_store (ref_to_ptr cell.value) value
+
+fetch_add_relaxed (cell: ref MaybeAtomic n m) (delta: n) {Copy n} {Add n}: n =
+    if is_shared (MkType: Type m) then atomic_add cell.value delta
+    else
+        old = cell.value
+        ptr_store (ref_to_ptr cell.value) (old + delta)
+        old
+
+fetch_sub_acq_rel (cell: ref MaybeAtomic n m) (delta: n) {Copy n} {Sub n}: n =
+    if is_shared (MkType: Type m) then atomic_sub cell.value delta
+    else
+        old = cell.value
+        ptr_store (ref_to_ptr cell.value) (old - delta)
+        old
+
+compare_and_swap_acq_rel (cell: ref MaybeAtomic n m) (current: n) (desired: n) {Copy n} {Eq n e}: n can e =
+    if is_shared (MkType: Type m) then atomic_swap_if cell.value current desired
+    else
+        old = cell.value
+        if old == current then
+            ptr_store (ref_to_ptr cell.value) desired
+        old
