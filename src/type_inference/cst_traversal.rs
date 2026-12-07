@@ -559,6 +559,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let context = self.current_extended_context_mut();
         context.insert_expr(expr, Expr::MemberAccess(access));
         context.push_member_access_index(expr, index);
+        context.insert_trait_member_path(expr, path);
         self.expr_types.insert(expr, member_type);
     }
 
@@ -1106,9 +1107,11 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         };
 
         let kind = match lambda.kind {
-            cst::LambdaKind::ForBody | cst::LambdaKind::WhileBody => TypeErrorKind::LoopBody,
             cst::LambdaKind::WhileCondition => TypeErrorKind::Condition,
-            cst::LambdaKind::Function | cst::LambdaKind::Handle => TypeErrorKind::FunctionBody,
+            cst::LambdaKind::ForBody
+            | cst::LambdaKind::WhileBody
+            | cst::LambdaKind::Function
+            | cst::LambdaKind::Handle => TypeErrorKind::FunctionBody,
         };
         if lambda.kind == cst::LambdaKind::Handle {
             // The body and each branch of a handle are branches of its result, so one that diverges
@@ -1179,7 +1182,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let member = member_access.member;
         let member_name = self.member_name(member_access).clone();
 
-        let fields = self.get_field_types(&struct_type, None);
+        let mut method_generics = None;
+        let fields = self.get_field_types_and_method_generics(&struct_type, None, &mut method_generics);
         if let Some((field, field_index)) = fields.get(&member_name) {
             let field = field.clone();
             let field_index = *field_index;
@@ -1192,8 +1196,17 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             // A dictionary's method is passed a reference to the dictionary's impl data when it is
             // called, so a method can only be accessed as a callee: `dictionary.method args`. A method
             // used as a value is wrapped in a lambda calling it: `fn p.. -> dictionary.method p..`
-            if !self.inferring_assignment_lhs && self.is_dictionary_method(&struct_type, field_index) {
+            let dictionary = struct_type.reference_or_pointer_element(&self.bindings).unwrap_or(&struct_type);
+            let trait_application = dictionary.trait_application(&self.bindings, self.compiler);
+            if !self.inferring_assignment_lhs
+                && let Some((trait_, arguments)) = trait_application
+                && trait_.is_method(field_index as usize, self.compiler)
+            {
                 let method = field.reference_element(&self.bindings).map_or(field, |(_, method)| method);
+                if let Some(arguments) = method_generics.or_else(|| arguments.map(<[Type]>::to_vec)) {
+                    let context = self.current_extended_context_mut();
+                    context.insert_method_instantiation(expr, trait_.type_name(), arguments);
+                }
                 return match position {
                     ExprPosition::Callee => method,
                     ExprPosition::Value => self.wrap_trait_method(expr, method, expected),
@@ -1460,12 +1473,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         dictionary.trait_application(&self.bindings, self.compiler).map(|(trait_, _)| trait_)
     }
 
-    /// True if field `index` of `object_type`, a trait dictionary or a reference or pointer to one, is a method
-    fn is_dictionary_method(&self, object_type: &Type, index: u32) -> bool {
-        let dictionary = object_type.reference_or_pointer_element(&self.bindings).unwrap_or(object_type);
-        self.trait_definition(dictionary).is_some_and(|definition| definition.is_method(index as usize, self.compiler))
-    }
-
     /// True if the trait member is a method rather than a constant
     pub(super) fn trait_member_is_method(&self, member: TraitMember) -> bool {
         TraitDefinition::get(member.trait_type_name(), self.compiler)
@@ -1523,6 +1530,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let resume_places_end = self.next_variable(Kind::Place);
         let resume_places = Type::places(&[resume_places_end.clone()], &self.bindings, &TypeBindings::default());
 
+        // Everything the handle itself may perform, which is what the body leaves unhandled and
+        // what each branch performs. Calling resume runs the rest of the body and whichever
+        // branches it reaches, so resume performs these as well.
+        let combined = self.fresh_effect_row();
+        self.open_handle_rows.push(combined.clone());
+
         // The effects each branch performs
         let mut branch_rows = Vec::with_capacity(handle.cases.len());
 
@@ -1563,7 +1576,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 parameters: vec![ParameterType::explicit(r)],
                 environment: Type::resume_env(resume_places.clone()),
                 return_type: result_type.clone(),
-                effects: Type::pure(),
+                effects: combined.clone(),
             }));
 
             let mut handler_params = parameter_types;
@@ -1624,14 +1637,19 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         }
 
         // Reunifying with each row here lets us give a single error message of each unhandled capability
-        let combined = self.fresh_effect_row();
         self.unify(&leftover, &combined, TypeErrorKind::Effects, handle.expression);
 
         for branch_row in &branch_rows {
             self.unify(branch_row, &combined, TypeErrorKind::Effects, handle.expression);
         }
+        self.open_handle_rows.pop();
         self.propagate_effects(&combined, handle.expression);
         self.item.resume_sites.insert(handle.expression, (resume_places_end, combined));
+        // Only the resume of a once operation is a value which could go anywhere
+        if handle.cases.iter().any(|(pattern, _)| self.resume_kind(pattern.function) == cst::ResumeKind::Once) {
+            let branches = mapvec(&handle.cases, |(_, branch)| *branch);
+            self.item.resume_value_handles.insert(handle.expression, branches);
+        }
 
         result_type
     }

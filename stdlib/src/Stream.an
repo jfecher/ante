@@ -62,22 +62,20 @@ iter (stream: s) {Stream s a e} (f: fn a [env] -> Unit can e2) {Drop env e2}: Un
 ///     if i > 2 then break
 ///     print i
 /// ```
-(for) (stream: s) {Stream s a e} (f: fn a [env] -> Unit can Loop, e) {Drop env e}: Unit can e =
+(for) (stream: s) {Stream s a e} (f: fn a [env] -> r can Loop, e) {Drop env e} {Drop r e}: Unit can e =
     var broke = false
     handle Stream.stream stream
     | emit a ->
-        handle f a
+        handle _ = f a
         | (break) () -> broke := true
         | (continue) () -> ()
 
         // Writing this without `not` gives marginally better performance in debug mode
         if broke then () else resume ()
 
-(while) (condition: fn Unit [c] -> Bool can e) {Drop c e} (body: fn Unit [b] -> Unit can Loop, e) {Drop b e}: Unit can e =
+(while) (condition: fn Unit [c] -> Bool can e) {Drop c e} (body: fn Unit [b] -> r can Loop, e) {Drop b e} {Drop r e}: Unit can e =
     if condition () then
-        continue_loop = handle
-                body ()
-                true
+        continue_loop = handle body (); true
             | (break) () -> false
             | (continue) () -> true
         if continue_loop then (while) condition body

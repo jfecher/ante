@@ -827,9 +827,6 @@ fn desugar_string_interpolation(expr: ExprId, context: &mut DesugarContext) {
     let Expr::InterpolatedString(interpolated) = context[expr].clone() else { unreachable!() };
     let location = context.expr_location(expr).clone();
 
-    let string_path = std_path(&["Std", "Prelude", "String"], &location, context);
-    let string_type = Type::new(TypeKind::Named(string_path), location.clone());
-
     // 1: create all the strings, 2: filter any known-empty strings, 3: append them together
     let mut strings = Vec::new();
     if !interpolated.fragments[0].is_empty() {
@@ -838,15 +835,15 @@ fn desugar_string_interpolation(expr: ExprId, context: &mut DesugarContext) {
     }
 
     for (expr, fragment) in interpolated.exprs.iter().zip(interpolated.fragments.iter().skip(1)) {
-        let cast_var = std_variable(&["Std", "Prelude", "Cast", "cast"], &location, context);
+        let function = std_variable(&["Std", "Prelude", "display"], &location, context);
 
-        // Std.Prelude.Cast.cast expr : String
-        let cast_call = Expr::Call(cst::Call { function: cast_var, arguments: vec![Argument::explicit(*expr)] });
-        let cast_call = context.push_expr(cast_call, location.clone());
-        let annotation = cst::TypeAnnotation { lhs: cast_call, rhs: string_type.clone() };
-        let casted = context.push_expr(Expr::TypeAnnotation(annotation), location.clone());
+        // Std.Prelude.display (ref expr)
+        let reference = cst::Reference { kind: cst::ReferenceKind::Ref, rhs: *expr, implicit: true };
+        let borrowed = context.push_expr(Expr::Reference(reference), location.clone());
+        let display_call = Expr::Call(cst::Call { function, arguments: vec![Argument::explicit(borrowed)] });
+        let displayed = context.push_expr(display_call, location.clone());
 
-        strings.push(casted);
+        strings.push(displayed);
         if !fragment.is_empty() {
             strings.push(context.push_expr(Expr::Literal(Literal::String(fragment.clone())), location.clone()));
         }

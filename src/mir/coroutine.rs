@@ -26,14 +26,16 @@
 //! and given a resume closure, which it drops on each path where it does not call it.
 use crate::{iterator_extensions::mapvec, lexer::token::IntegerKind, mir::types::next_definition_id};
 
+use std::sync::Arc;
+
 use rustc_hash::FxHashSet;
 
 use super::{
-    Callee, ContId, ContKind, Definition, DefinitionId, DefinitionKind, Expr, ExprId, IntConstant, Prim, Type,
-    TypeKind, UnaryOp, Value,
+    Callee, ContId, ContKind, Definition, DefinitionId, DefinitionKind, Expr, ExprId, GenericBindings, IntConstant,
+    Prim, Type, TypeKind, UnaryOp, Value,
     edit::{
-        Binding, bind, call, call_value, free, function_value, is_null, load_field, malloc, new_definition,
-        null_pointer, pointers_equal, runtime, store_field, undefined,
+        Binding, bind, call, call_value, free, function_value, instantiate, is_null, load_field, malloc,
+        new_definition, null_pointer, pointers_equal, runtime, store_field, undefined,
     },
     handlers::{Case, Context, Lowering, case_function, pack_operation, resume_signature, split_case_type},
     resolve::{Lets, Resolver},
@@ -77,8 +79,13 @@ struct Driven {
 /// How the capability's function for an operation is built
 enum Operation {
     /// The case always resumes in tail position, so the code performing the operation calls it.
-    /// Its function, then its environment if it has one, are in the coroutine's user data.
-    Direct { function_type: Type, has_environment: bool },
+    /// Its environment, if it has one, is in the coroutine's user data.
+    Direct {
+        function: DefinitionId,
+        generics: Option<Arc<GenericBindings>>,
+        function_type: Type,
+        has_environment: bool,
+    },
     /// A wrapper which suspends the coroutine with a message for the case
     Driven { wrapper: DefinitionId, wrapper_type: Type },
 }
@@ -193,13 +200,16 @@ pub(super) fn lower_handle(
             return Operation::Driven { wrapper, wrapper_type };
         }
         case.retype_as_operation(definition);
-        user_data.push(case.function);
-        user_data_types.push(case.operation_type);
         if let Some(environment) = case.environment {
             user_data.push(environment);
             user_data_types.push(definition.local_type(&environment).expect("an environment is local"));
         }
-        Operation::Direct { function_type: case.operation_type, has_environment: case.environment.is_some() }
+        Operation::Direct {
+            function: case.id,
+            generics: case.generics.clone(),
+            function_type: case.operation_type,
+            has_environment: case.environment.is_some(),
+        }
     });
 
     let user_data_type = Type::tuple(user_data_types);
@@ -306,9 +316,11 @@ fn body_wrapper(
     let coroutine_slot = bind(d, &mut b, Type::tuple(vec![Type::POINTER]), Prim::MakeTuple(vec![coroutine]));
     let coroutine_slot = bind(d, &mut b, Type::POINTER, Prim::StackAlloc { value: coroutine_slot, immutable: false });
     let operations = mapvec(operations, |operation| match operation {
-        Operation::Direct { function_type, has_environment } => {
-            // Such a case neither exits nor pushes frames, so it only finds its environment here
-            let function = field(d, &mut b);
+        Operation::Direct { function, generics, function_type, has_environment } => {
+            // Such a case neither exits nor pushes frames, so it only finds its environment here.
+            // The wrapper shares the generics of the handle's definition, which the case's are
+            // given in terms of.
+            let function = instantiate(d, &mut b, *function, generics.clone(), *function_type);
             let environment = if *has_environment { field(d, &mut b) } else { Value::Unit };
             let none = null_pointer(d, &mut b);
             pack_operation(d, &mut b, function, environment, none, none, *function_type)

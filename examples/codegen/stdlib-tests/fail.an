@@ -15,11 +15,11 @@ main () =
     assert <| (on_fail ok_int do 42) is 7
     assert <| (on_fail fail_int do 42) is 42
 
-    // assert:
+    // fail_if:
     ignore_fail do
-        assert true
-        println "asserted true"
-        assert false
+        fail_if false
+        println "fail_if false"
+        fail_if true
         println "never shown"
 
     // ignore_fail:
@@ -44,7 +44,7 @@ main () =
 
 // args: --delete-binary --no-color
 // expected stdout:
-// asserted true
+// fail_if false
 // ignored fail
 // ignored ok
 // done

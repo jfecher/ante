@@ -2068,38 +2068,9 @@ impl Type {
         }
     }
 
-    /// True if a value of this type may be, capture or be given the resume of a handler, possibly
-    /// inside a closure. This is the case when the type mentions the environment of one, or a type
-    /// variable which may still become one, as env may in `f: fn Unit [env] -> a`.
-    pub(crate) fn may_hold_resume(&self, bindings: &TypeBindings) -> bool {
-        self.may_hold_resume_if(bindings, &|_| true)
-    }
-
-    /// Like [Self::may_hold_resume], except that a generic or unbound type variable only counts if
-    /// may_resume says so. Once inference is done, a variable which is not a generic of the
-    /// definition it is in is never given a type.
-    pub(crate) fn may_hold_resume_if(&self, bindings: &TypeBindings, may_resume: &impl Fn(Generic) -> bool) -> bool {
-        let recur = |typ: &Type| typ.may_hold_resume_if(bindings, may_resume);
-        match self.follow(bindings) {
-            Type::Primitive(primitive) => *primitive == PrimitiveType::ResumeEnv,
-            Type::Variable(id) => may_resume(Generic::Inferred(*id)),
-            Type::Generic(generic) => may_resume(*generic),
-            // Effects, places and whether the function is `once` are not values
-            Type::Function(function) => {
-                function.parameters.iter().any(|parameter| recur(&parameter.typ))
-                    || recur(&function.environment)
-                    || recur(&function.return_type)
-            },
-            Type::Application(constructor, arguments) => recur(constructor) || arguments.iter().any(recur),
-            Type::Tuple(elements) => elements.iter().any(recur),
-            Type::Forall(_, body) => recur(body),
-            _ => false,
-        }
-    }
-
     /// True if calling a function of this type may unwind, which is when a handler case exits the
     /// handle it belongs to instead of returning to the call. The callee can only reach such a case
-    /// through a capability it is passed, or by resuming a computation which then reaches one.
+    /// by performing an effect, and calling a resume performs the effects of its handle.
     ///
     /// The borrow checker records what a call drops when it unwinds where this holds, and the
     /// Mir builder only checks for unwinding after such calls.
@@ -2109,7 +2080,7 @@ impl Type {
             matches!(row, Type::Effects(_)) && row.effect_entries().iter().all(|entry| is_empty_row(entry, bindings))
         }
         match self.follow(bindings) {
-            Type::Function(function) if is_empty_row(&function.effects, bindings) => self.may_hold_resume(bindings),
+            Type::Function(function) => !is_empty_row(&function.effects, bindings),
             _ => true,
         }
     }

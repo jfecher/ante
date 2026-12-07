@@ -150,7 +150,7 @@ insert (map: mut HashMap k v) (key: k) (value: v) {Eq k e} {Drop k d}: Maybe v c
 /// Otherwise, update the old value with the given function.
 ///
 /// Runs in O(1) amortized time.
-insert_with (map: mut HashMap k v) (key: k) (value: v) (update: once fn v -> v can e) {Eq k e} {Drop k d} {Drop v d}: Unit can Panic, e, d, Mutate 'map =
+insert_with (map: mut HashMap k v) (key: k) (value: v) (update: once fn v [env] -> v can e) {Eq k e} {Drop k d} {Drop v d} {Drop env d}: Unit can Panic, e, d, Mutate 'map =
     entry_ptr, found = entry_for map key
     entry = ptr_to_ref entry_ptr
     if found then

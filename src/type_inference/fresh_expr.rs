@@ -16,7 +16,7 @@ use crate::{
     parser::{
         cst::{Expr, Name, Path, Pattern},
         desugar_context::DesugarContext,
-        ids::{ExprId, IdStore, NameId, NameStore, PathId, PatternId},
+        ids::{ExprId, IdStore, NameId, NameStore, PathId, PatternId, TopLevelName},
     },
     shared_arc::Shared,
     type_inference::{TypeChecker, dictionary_coercions::DictionaryCoercion, patterns::DecisionTree, types::Type},
@@ -76,6 +76,15 @@ pub struct ExtendedTopLevelContext {
     ///
     /// Non-generic [PathId]s are not in this map.
     instantiations: FxHashMap<PathId, Vec<Type>>,
+
+    /// Each `dictionary.method` expression a use of a trait method was rewritten to, mapped to the
+    /// path which named the method. The method's instantiation is recorded under that path.
+    trait_member_paths: FxHashMap<ExprId, PathId>,
+
+    /// Each method access on a dictionary written in the source, mapped to the dictionary's trait
+    /// and its arguments, followed by the arguments of any generics promoted from its method
+    /// signatures.
+    method_instantiations: FxHashMap<ExprId, (TopLevelName, Vec<Type>)>,
 
     /// Any closure capturing an environment will have an entry into this map with the non-empty
     /// set of variables it captures. Free functions are excluded from the map entirely.
@@ -258,6 +267,8 @@ impl ExtendedTopLevelContext {
             member_access_indices: Default::default(),
             constructor_field_orders: Default::default(),
             instantiations: Default::default(),
+            trait_member_paths: Default::default(),
+            method_instantiations: Default::default(),
             closure_environments: Default::default(),
             move_closures: Default::default(),
             mutable_names: Default::default(),
@@ -459,6 +470,22 @@ impl ExtendedTopLevelContext {
         self.instantiations.get(&path)
     }
 
+    pub(crate) fn insert_trait_member_path(&mut self, access: ExprId, path: PathId) {
+        self.trait_member_paths.insert(access, path);
+    }
+
+    pub fn trait_member_path(&self, access: ExprId) -> Option<PathId> {
+        self.trait_member_paths.get(&access).copied()
+    }
+
+    pub(crate) fn insert_method_instantiation(&mut self, access: ExprId, trait_: TopLevelName, arguments: Vec<Type>) {
+        self.method_instantiations.insert(access, (trait_, arguments));
+    }
+
+    pub fn method_instantiation(&self, access: ExprId) -> Option<&(TopLevelName, Vec<Type>)> {
+        self.method_instantiations.get(&access)
+    }
+
     pub(crate) fn insert_closure_environment(&mut self, expr: ExprId, free_vars: BTreeSet<NameId>) {
         self.closure_environments.insert(expr, free_vars);
     }
@@ -466,6 +493,11 @@ impl ExtendedTopLevelContext {
     /// Retrieves a closure's captured variables. Returns `None` if no variables are captured.
     pub(crate) fn get_closure_environment(&self, expr: ExprId) -> Option<&BTreeSet<NameId>> {
         self.closure_environments.get(&expr)
+    }
+
+    /// Each variable the given closure captures
+    pub(crate) fn closure_captures(&self, closure: ExprId) -> impl Iterator<Item = NameId> + '_ {
+        self.get_closure_environment(closure).into_iter().flatten().copied()
     }
 
     pub(crate) fn mark_mutable_name(&mut self, name: NameId) {

@@ -276,6 +276,10 @@ struct TypeChecker<'local, 'inner> {
     /// of its drops. These are the row variables used for that. See [Self::discharge_effects].
     loop_row_ends: FxHashSet<TypeVariableId>,
 
+    /// The effect row of each handle whose body or branches are being inferred. Its resume
+    /// performs this row, which is only known once they are all inferred.
+    open_handle_rows: Vec<Type>,
+
     /// Environment variables for the body and each branch of every `handle`. These are only decided
     /// once the `handle` is borrow checked.
     handle_environments: FxHashSet<TypeVariableId>,
@@ -381,6 +385,9 @@ struct ItemState {
     /// outlive, and to the effects the handle expression itself performs. The borrow checker binds
     /// the variable.
     resume_sites: FxHashMap<ExprId, (Type, Type)>,
+
+    /// Maps the body of each handle in the item whose resume is a value to its branches
+    resume_value_handles: FxHashMap<ExprId, Vec<ExprId>>,
 }
 
 /// The function a return returns from
@@ -471,6 +478,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             once_variables: Vec::new(),
             handle_environments: Default::default(),
             loop_row_ends: Default::default(),
+            open_handle_rows: Vec::new(),
             effect_bounds: Default::default(),
             main: None,
             variable_kinds: Default::default(),
@@ -1004,12 +1012,20 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         // linked to the ambient row below, where an open `e` would absorb the whole row instead.
         // TODO: Remove. This is a workaround for the lack of a constraint-based system.
         let location = locator.locate(self);
-        for target in self.resolve_new_delayed_implicits(implicits_before_call) {
-            // Copying or dropping a function doesn't depend on which effects calling it performs
+        let targets = self.resolve_new_delayed_implicits(implicits_before_call);
+        // The row of a handle still being inferred isn't decided by an impl
+        let mut open_rows = Vec::new();
+        if !targets.is_empty() {
+            for row in &self.open_handle_rows {
+                open_rows.extend(self.unbound_effect_variables(row));
+            }
+        }
+        for target in targets {
+            // Nor does copying or dropping a function depend on which effects calling it performs
             let function = self.copied_or_dropped_function(&target);
             let kept = function.map_or(Vec::new(), |function| self.unbound_effect_variables(&function));
             for id in self.unbound_effect_variables(&target) {
-                if !kept.contains(&id) && !self.loop_row_ends.contains(&id) {
+                if !kept.contains(&id) && !open_rows.contains(&id) && !self.loop_row_ends.contains(&id) {
                     self.try_default_effect_to_pure(id, location.clone());
                 }
             }
@@ -2078,6 +2094,16 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     ///
     /// The map maps from the field name to a pair of (field type, field index).
     fn get_field_types(&mut self, typ: &Type, generic_args: Option<&[Type]>) -> BTreeMap<Name, (Type, u32)> {
+        self.get_field_types_and_method_generics(typ, generic_args, &mut None)
+    }
+
+    /// The type and index of each field of the given type, by name. This also sets
+    /// method_generics to the arguments a trait's dictionary was given if any are for generics
+    /// promoted from its method signatures. Such a generic is instantiated on each access to the
+    /// method rather than by the dictionary's type.
+    fn get_field_types_and_method_generics(
+        &mut self, typ: &Type, generic_args: Option<&[Type]>, method_generics: &mut Option<Vec<Type>>,
+    ) -> BTreeMap<Name, (Type, u32)> {
         match self.follow_type(typ) {
             Type::Application(constructor, arguments) => {
                 // TODO: Error if `generic_args` is non-empty
@@ -2094,7 +2120,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                     } else {
                         (None, arguments[0].clone())
                     };
-                    let inner_fields = self.get_field_types(&inner, None);
+                    let inner_fields = self.get_field_types_and_method_generics(&inner, None, method_generics);
 
                     // A reference to a reference reads through to the inner reference, and these
                     // are already its fields. They can only be mutated if both references allow it.
@@ -2132,12 +2158,13 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                         })
                         .collect();
                 }
-                self.get_field_types(&constructor, Some(&arguments))
+                self.get_field_types_and_method_generics(&constructor, Some(&arguments), method_generics)
             },
             Type::UserDefined(origin) => {
                 if let Origin::TopLevelDefinition(id) = origin {
                     let arguments = generic_args.and_then(|args| self.with_method_generics(*id, args, false));
                     let body = id.type_body(arguments.as_deref().or(generic_args), self.compiler);
+                    *method_generics = arguments;
                     match body {
                         TypeBody::Product { fields, .. } => {
                             let fields = fields.into_iter().enumerate();

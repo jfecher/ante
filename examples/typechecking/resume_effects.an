@@ -1,0 +1,31 @@
+// Calling `resume` performs whatever its `handle` performs, since resuming runs the rest of the
+// handled code. A function holding one can only be called where those effects are allowed.
+effect Ask =
+    once ask: fn Unit -> I64
+
+call_pure (f: once fn Unit [env] -> a is pure): a is pure = f ()
+
+call (f: once fn Unit [env] -> a can e): a can e = f ()
+
+asks (): I64 can Ask, Fail =
+    if ask () == 1 then fail () else 0
+
+allowed (): I64 can Fail =
+    handle asks ()
+    | ask () -> call fn () -> resume 1
+
+hidden (): I64 can Fail =
+    handle asks ()
+    | ask () -> call_pure fn () -> resume 1
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/resume_effects.an:18:12
+// 17 | hidden (): I64 can Fail =
+// 18 |     handle asks ()	// error: This can perform Fail, _ but only _ is allowed here
+//    |            ^^^^^^^
+// 19 |     | ask () -> call_pure fn () -> resume 1
+// 
+// Found 1 error and 0 warnings
+

@@ -1,0 +1,26 @@
+// A direct case of a handle whose resume is a value mutates a variable the handle captures.
+// This used to overflow the stack while type checking.
+effect Tick =
+    once suspend: fn Unit -> Unit
+    once ticks: fn Unit -> I64
+
+counts (main: fn Unit -> Unit can Tick, Print): Unit can Print =
+    var count = 0
+    handle main ()
+    | suspend () -> resume ()
+    | ticks () ->
+        count += 1
+        resume count
+    println "count: ${count}"
+
+main () =
+    counts fn () ->
+        println "tick ${ticks ()}"
+        suspend ()
+        println "tick ${ticks ()}"
+
+// args: --delete-binary --no-color
+// expected stdout:
+// tick 1
+// tick 2
+// count: 2

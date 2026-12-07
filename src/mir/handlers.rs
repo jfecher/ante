@@ -30,8 +30,8 @@ use super::{
     Callee, ContId, ContKind, Definition, DefinitionId, DefinitionKind, Expr, ExprId, IntConstant, Prim, Program,
     ResumeUse, Type, TypeKind, UnaryOp, Value, Var, coroutine,
     edit::{
-        Binding, bind, call, call_value, catch_at_frame, field_pointer, is_null, load_field, load_field_into,
-        new_definition, null_pointer, store_field,
+        Binding, bind, call, call_value, catch_at_frame, field_pointer, function_value, instantiate, is_null,
+        load_field, load_field_into, new_definition, null_pointer, store_field,
     },
     frames::{self, FrameStack, State, field},
     resolve::{Lets, Resolver},
@@ -90,12 +90,6 @@ impl Cases {
 
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
-    }
-
-    /// True if some case uses its resume as a value, which is then the only kind of value
-    /// that can hold one
-    pub(super) fn any_resume_value(&self) -> bool {
-        self.0.values().any(|case| case.resume_use != ResumeUse::Scoped)
     }
 }
 
@@ -313,7 +307,8 @@ impl Program {
             match info.lowering() {
                 Lowering::Direct => {
                     let dropped = definition.binds_resume().then(|| context.unowned_resume_drop());
-                    definition.lower_case(info.shape, dropped);
+                    let never_called = definition.lower_case(info.shape, dropped);
+                    context.new_definitions.extend(never_called);
                 },
                 Lowering::Split => {
                     let split = &context.splits[id];
@@ -420,10 +415,8 @@ impl Program {
             let plan =
                 context.plans.entry(case.id).or_insert_with(|| Plan::new(case_split, first_tag, static_frame_type));
             assert_eq!(plan.first_tag, first_tag, "a handler case is shared by different `handle` expressions");
-            let mut value = |id: DefinitionId, typ: &Type| match &case.generics {
-                Some(generics) => bind(definition, &mut bindings, *typ, Prim::Instantiate(id, generics.clone())),
-                None => Value::Definition(id),
-            };
+            let mut value =
+                |id: DefinitionId, typ: &Type| instantiate(definition, &mut bindings, id, case.generics.clone(), *typ);
             for (after, abandon) in plan.afters.iter().zip(&plan.abandons) {
                 afters.push(value(*after, &after_type));
                 abandons.push(abandon.map(|abandon| value(abandon, &abandon_type)));
@@ -819,10 +812,12 @@ impl Definition {
     ///
     /// A [ResumeUse::Driven] case drops resume where it does not resume, as the cases next to
     /// it must, but called this way its resume owns nothing. It is then a closure which is
-    /// never called and which does nothing when dropped.
-    fn lower_case(&mut self, shape: CaseShape, unowned_resume_drop: Option<DefinitionId>) {
+    /// never called and which does nothing when dropped. The function it closes over is
+    /// returned, to be added to the program.
+    fn lower_case(&mut self, shape: CaseShape, unowned_resume_drop: Option<DefinitionId>) -> Option<Definition> {
         let mut bindings = Vec::new();
         let (record, record_type) = self.take_record(&mut bindings);
+        let mut never_called = None;
         for expr in self.reachable_exprs() {
             let Expr::Let { var, value: Prim::ReifyResume, rest } = self.exprs[expr] else { continue };
             let drop = Value::Definition(
@@ -832,7 +827,8 @@ impl Definition {
             let state = bind(self, &mut resume, Type::tuple(vec![coroutine::drop_type()]), Prim::MakeTuple(vec![drop]));
             let state = bind(self, &mut resume, Type::POINTER, Prim::StackAlloc { value: state, immutable: true });
             let resume_type = self.vars[var].typ;
-            let function = bind(self, &mut resume, resume_type, Prim::Unary(UnaryOp::Transmute, drop));
+            let function = never_called.get_or_insert_with(|| self.never_called_resume(resume_type)).id;
+            let function = function_value(self, &mut resume, function, resume_type);
             resume.push(Binding::Let(var, Prim::PackClosure { function, environment: state }));
             self.replace(expr, resume, rest);
         }
@@ -847,6 +843,14 @@ impl Definition {
             }
         }
         self.finish_as_operation(bindings);
+        never_called
+    }
+
+    /// The function of an unowned resume of this case, which shares its generics
+    fn never_called_resume(&self, resume_type: Type) -> Definition {
+        let TypeKind::Function(resume) = resume_type.kind() else { unreachable!("`resume` is a function") };
+        let parameters = resume.parameters.clone();
+        new_definition("never_called_resume", self.generic_count, parameters, resume.environment, resume.return_type).0
     }
 
     /// Makes this case the function its capability holds for the operation, which starts by

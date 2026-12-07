@@ -132,27 +132,25 @@ main () = ()
 // 45 |         k ()	// error: Use of moved value k
 //    |         ^
 // 
-// examples/typechecking/resume_kinds.an:65:5
-// 64 | bad_escapes_function () =
-//    |     // error: This holds a resume which would outlive the handlers of the effects it resumes into
+// examples/typechecking/resume_kinds.an:66:1
 // 65 |     handle
-//    |     ^^^^^^
-//    |         // note: this handle performs other effects, so its resume has to stay within the function or handle handling them
-// 66 |         use_both ()
-//    | -------------------
+// 66 |         use_both ()	// error: This can perform Other, _ but only pure is allowed here
+//    | ^^^^^^^^^^^^^^^^^^^
 // 67 |         Kept.Nothing
 // 
-// examples/typechecking/resume_kinds.an:77:9
+// examples/typechecking/resume_kinds.an:74:1
 // 73 |         kept = handle
-//    |                 // note: this handle performs other effects, so its resume has to stay within the function or handle handling them
+//    |                 // error: This can perform Other, _ but only pure is allowed here
 // 74 |                 use_both ()
-//    | ---------------------------
+//    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 // 75 |                 Kept.Nothing
-// 76 |             | yield _ -> Kept.Later resume
-//    |         // error: This holds a resume which would outlive the handlers of the effects it resumes into
-// 77 |         kept
-//    |         ^^^^
-// 78 |     | other () -> resume ()
 // 
-// Found 8 errors and 0 warnings
+// examples/typechecking/resume_kinds.an:83:1
+// 82 |         kept = handle
+//    |                 // error: This can perform Other, _ but only pure is allowed here
+// 83 |                 use_both ()
+//    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+// 84 |                 Kept.Nothing
+// 
+// Found 9 errors and 0 warnings
 

@@ -944,6 +944,17 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         }
     }
 
+    /// Collect the places of each resume environment within typ
+    pub(super) fn collect_resume_places(&self, typ: &Type, out: &mut Vec<Type>) {
+        typ.for_each_subterm(&self.bindings, &mut |subterm, bindings| match subterm {
+            Type::Application(constructor, args) if constructor.is_resume_env(bindings) => {
+                out.extend(args.first().cloned());
+            },
+            Type::Forall(_, body) => self.collect_resume_places(body, out),
+            _ => (),
+        });
+    }
+
     /// Every entry of the places row `places`
     pub(super) fn place_entries(&self, places: &Type) -> Vec<PlaceEntry> {
         let mut flattened = Vec::new();
@@ -1091,14 +1102,31 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// Adds the entries to the places row which the given variable stands for. The variable may
     /// have been unified with that of another handle which is already decided.
     pub(super) fn bind_places(&mut self, places: &Type, entries: &[Type]) {
-        let &Type::Variable(mut id) = places else { return };
-        while let Some(Type::Variable(next)) = self.bindings.get(&id) {
-            id = *next;
+        let &Type::Variable(id) = places else { return };
+        for owner in self.row_owners(id) {
+            let mut row = entries.to_vec();
+            row.extend(self.bindings.get(&owner).cloned());
+            let row = Type::places(&row, &self.bindings, &TypeBindings::default());
+            self.bindings.insert(owner, row);
         }
-        let mut row = entries.to_vec();
-        row.extend(self.bindings.get(&id).cloned());
-        let row = Type::places(&row, &self.bindings, &TypeBindings::default());
-        self.bindings.insert(id, row);
+    }
+
+    /// The variables whose bindings decide the row id stands for. Unified rows share their open
+    /// ends, so an entry added to one of those is seen by every such row, while one added to the
+    /// binding of id is seen only by id. A row with no open end is decided by id itself.
+    fn row_owners(&self, id: TypeVariableId) -> Vec<TypeVariableId> {
+        match self.bindings.get(&id) {
+            Some(Type::Variable(next)) => self.row_owners(*next),
+            Some(Type::Places(Some(row))) => {
+                let ends = row.iter().filter_map(|entry| match entry {
+                    Type::Variable(end) => Some(*end),
+                    _ => None,
+                });
+                let owners = ends.flat_map(|end| self.row_owners(end)).collect::<Vec<_>>();
+                if owners.is_empty() { vec![id] } else { owners }
+            },
+            _ => vec![id],
+        }
     }
 
     /// The row entry for `atom`, mutable if it is rooted in a `var`

@@ -873,30 +873,26 @@ where
 
         let result = self.call_value(function, arguments, result_type);
 
-        // A callee can only reach a handler case which exits through a capability it was given, or
-        // by resuming a computation which is then exited. For the latter it must be a resume or
-        // have been handed one.
+        // A callee can only reach a handler case which exits through a capability it was given.
+        // A resume is given none, since what it resumes already holds those of its handle.
         let resume = self.current_function.as_ref().and_then(|function| function.resume);
-        let unwinds_if = resume
-            .is_none_or(|(resume, _)| function != Value::Var(resume))
-            .then(|| self.convert_context().unwinds_if(&self.types.result.maps.expr_types[&callee_expr]))
-            .flatten();
-        let may_hold_resume = |generics: Type| self.named_types.table.may_hold_resume(&generics);
-        if passes_capabilities || unwinds_if.is_none_or(may_hold_resume) {
+        let resumes = resume.is_some_and(|(resume, _)| function == Value::Var(resume)) && {
+            let effects = self.callee_effects(callee_expr);
+            self.convert_context().evidence_type(&effects).holds_capabilities()
+        };
+        if passes_capabilities || resumes {
             debug_assert!(
                 self.types.result.maps.expr_types[&callee_expr].call_may_unwind(&self.types.bindings),
                 "the borrow checker recorded no drops for a call which is checked for unwinding"
             );
-            self.check_unwinding(site, unwinds_if);
+            self.check_unwinding(site);
         }
         result
     }
 
     /// Placed after a call or handle which may unwind. If it does, this runs what the function has
     /// to drop when leaving from the site and unwinds out of the function in turn.
-    ///
-    /// The call is given unwinds_if.
-    fn check_unwinding(&mut self, site: Option<ExprId>, unwinds_if: Option<Type>) {
+    fn check_unwinding(&mut self, site: Option<ExprId>) {
         let is_function = matches!(
             self.current_function.as_ref().map(|function| function.out.typ.kind()),
             Some(TypeKind::Function(_))
@@ -909,11 +905,6 @@ where
         let step = self.current_block().steps.last_mut().expect("unwinding is only checked after a call or `handle`");
         let (Step::Expr { unwind, .. } | Step::Handle { unwind, .. }) = step;
         *unwind = Some(cleanup);
-        if let Step::Expr { expr, .. } = *step
-            && let crate::mir::Expr::Call { unwinds_if: only_if, .. } = &mut self.current_function().out.exprs[expr]
-        {
-            *only_if = unwinds_if;
-        }
     }
 
     /// The block which runs each of the given drops and then unwinds out of the current function,
@@ -1554,7 +1545,7 @@ where
         }
         arguments.push(evidence);
         // The evidence is a placeholder if we're building unreachable code
-        matches!(self.type_of_value(&evidence).kind(), TypeKind::Evidence(entries) if !entries.is_empty())
+        self.type_of_value(&evidence).holds_capabilities()
     }
 
     /// Builds the evidence value for an effect row from the capabilities in scope and this
@@ -1676,7 +1667,7 @@ where
         let method = self.index_capability_method(cap_value, op_index);
         let value = self.call_value(method, arguments, result_type);
         // The case handling the operation may exit rather than resume us
-        self.check_unwinding(site, None);
+        self.check_unwinding(site);
         if diverges {
             self.terminate_block(Terminator::Unreachable);
         }
@@ -2455,7 +2446,7 @@ where
         let handle = Step::Handle { handle: HandleStep { result, capability, callee, arguments, cases }, unwind: None };
         self.current_block().steps.push(handle);
         // The body or a case may exit a handle outside of this one
-        self.check_unwinding(Some(expr), None);
+        self.check_unwinding(Some(expr));
         // If the body and every case diverge, nothing follows the handle
         if *self.types.result.maps.expr_types[&expr].follow(&self.types.bindings) == TCType::NEVER {
             self.terminate_block(Terminator::Unreachable);

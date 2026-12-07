@@ -1,7 +1,10 @@
 import Std.C.malloc, realloc, memcpy, free
 import Std.Mem.Type, null
+import Std.Bitwise.type, band, shr, bitwise_u64
+import Std.Sync.MaybeAtomic.type, Local, Shared, is_shared, load_acquire, store_release, fetch_add_relaxed, fetch_sub_acq_rel, compare_and_swap_acq_rel
 
-export Seq, empty, of, with_capacity, push, pop, remove_last, get, get_copied, clone_seq, drop_seq, print_seq, stream_seq, eq_seq, cmp_seq, extract_seq
+export Seq, ArcSeq, empty, arc_empty, of, arc_of, with_capacity, arc_with_capacity, push, pop, remove_last, get, get_copied,
+    clone_seq, drop_seq, print_seq, stream_seq, eq_seq, cmp_seq, extract_seq
 
 /// A persistent, contiguous, and growable sequence of elements.
 /// Performance is meant to be comparable to a mutable Vec.
@@ -30,8 +33,8 @@ export Seq, empty, of, with_capacity, push, pop, remove_last, get, get_copied, c
 /// array (if rc > 1). When this happens, the reference count becomes one again.
 ///
 /// When forking the array, we memcpy each element and store a reference to the previous Seq before the fork,
-/// keeping track of the length at the fork point. The parent's alias RC is also incremented, letting it
-/// know there is one more fork referencing the same data. This removes the need to Clone each element.
+/// keeping track of the length at the fork point. The fork also takes over the Seq's reference to the parent,
+/// keeping its data alive. This removes the need to Clone each element.
 /// Note that when a fork happens, elements are still stored inline, just as a bitwise copy. Links to parent
 /// Seqs are only ever followed on Drop.
 ///
@@ -60,116 +63,202 @@ export Seq, empty, of, with_capacity, push, pop, remove_last, get, get_copied, c
 /// sequence would still be O(1) amortized when pushed to.
 ///
 /// Note that Seq is not thread-safe
-type Seq t =
+type Seq t (mode = Local) =
     len: U32
-    data: Ptr (Data t)
+    claim_start: U32
+    data: Ptr (Data mode t)
 
-// NOTE: These extra fields before the array unfortunately prevent us from cheaply moving
-// pointers to create Seqs from a Vec or vice-versa. When going from Seq to Vec its not
-// enough to give it an offset pointer since when the Vec later tries to reallocate or free
-// that pointer, it won't point to the start of this allocation.
-type Data t =
-    direct_rc: U32       // # of Seq handles pointing at this Data
-    fork_rc: U32         // # of descendant forks aliasing our prefix
-    len: U32             // furthest length written
+type ArcSeq t = Seq t Shared
+
+/// The data shared by possibly many Seq or ArcSeq containers.
+type Data mode t =
+    // Packs (clones, rc) into one atomic. Rc is the typical refcount while
+    // clones only ever goes up. Clones is used to record if any clones have
+    // been made since a claim was made. If it has not increased, then no new
+    // ArcSeq has been made, and ArcSeq can mutably push even when shared.
+    state: MaybeAtomic U64 mode
+    len: MaybeAtomic U32 mode // furthest length written
+    collapsing: MaybeAtomic U32 mode
+    claimed: MaybeAtomic U32 mode
+    pinned: MaybeAtomic U32 mode
     cap: U32
-    fork_point: U32      // private elements start at this index
-    parent: Ptr (Data t) // null iff fork_point == 0
-    elements: t          // inline tail (multiple elements)
+    fork_point: U32           // private elements start at this index
+    parent: Ptr (Data mode t) // null iff fork_point == 0
+    elements: t               // inline tail (multiple elements)
     // element2...
     // element3...
 
-/// Return an empty Seq
-empty (): Seq t =
-    Seq 0 (null ())
+/// Return an empty sequence
+empty (): Seq t = Seq 0 no_claim (null ())
 
-/// Create a Seq holding each item from the given stream
+arc_empty (): ArcSeq t = Seq 0 no_claim (null ())
+
+/// Create a sequence holding each item from the given stream
 of (stream: s) {Stream s t e} {Drop t e}: Seq t can e =
-    seq = empty ()
-    foldl stream seq push
+    foldl stream (empty ()) push
 
-/// Create a Seq with the given initial capacity
+arc_of (stream: s) {Stream s t e} {Drop t e}: ArcSeq t can e =
+    foldl stream (arc_empty ()) push
+
+/// Create a sequence with the given initial capacity
 with_capacity (capacity: Usz): Seq t =
-    if capacity == 0 then
-        empty ()
-    else
-        size = size_of (MkType: Type (Data t)) + (capacity - 1) * size_of (MkType: Type t)
-        buffer: Ptr (Data t) = malloc size
-        buffer_ref = ptr_to_ref buffer
+    with_capacity_in capacity
 
-        buffer_ref.direct_rc := 1
-        buffer_ref.fork_rc := 0
-        buffer_ref.len := 0
-        buffer_ref.cap := U32 capacity
-        buffer_ref.fork_point := 0
-        buffer_ref.parent := null ()
-        Seq 0 buffer
+arc_with_capacity (capacity: Usz): ArcSeq t =
+    with_capacity_in capacity
+
+with_capacity_in (capacity: Usz): Seq t mode =
+    if capacity == 0 then Seq 0 no_claim (null ())
+    else Seq 0 no_claim (new_data (U32 capacity))
+
+no_claim: U32 = 0xFFFF_FFFF
+
+has_parents: U32 = 0
+being_collapsed: U32 = 1
+no_parents: U32 = 2
+
+rc_of (state: U64): U32 =
+    U32 (band state 0xFFFF_FFFF)
+
+clones_of (state: U64): U32 =
+    U32 (shr state 32)
+
+one_clone: U64 = 0x1_0000_0001
+one_reference: U64 = 1
+
+saturated: U64 = 0x8000_0000_0000_0000
+
+new_data (cap: U32): Ptr (Data mode t) =
+    size = size_of (MkType: Type (Data mode t)) + (Usz cap - 1) * size_of (MkType: Type t)
+    data: Ptr (Data mode t) = malloc size
+    d = ptr_to_ref data
+    d.state.value := 1
+    d.len.value := 0
+    d.collapsing.value := no_parents
+    d.claimed.value := 0
+    d.pinned.value := 0
+    d.cap := cap
+    d.fork_point := 0
+    d.parent := null ()
+    data
+
+len (seq: ref Seq a): U32 = seq.len
 
 /// Push an element to this sequence, returning a new sequence.
-push (var seq: Seq t) (elem: t) {Drop t e}: Seq t can e =
+push (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
     if seq.data == null () then
-        data_ptr = malloc (size_of (MkType: Type (Data t)))
-        ptr_store data_ptr (Data 1 0 1 1 0 (null ()) elem)
-        return Seq 1 data_ptr
+        seq.data := new_data 1
 
-    data_ref = ptr_to_ref seq.data
+    d = ptr_to_ref seq.data
+    new_len = seq.len + 1
 
-    // fast case: just insert the new element.
-    if seq.len < data_ref.cap and (seq.len == data_ref.len or (data_ref.direct_rc == 1 and data_ref.fork_rc == 0)) then
-        new_len = seq.len + 1
+    if not is_shared (MkType: Type mode) then
+        // fast case: just insert the new element.
+        if seq.len < d.cap and seq.len == d.len.value then
+            array_insert seq.data.elements (Usz seq.len) elem
+            d.len.value := new_len
+            seq.len := new_len
+            return seq
 
-        // If this is cloned then popped, the popped elements will not be dropped.
-        // If the alias is then dropped, we will own elements past the length of this seq,
-        // and thus need to drop them here before writing over any.
-        if seq.len < data_ref.len then
-            old = offset seq.data.elements (Usz seq.len)
-            drop (deref_ptr old)
-        else
-            // Writing to len above would shrink the max-written-to len
-            data_ref.len := new_len
+        if d.state.value == 1 then
+            return push_exclusive seq elem
+        if seq.len < d.cap and seq.len > d.pinned.value then
+            return push_over_popped seq elem
+        return push_fork seq elem
 
-        array_insert seq.data.elements (Usz seq.len) elem
-        seq.len := new_len
-        return seq
+    state = load_acquire d.state
+    alone = rc_of state == 1
+    if seq.len < d.cap then
+        if (alone or (state < saturated and load_acquire d.claimed == clones_of state and load_acquire d.pinned == seq.claim_start)) and seq.len == load_acquire d.len then
+            array_insert seq.data.elements (Usz seq.len) elem
+            store_release d.len new_len
+            seq.len := new_len
+            return seq
 
-    // seq.len >= data.cap (no room) or
-    // seq.len != data_ref.len (another seq has pushed to the same shared data)
-    // either way we need to allocate a new buffer.
-    new_cap = (max (seq.len * 2) 1).*
-    size = size_of (MkType: Type (Data t)) + (Usz new_cap - 1) * size_of (MkType: Type t)
-    old_size = size_of (MkType: Type (Data t)) + (Usz data_ref.cap - 1) * size_of (MkType: Type t)
+        if not alone and compare_and_swap_acq_rel d.len seq.len new_len == seq.len then
+            array_insert seq.data.elements (Usz seq.len) elem
+            store_release d.pinned seq.len
+            seq.claim_start := seq.len
+            store_release d.claimed (clones_of state)
+            seq.len := new_len
+            return seq
 
     // We need to fork if there are any Seqs sharing this data directly
     // or if there are any descendants that have already forked which are
     // sharing this data as a prefix.
-    fork = data_ref.direct_rc != 1 or data_ref.fork_rc != 0
+    if alone then push_exclusive seq elem else push_fork seq elem
 
-    buffer = if fork then
-        collapse_parents seq.data
-        data_ref.fork_rc += 1
-        data_ref.direct_rc -= 1
-        buffer: Ptr (Data t) = memcpy (malloc size) seq.data old_size
-        buffer_ref = ptr_to_ref buffer
-        buffer_ref.fork_rc := 0
-        buffer_ref.fork_point := seq.len
-        buffer_ref.parent := seq.data
-        buffer
-    else
-        realloc seq.data size
-
-    buffer_ref = ptr_to_ref buffer
-    buffer_ref.len := seq.len + 1
-    buffer_ref.cap := new_cap
-    buffer_ref.direct_rc := 1
-
-    array_insert buffer.elements (Usz seq.len) elem
+push_over_popped (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
+    truncate seq.data seq.len
+    array_insert seq.data.elements (Usz seq.len) elem
     seq.len += 1
-    seq.data := buffer
+    d = ptr_to_ref seq.data
+    d.len.value := seq.len
     seq
 
-/// Return a new `Seq t` without the last element.
+truncate (data: Ptr (Data mode t)) (len: U32) {Drop t e}: Unit can e =
+    d = ptr_to_ref data
+    for i in (max len d.fork_point).* .. d.len.value do
+        drop (deref_ptr (offset data.elements (Usz i)))
+    d.len.value := len
+
+push_exclusive (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
+    d = ptr_to_ref seq.data
+
+    // If this is cloned then popped, the popped elements will not be dropped.
+    // If the alias is then dropped, we will own elements past the length of this seq,
+    // and thus need to drop them here before writing over any.
+    if seq.len < d.len.value then
+        for i in (max seq.len d.fork_point).* .. d.len.value do
+            drop (deref_ptr (offset seq.data.elements (Usz i)))
+        d.len.value := seq.len
+        d.pinned.value := 0
+        if d.fork_point > seq.len then
+            d.fork_point := seq.len
+
+    if seq.len == d.cap then
+        d.state.value := 1
+        d.claimed.value := 0
+        d.pinned.value := 0
+        collapse_parents seq.data
+        new_cap = seq.len * 2
+        size = size_of (MkType: Type (Data mode t)) + (Usz new_cap - 1) * size_of (MkType: Type t)
+        seq.data := realloc seq.data size
+        moved = ptr_to_ref seq.data
+        moved.cap := new_cap
+
+    array_insert seq.data.elements (Usz seq.len) elem
+    seq.len += 1
+    d = ptr_to_ref seq.data
+    d.len.value := seq.len
+    seq
+
+push_fork (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
+    collapse_parents seq.data
+
+    buffer = new_data (max (seq.len * 2) 1)
+    memcpy buffer.elements seq.data.elements (Usz seq.len * size_of (MkType: Type t))
+    array_insert buffer.elements (Usz seq.len) elem
+
+    b = ptr_to_ref buffer
+    b.len.value := seq.len + 1
+
+    if seq.len == 0 then
+        release seq.data
+    else
+        b.fork_point := seq.len
+        b.parent := seq.data
+        b.collapsing.value := has_parents
+
+    seq.len += 1
+    seq.data := buffer
+    if is_shared (MkType: Type mode) then
+        seq.claim_start := no_claim
+    seq
+
+/// Return a new `Seq t mode` without the last element.
 /// Returns the popped element if this seq was non-empty.
-pop (var seq: Seq t) {Copy t}: (Seq t, Maybe t) =
+pop (var seq: Seq t mode) {Copy t}: Seq t mode, Maybe t =
     if seq.len != 0 then
         elem = get_copied seq (seq.len - 1)
         seq.len -= 1
@@ -179,105 +268,135 @@ pop (var seq: Seq t) {Copy t}: (Seq t, Maybe t) =
 
 /// Same as `pop` but does not return the last element, and thus
 /// does not require a `Copy` constraint
-remove_last (var seq: Seq t): Seq t =
+remove_last (var seq: Seq t mode): Seq t mode =
     if seq.len != 0 then
         seq.len -= 1
     seq
 
-get_copied (seq: ref Seq t) (index: U32) {Copy t}: Maybe t =
+/// Retrieve the element at the given index and copy it.
+// TODO: This can probably be removed since ante changed its shared-ref semantics
+get_copied (seq: ref Seq t mode) (index: U32) {Copy t}: Maybe t =
     match get seq index
     | Some x -> Some x.*
     | None -> None
 
-get (seq: imm Seq t) (index: U32): Maybe (imm! t) =
+/// Retrieve the element at the given index
+get (seq: imm Seq t mode) (index: U32): Maybe (imm! t) =
     if index < seq.len then
         elem = offset seq.data.elements (Usz index)
         Some (ptr_to_ref elem)
     else None
 
-impl extract_seq: Extract (ref 's Seq t) U32 (ref (imm 's!) t) Panic with
+impl extract_seq: Extract (ref 's Seq t mode) U32 (ref (imm 's!) t) Panic with
     (.[]) seq index =
         match get seq index
         | Some elem -> elem
         | None -> panic "Seq index out of bounds"
 
-// Paper cut #2: Copy t
-impl print_seq {p: Display t e} {Copy t}: Display (Seq t) e with
-    print (seq: ref Seq t): Unit =
+impl print_seq {p: Display t e}: Display (Seq t mode) e with
+    print (seq: ref Seq t mode): Unit =
         print "["
         for i in 0 .. seq.len do
             if i != 0 then print ", "
             elem = offset seq.data.elements (Usz i)
-            e: t = (ptr_to_ref elem).*
-            print e
+            print (ptr_to_ref elem)
         print "]"
 
-impl clone_seq: Clone (Seq t) with
-    // bug: multiple matching implicits if we just return `seq`
-    clone (seq: ref (Seq t)) =
-        if seq.data != null () then
-            rc = ptr_to_ref seq.data.direct_rc
-            rc += 1
-        deref seq
+retain (seq: ref Seq t mode): Unit =
+    d = ptr_to_ref seq.data
+    if is_shared (MkType: Type mode) then
+        if fetch_add_relaxed d.state one_clone >= saturated then
+            fetch_sub_acq_rel d.state (one_clone - one_reference)
+            ()
+    else
+        fetch_add_relaxed d.state one_reference
+        if seq.len > d.pinned.value then
+            d.pinned.value := seq.len
 
-impl drop_seq {Drop t e}: Drop (Seq t) e with
-    drop (seq: Seq t) =
+impl clone_seq: Clone (Seq t mode) with
+    // bug: multiple matching implicits if we just return `seq`
+    clone (seq: ref (Seq t mode)) =
         if seq.data != null () then
-            data = ptr_to_ref seq.data
-            if data.direct_rc > 1 then
-                data.direct_rc -= 1
+            retain seq
+        var copy = deref seq
+        if is_shared (MkType: Type mode) then
+            copy.claim_start := no_claim
+        copy
+
+impl drop_seq {Drop t e}: Drop (Seq t mode) e with
+    drop (seq: Seq t mode) =
+        if seq.data != null () then
+            d = ptr_to_ref seq.data
+            if not is_shared (MkType: Type mode) and d.state.value != 1 then
+                if seq.len > d.pinned.value then
+                    truncate seq.data d.pinned.value
+                d.state.value -= 1
             else
-                data.direct_rc := 0
-                if data.fork_rc == 0 then
-                    drop_data seq.data
+                if is_shared (MkType: Type mode) and seq.claim_start < seq.len and claim_returnable seq.data seq.claim_start seq.len then
+                    return_claim seq.data seq.claim_start seq.len
+                release seq.data
+
+claim_returnable (data: Ptr (Data mode t)) (claim_start: U32) (len: U32): Bool =
+    d = ptr_to_ref data
+    if len == load_acquire d.len then
+        state = load_acquire d.state
+        if rc_of state != 1 and state < saturated and load_acquire d.claimed == clones_of state and load_acquire d.pinned == claim_start then
+            store_release d.claimed (wrapping_sub (clones_of state) 1)
+            return true
+    false
 
 /// Free ancestors that only this child keeps alive. When an ancestor has
-/// direct_rc == 0 and fork_rc == 1, this child is its sole referent so
+/// a reference count of 1, this child is its sole referent so
 /// we remove the parent from the chain and place the child in its place.
-collapse_parents (child: Ptr (Data t)) {Drop t e}: Unit can e =
-    child = ptr_to_ref child
+collapse_parents (child_ptr: Ptr (Data mode t)) {Drop t e}: Unit can e =
+    child = ptr_to_ref child_ptr
+    if load_acquire child.collapsing == no_parents then
+        return ()
+    if compare_and_swap_acq_rel child.collapsing has_parents being_collapsed != has_parents then
+        return ()
+
     var parent_ptr = child.parent
     while parent_ptr != null () do
         parent = ptr_to_ref parent_ptr
-        if parent.direct_rc != 0 or parent.fork_rc != 1 then
-            parent_ptr := null ()
-        else
-            // Drop parent's private tail, otherwise it'd be leaked
-            for i in child.fork_point .. parent.len do
-                elem = offset parent_ptr.elements (Usz i)
-                drop (deref_ptr elem)
+        if rc_of (load_acquire parent.state) != 1 then break
 
-            child.fork_point := parent.fork_point
-            child.parent := parent.parent
-            free parent_ptr
-            parent_ptr := child.parent
+        // Drop parent's private tail, otherwise it'd be leaked
+        for i in (max child.fork_point parent.fork_point).* .. parent.len.value do
+            drop (deref_ptr (offset parent_ptr.elements (Usz i)))
+
+        child.fork_point := (min child.fork_point parent.fork_point).*
+        child.parent := parent.parent
+        free parent_ptr
+        parent_ptr := child.parent
+
+    store_release child.collapsing (if child.parent == null () then no_parents else has_parents)
 
 /// Walk up the parent chain, dropping each ancestor's private data and
-/// freeing its allocation when both its rcs reach zero.
-drop_data (var data: Ptr (Data t)) {Drop t e}: Unit can e =
+/// freeing its allocation when its reference count reaches zero.
+release (var data: Ptr (Data mode t)) {Drop t e}: Unit can e =
     while data != null () do
         cur = ptr_to_ref data
-        for i in cur.fork_point .. cur.len do
-            elem = offset data.elements (Usz i)
-            drop (deref_ptr elem)
+        if rc_of (fetch_sub_acq_rel cur.state 1) != 1 then break
+
+        for i in cur.fork_point .. cur.len.value do
+            drop (deref_ptr (offset data.elements (Usz i)))
 
         parent = cur.parent
         free data
         data := parent
 
-        if data != null () then
-            parent_ref = ptr_to_ref data
-            parent_ref.fork_rc -= 1
-            if parent_ref.direct_rc != 0 or parent_ref.fork_rc != 0 then
-                data := null ()
+return_claim (data: Ptr (Data mode t)) (claim_start: U32) (len: U32) {Drop t e}: Unit can e =
+    for i in claim_start .. len do
+        drop (deref_ptr (offset data.elements (Usz i)))
+    store_release (ptr_to_ref data).len claim_start
 
-impl stream_seq: Stream (ref Seq a) (ref a) e with
+impl stream_seq: Stream (ref Seq a mode) (ref a) e with
     stream seq =
         for i in 0 .. seq.len do
             elem = offset seq.data.elements (Usz i)
             emit (ptr_to_ref elem)
 
-impl eq_seq {Eq t e}: Eq (Seq t) e with
+impl eq_seq {Eq t e}: Eq (Seq t mode) e with
     (==) l r =
         if l.len != r.len then
             return false
@@ -289,7 +408,7 @@ impl eq_seq {Eq t e}: Eq (Seq t) e with
                 return false
         true
 
-impl cmp_seq {Cmp t}: Cmp (Seq t) with
+impl cmp_seq {Cmp t}: Cmp (Seq t mode) with
     (<) l r =
         n = if l.len < r.len then l.len else r.len
         for i in 0 .. n do

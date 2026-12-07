@@ -55,16 +55,11 @@ pub(crate) fn next_type_id() -> TypeId {
 }
 
 /// Memory ordering for atomic operations
-/// TODO: Use other variants besides SeqCst
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AtomicOrdering {
-    #[allow(dead_code)]
     Relaxed,
-    #[allow(dead_code)]
     Acquire,
-    #[allow(dead_code)]
     Release,
-    #[allow(dead_code)]
     AcqRel,
     SeqCst,
 }
@@ -511,6 +506,11 @@ impl Type {
     /// True if this is the evidence of one row generic and nothing else
     pub(crate) fn is_single_rest(&self) -> bool {
         matches!(self.kind(), TypeKind::Evidence(entries) if entries.len() == 1 && entries[0].rest_generic().is_some())
+    }
+
+    /// True if this is evidence holding at least one entry
+    pub(crate) fn holds_capabilities(&self) -> bool {
+        matches!(self.kind(), TypeKind::Evidence(entries) if !entries.is_empty())
     }
 
     /// The capabilities of fully substituted evidence, in canonical order

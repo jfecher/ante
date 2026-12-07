@@ -14,13 +14,13 @@
 //! So the marker is only ever set while returning from the function which unwound to a caller
 //! with something to do about it.
 use crate::mir::{PrimitiveType, TypeKind};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{mir::types::are_identity_bindings, vecmap::VecMap};
 
-use super::named::TypeTable;
 use super::{
-    BinaryOp, Callee, ContId, ContKind, Definition, DefinitionKind, Expr, ExprId, Prim, Type, UnaryOp, Value, Var,
+    BinaryOp, Callee, ContId, ContKind, Definition, DefinitionId, DefinitionKind, Expr, ExprId, Prim, Type, UnaryOp,
+    Value, Var,
     edit::{Binding, bind, is_null, null_pointer, undefined},
     resolve::{Lets, Resolver},
 };
@@ -397,27 +397,35 @@ impl Definition {
         any_known
     }
 
-    /// True if the call may unwind, going by what its generics have turned out to be. When no
-    /// resume in the program is used as a value, a call not given a capability has no way to
-    /// reach a case which exits, whatever its generics are.
-    fn can_unwind(&self, call: ExprId, types: &TypeTable, resume_values: bool) -> bool {
-        let Expr::Call { arguments, unwinds_if, .. } = &self.exprs[call] else { return false };
-        let is_capability = |argument: &Value| {
-            let typ = self.local_type(argument);
-            typ.is_some_and(|typ| matches!(typ.kind(), TypeKind::Evidence(entries) if !entries.is_empty()))
+    /// True if this definition takes evidence as its last parameter
+    pub(crate) fn takes_evidence(&self) -> bool {
+        takes_evidence(&self.typ)
+    }
+
+    /// True if the call may unwind. A callee which takes evidence can only reach a case which
+    /// exits through a capability it is given. A resume or the case of a handler takes none, and
+    /// neither does any definition among without_evidence.
+    fn can_unwind(&self, call: ExprId, without_evidence: &FxHashSet<DefinitionId>) -> bool {
+        let Expr::Call { callee, arguments, .. } = &self.exprs[call] else { return false };
+        let is_capability = |argument: &Value| self.local_type(argument).is_some_and(|typ| typ.holds_capabilities());
+        let callee_takes_evidence = |function: &Value| match function {
+            Value::Definition(id) => !without_evidence.contains(id),
+            _ => self.local_type(function).is_some_and(|typ| takes_evidence(&typ)),
         };
-        let may_hold_resume = |generics: Type| resume_values && types.may_hold_resume(&generics);
-        unwinds_if.is_none_or(may_hold_resume) || arguments.iter().any(is_capability)
+        let given_none = match callee {
+            Callee::Resume => true,
+            Callee::Function(function) | Callee::Closure(function) => !callee_takes_evidence(function),
+        };
+        given_none || arguments.iter().any(is_capability)
     }
 
     /// Lowers unwinding into marker stores and checks. Returns false if this changed nothing.
-    pub(crate) fn lower_unwind(&mut self, types: &TypeTable, resume_values: bool) -> bool {
-        // The generics of this definition are as known as they will get by now, and lowering
-        // handlers has made tail calls of some calls which were not when they were built
+    pub(crate) fn lower_unwind(&mut self, without_evidence: &FxHashSet<DefinitionId>) -> bool {
+        // Lowering handlers has made tail calls of some calls which were not when they were built
         let mut any_unwinds = false;
         let mut dropped_edges = false;
         for expr in self.reachable_exprs() {
-            if (!self.can_unwind(expr, types, resume_values) || self.needs_no_check(expr))
+            if (!self.can_unwind(expr, without_evidence) || self.needs_no_check(expr))
                 && let Expr::Call { unwind: unwind @ Some(_), .. } = &mut self.exprs[expr]
             {
                 *unwind = None;
@@ -487,5 +495,15 @@ impl Definition {
         }
         self.body = self.prepend(entry, self.body);
         true
+    }
+}
+
+/// True if a function of the given type takes evidence as its last parameter
+fn takes_evidence(typ: &Type) -> bool {
+    match typ.kind() {
+        TypeKind::Function(function) => {
+            function.parameters.last().is_some_and(|last| matches!(last.kind(), TypeKind::Evidence(_)))
+        },
+        _ => false,
     }
 }

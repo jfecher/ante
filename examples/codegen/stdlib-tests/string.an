@@ -1,6 +1,7 @@
 import Std.C
 import Std.String.module, impl, string_of, join
 import Std.Stream.intersperse
+import Std.Math.f64_nan, f64_infinity, f64_neg_infinity
 
 main () =
     panic_on_fail do
@@ -119,6 +120,41 @@ test_parse () =
     assert <| (try do parse_u64 "+18446744073709551615") is Some 18446744073709551615
     assert <| (try do parse_usz "12345") is Some 12345
     assert <| (try do parse_usz "+12345") is Some 12345
+
+    assert_eq -32000000.0 (parse_f64 "-3.2e7")
+    assert_eq 1000.0 (parse_f64 "1e+3")
+    assert_eq 1.0 (parse_f64 "10e-1")
+    assert_eq 1000.0 (parse_f64 "1.e3")
+    assert_eq f64_infinity (parse_f64 "1e309")
+    assert_eq f64_neg_infinity (parse_f64 "-1e309")
+    
+    assert_eq-3.2 (parse_f64 "-3.2")
+    assert_eq 3.2 (parse_f64 "+3.2")
+    assert_eq 0.0 (parse_f64 "-0.0")
+    assert_eq 0.0 (parse_f64 "+0.0")
+    assert_eq 0.1 (parse_f64 ".1")
+    assert_eq 0.1 (parse_f64 "+.1")
+    assert_eq -0.1 (parse_f64 "-.1")
+    assert_eq 1.0 (parse_f64 "1.")
+    assert_eq 1.0 (parse_f64 "+1.")
+    assert_eq -1.0 (parse_f64 "-1.")
+    assert_eq -0.1 (parse_f64 "-.1")
+    assert_eq -0.001 (parse_f64 "-0.001")
+    
+    assert_ne f64_nan (parse_f64 "NaN")
+    assert_eq f64_infinity (parse_f64 "Infinity")
+    assert_eq f64_neg_infinity (parse_f64 "-Infinity")
+
+    assert <| (try do parse_f64 "-") is None
+    assert <| (try do parse_f64 "+") is None
+    assert <| (try do parse_f64 "+.") is None
+    assert <| (try do parse_f64 "-.") is None
+    assert <| (try do parse_f64 "ABC") is None
+    assert <| (try do parse_f64 "e10") is None
+    assert <| (try do parse_f64 "-e1") is None
+    assert <| (try do parse_f64 "e1-") is None
+    assert <| (try do parse_f64 "e1+") is None
+    assert <| (try do parse_f64 "9.1.1") is None
 
     assert <| (try do try_cast "-5" : I8) is Some (-5)
     assert <| (try do try_cast "128" : I8) is None

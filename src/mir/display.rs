@@ -197,16 +197,14 @@ impl DefinitionDisplay<'_> {
                     }
                     expr = *rest;
                 },
-                Expr::Call { result, callee, arguments, unwind, unwinds_if, rest } => {
+                Expr::Call { result, callee, arguments, unwind, rest } => {
                     let typ = &self.definition.vars[*result].typ;
                     let callee = match callee {
                         Callee::Function(function) => self.value(function),
                         Callee::Closure(closure) => format!("closure {}", self.value(closure)),
                         Callee::Resume => "resume".to_string(),
                     };
-                    let only_if = unwinds_if.map_or(String::new(), |typ| format!(" if {typ} may resume"));
-                    let unwind =
-                        unwind.map_or(String::new(), |unwind| format!(" unwinding to {}{only_if}", self.cont(unwind)));
+                    let unwind = unwind.map_or(String::new(), |unwind| format!(" unwinding to {}", self.cont(unwind)));
                     let arguments = self.arguments(arguments);
                     writeln!(f, "{pad}{}: {typ} = {callee}{arguments}{unwind}", self.var(*result))?;
                     expr = *rest;

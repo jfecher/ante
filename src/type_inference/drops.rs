@@ -372,15 +372,16 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         if temporaries.is_empty() {
             return;
         }
-        let temporary_of = |place: &Place| match place.root {
-            PlaceRoot::Anonymous(expr, _) if temporaries.contains(&expr) => Some((place.clone(), expr)),
+        let temporary_of = |place: Place| match place.root {
+            PlaceRoot::Anonymous(expr, _) if temporaries.contains(&expr) => Some((place, expr)),
             _ => None,
         };
         // References returned by the item itself are reported at the return instead
-        let bindings = self.binding_places.iter().filter(|(name, _)| !self.item_names.contains(name));
-        let dangling: Vec<_> = bindings.flat_map(|(_, places)| places).filter_map(temporary_of).collect();
+        let bindings = self.place_bindings.iter().filter(|name| !self.item_names.contains(name));
+        let dangling: Vec<_> =
+            bindings.flat_map(|name| self.places_of_binding(*name)).filter_map(temporary_of).collect();
         for (place, expr) in dangling {
-            self.report_escape(place, expr);
+            self.report_escape(place, expr, None);
         }
     }
 
@@ -1066,11 +1067,6 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     ) {
         let PlaceRoot::Variable(root) = place.root else { return };
         if self.never_dropped.contains(&root) {
-            return;
-        }
-        // A type which is still being inferred where the function may unwind has no Drop
-        // impl looked up for it yet
-        if self.dropping_on_abort && typ.contains_unbound_variable(&self.tc.bindings) {
             return;
         }
         let Some(owned) = self.tc.owned_place(place) else { return };

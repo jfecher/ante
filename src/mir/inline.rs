@@ -259,10 +259,7 @@ impl Definition {
                 Expr::Let { value, .. } if generics.is_some() => {
                     value.for_each_type_mut(&mut |typ| *typ = substitute(typ));
                 },
-                Expr::Call { unwind, unwinds_if, .. } => {
-                    if let Some(typ) = unwinds_if {
-                        *typ = substitute(typ);
-                    }
+                Expr::Call { unwind, .. } => {
                     // A tail call of the callee unwound by returning. Now that it returns into
                     // the middle of our code, it has to say where it unwinds to, even if that is
                     // straight out of this definition.

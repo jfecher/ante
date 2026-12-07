@@ -13,8 +13,8 @@ use crate::{
 };
 
 use super::{
-    BinaryOp, Callee, ContId, Definition, DefinitionId, DefinitionKind, Expr, ExprId, IntConstant, Prim, Program, Type,
-    UnaryOp, Value, Var,
+    BinaryOp, Callee, ContId, Definition, DefinitionId, DefinitionKind, Expr, ExprId, GenericBindings, IntConstant,
+    Prim, Program, Type, UnaryOp, Value, Var,
 };
 
 /// A binding to prepend to an expression
@@ -107,7 +107,15 @@ pub(super) fn new_definition(
 pub(super) fn function_value(
     definition: &mut Definition, bindings: &mut Vec<Binding>, id: DefinitionId, typ: Type,
 ) -> Value {
-    match identity_bindings(definition.generic_count) {
+    instantiate(definition, bindings, id, identity_bindings(definition.generic_count), typ)
+}
+
+/// The value of the definition id given generics, if it has any
+pub(super) fn instantiate(
+    definition: &mut Definition, bindings: &mut Vec<Binding>, id: DefinitionId, generics: Option<Arc<GenericBindings>>,
+    typ: Type,
+) -> Value {
+    match generics {
         Some(generics) => bind(definition, bindings, typ, Prim::Instantiate(id, generics)),
         None => Value::Definition(id),
     }
@@ -310,7 +318,7 @@ impl Definition {
             rest = self.push(match binding {
                 Binding::Let(var, value) => Expr::Let { var, value, rest },
                 Binding::Call(result, callee, arguments, unwind) => {
-                    Expr::Call { result, callee, arguments, unwind, unwinds_if: None, rest }
+                    Expr::Call { result, callee, arguments, unwind, rest }
                 },
             });
         }

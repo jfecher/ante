@@ -1,0 +1,92 @@
+type Tag = id: I64
+
+impl drop_tag: Drop Tag Print with
+    drop (t: Tag) =
+        print "drop "
+        println t.id
+
+effect Yield =
+    once yield: fn Unit -> Unit
+
+type Kept k =
+   | Nothing
+   | Later (once fn Unit [k] -> Kept k can Print)
+
+finish (kept: Kept k): Unit can Print =
+    match kept
+    | Nothing -> ()
+    | Later k -> finish (k ())
+
+// error: the body owns t, so the branch may not use it
+branch_uses_owned (): Unit can Print =
+    t = Tag 1
+    move handle
+        yield ()
+        println "${t.id}"
+    | yield () ->
+        println "${t.id}"
+        resume ()
+
+// ok: n is copied into the body, and the branch reads the original
+branch_uses_copied (): Unit can Print =
+    n = 2
+    move handle
+        yield ()
+        println "${n}"
+    | yield () ->
+        println "${n}"
+        resume ()
+
+// error: t is used after the body took it
+used_after (): Unit can Print =
+    t = Tag 3
+    move handle println "${t.id}"
+    | yield () -> resume ()
+    println "${t.id}"
+
+// error: without `move`, the resume would outlive t
+borrowed_escapes (): Unit can Print =
+    kept = if true then
+        t = Tag 4
+        handle
+            yield ()
+            println "resumed ${t.id}"
+            Kept.Nothing
+        | yield () -> Kept.Later resume
+    else Kept.Nothing
+    finish kept
+
+main () = ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/move_handle_errors.an:27:21
+// 23 |     move handle
+// 24 |         yield ()	// note: t.id was previously moved here
+//    | ----------------
+// 25 |         println "${t.id}"
+// 26 |     | yield () ->
+// 27 |         println "${t.id}"	// error: Use of moved value t.id
+//    |                     ^^^
+// 28 |         resume ()
+// 
+// examples/typechecking/move_handle_errors.an:45:17
+// 42 |     t = Tag 3
+// 43 |     move handle println "${t.id}"	// note: t.id was previously moved here
+//    |                 -----------------
+// 44 |     | yield () -> resume ()
+// 45 |     println "${t.id}"	// error: Use of moved value t.id
+//    |                 ^^^
+// 
+// examples/typechecking/move_handle_errors.an:51:9
+// 49 |     kept = if true then
+//    |         // note: t is only valid until the end of this scope, and resuming runs code which refers to it
+// 50 |         t = Tag 4
+//    |         -
+//    |         // error: This holds a resume which would outlive t, which its handle captures
+// 51 |         handle
+//    |         ^^^^^^
+// 52 |             yield ()
+// 
+// Found 3 errors and 0 warnings

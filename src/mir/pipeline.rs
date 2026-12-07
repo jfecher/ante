@@ -12,8 +12,8 @@ use crate::{
 };
 
 /// Builds the whole program and lowers its effects. Generics and unwinding are still to be
-/// lowered. Also returns true if some resume is used as a value.
-pub(crate) fn build_optimized<Db>(compiler: &Db, show_time: bool) -> (Program, bool)
+/// lowered.
+pub(crate) fn build_optimized<Db>(compiler: &Db, show_time: bool) -> Program
 where
     Db: DbGet<TypeCheck>
         + DbGet<GetItem>
@@ -26,8 +26,8 @@ where
 {
     let mut program =
         time_subphase("build", show_time, || builder::build_program(compiler, collect_all_items(compiler)));
-    let resume_values = program.lower_effects(show_time);
-    (program, resume_values)
+    program.lower_effects(show_time);
+    program
 }
 
 /// Builds the whole program and lowers its effects and generics away with the given strategy,
@@ -45,13 +45,13 @@ where
         + Sync,
 {
     let ptr_size = TargetPointerSize.get(compiler);
-    let (mut program, resume_values) = build_optimized(compiler, show_time);
+    let mut program = build_optimized(compiler, show_time);
     let pass = |program, label, f: &dyn Fn(Program) -> Program| time_subphase(label, show_time, || f(program));
     program = match strategy {
         GenericsStrategy::Mono => pass(program, "monomorphize", &Program::monomorphize),
         GenericsStrategy::Existential => pass(program, "specialize rows", &Program::specialize_rows),
     };
-    program = pass(program, "lower unwinding", &|program| program.lower_unwinding(resume_values));
+    program = pass(program, "lower unwinding", &Program::lower_unwinding);
     program = pass(program, "lower evidence", &Program::lower_evidence);
     program = pass(program, "runtime globals", &|program| program.lower_runtime_globals(strategy));
     match strategy {
@@ -91,8 +91,7 @@ where
 impl Program {
     /// Lowers every handle expression, so that only functions are left. Leaving a handle is
     /// still explicit unwinding. Needs the whole program at once.
-    /// Returns true if some resume is used as a value.
-    pub(crate) fn lower_effects(&mut self, show_time: bool) -> bool {
+    pub(crate) fn lower_effects(&mut self, show_time: bool) {
         let time = |label, f: &mut dyn FnMut()| time_subphase(label, show_time, f);
         self.remove_unreachable_definitions();
 
@@ -101,7 +100,6 @@ impl Program {
         let recursive = self.definitions.keys().copied().filter(|id| cycles.is_recursive(*id)).collect();
         time("inline hof", &mut || self.inline_higher_order_functions(|a, b| cycles.same(a, b)));
         let cases = self.classify_cases();
-        let resume_values = cases.any_resume_value();
         time("inline handlers", &mut || self.inline_local_handlers(&cases, &recursive));
         // Inlining leaves definitions nothing calls any more, with handle expressions of their own
         self.remove_unreachable_definitions();
@@ -119,17 +117,15 @@ impl Program {
                 definition.compact_all();
             })
         });
-        resume_values
     }
 
-    /// Lowers the unwinding which is still explicit once every handle is lowered. The more is
-    /// known of each definition's generics by now, the fewer of its calls need a check.
-    /// The resume_values flag is true if some resume is used as a value.
-    pub(crate) fn lower_unwinding(mut self, resume_values: bool) -> Program {
+    /// Lowers the unwinding which is still explicit once every handle is lowered
+    pub(crate) fn lower_unwinding(mut self) -> Program {
         use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
-        let types = &self.types;
+        let takes_none = |(id, definition): (&_, &super::Definition)| (!definition.takes_evidence()).then_some(*id);
+        let without_evidence = self.definitions.iter().filter_map(takes_none).collect();
         self.definitions.par_iter_mut().for_each(|(_, definition)| {
-            if definition.lower_unwind(types, resume_values) {
+            if definition.lower_unwind(&without_evidence) {
                 definition.remove_unused_bindings();
                 definition.compact();
             }

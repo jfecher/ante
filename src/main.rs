@@ -456,7 +456,7 @@ fn display_optimized_mir(compiler: &mut Db) -> BTreeSet<Diagnostic> {
     let diagnostics = collect_all_diagnostics(compiler);
     let (errors, _) = classify_diagnostics(&diagnostics);
     if errors == 0 {
-        println!("{}", mir::pipeline::build_optimized(compiler, false).0);
+        println!("{}", mir::pipeline::build_optimized(compiler, false));
     }
     diagnostics
 }

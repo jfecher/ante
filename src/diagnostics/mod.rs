@@ -448,6 +448,12 @@ pub enum Diagnostic {
         location: Location,
         handle: Location,
     },
+    /// A resume outlives a local which the body or a branch of its handle refers to
+    ResumeOutlivesCapture {
+        name: String,
+        location: Location,
+        declared_at: Location,
+    },
     /// The resume of an operation without a once marker is used other than by calling it directly
     /// in its handler branch
     ResumeUsedAsValue {
@@ -1040,6 +1046,14 @@ impl Diagnostic {
                     color_keyword("resume"),
                 )
             },
+            Diagnostic::ResumeOutlivesCapture { name, .. } => {
+                format!(
+                    "This holds a {} which would outlive {}, which its {} captures",
+                    color_keyword("resume"),
+                    color_name(name),
+                    color_keyword("handle"),
+                )
+            },
             Diagnostic::EscapingReference { name, location: _, declared_at: _ } => {
                 if let Some(name) = name {
                     format!("This reference to {} outlives its scope", color_name(name))
@@ -1143,6 +1157,7 @@ impl Diagnostic {
             | Diagnostic::ConfusingOperatorAfterBody { operator_location: location, .. }
             | Diagnostic::ResumeUsedAsValue { location, .. }
             | Diagnostic::ResumeOutlivesHandlers { location, .. }
+            | Diagnostic::ResumeOutlivesCapture { location, .. }
             | Diagnostic::EscapingReference { location, .. } => location,
         }
     }
@@ -1217,6 +1232,13 @@ impl Diagnostic {
                     color_keyword("handle"),
                 );
                 Some((handle, note))
+            },
+            Diagnostic::ResumeOutlivesCapture { name, declared_at, .. } => {
+                let note = format!(
+                    "{} is only valid until the end of this scope, and resuming runs code which refers to it",
+                    color_name(name)
+                );
+                Some((declared_at, note))
             },
             Diagnostic::EscapingReference { name, declared_at, .. } => {
                 let message = if let Some(name) = name {

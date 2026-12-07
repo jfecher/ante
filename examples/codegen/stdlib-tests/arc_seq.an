@@ -1,0 +1,120 @@
+import Std.Collections.Seq.module, type, impl, ArcSeq
+import Std.Stream.iota
+
+type Tag = id: U32
+
+impl drop_tag: Drop Tag Print with
+    drop (t: Tag) =
+        print "drop "
+        println t.id
+
+main () =
+    abort_on_fail do
+
+    var seq = Seq.arc_empty ()
+    seq := push seq 33
+    seq := push seq 44
+
+    snapshot1 = clone seq
+
+    seq := push seq 55
+    assert <| seq == Seq.arc_of [33, 44, 55]
+    assert <| snapshot1 == Seq.arc_of [33, 44]
+
+    assert <| push snapshot1 100 == Seq.arc_of [33, 44, 100]
+    assert <| seq == Seq.arc_of [33, 44, 55]
+
+    // Seq.arc_of:
+    // TODO: This type annotation shouldn't be necessary, but is
+    built: ArcSeq Usz = Seq.arc_of (iota 5)
+    assert <| built == Seq.arc_of [0, 1, 2, 3, 4]
+
+    // pop:
+    popped_seq, popped = pop (clone built)
+    assert <| popped is Some 4
+    assert <| popped_seq == Seq.arc_of [0, 1, 2, 3]
+
+    // remove_last:
+    assert <| remove_last (clone built) == Seq.arc_of [0, 1, 2, 3]
+
+    // get:
+    assert <| get built 0 is Some 0
+    assert <| get built 99 is None
+
+    // Extract:
+    assert <| built.[3].* == 3
+    var indexed = clone built
+    assert <| indexed.[4].* == 4
+
+    // get_copied:
+    assert <| get_copied built 1u32 is Some 1
+
+    // Elements which were popped while a clone could still see them are dropped
+    // once the seq is the only one left and is pushed to again
+    println "push after pop:"
+    var s = Seq.arc_empty ()
+    s := push s (Tag 1) |> push (Tag 2) |> push (Tag 3) |> push (Tag 4) |> push (Tag 5)
+    var snap = clone s
+    s := remove_last s
+    s := remove_last s
+    drop snap
+    s := push s (Tag 6)                       // drop 4, drop 5
+    println "dropping s:"
+    drop s                                    // drop 1, drop 2, drop 3, drop 6
+
+    // Popping below the fork point and pushing again must not drop shared elems
+    println "push below fork point:"
+    var owner = Seq.arc_empty ()
+    owner := push owner (Tag 11) |> push (Tag 12) |> push (Tag 13)
+    var fork = clone owner
+    owner := push owner (Tag 14)
+    fork := push fork (Tag 15)                // forks, borrowing 11, 12, 13
+    fork := remove_last (remove_last fork)
+    fork := push fork (Tag 16)                // drop 15, but not the borrowed 13
+    assert <| owner.[2].id == 13
+    assert <| fork.[2].id == 16
+    println "dropping fork:"
+    drop fork                                 // drop 16
+    println "dropping owner:"
+    drop owner                                // drop 11, drop 12, drop 13, drop 14
+
+    // A fork takes over the elements it borrowed once nothing else refers to their owner
+    println "collapse:"
+    var first = Seq.arc_empty ()
+    first := push first (Tag 21) |> push (Tag 22)
+    var second = clone first
+    first := push first (Tag 23)
+    second := push second (Tag 24)            // forks, borrowing 21, 22
+    drop first
+    second := push second (Tag 25)
+    second := push second (Tag 26)            // out of room: drop 23
+    println "dropping second:"
+    drop second                               // drop 21, drop 22, drop 24, drop 25, drop 26
+
+// args: --delete-binary --no-color
+// expected stdout:
+// push after pop:
+// drop 4
+// drop 5
+// dropping s:
+// drop 1
+// drop 2
+// drop 3
+// drop 6
+// push below fork point:
+// drop 15
+// dropping fork:
+// drop 16
+// dropping owner:
+// drop 11
+// drop 12
+// drop 13
+// drop 14
+// collapse:
+// drop 23
+// dropping second:
+// drop 21
+// drop 22
+// drop 24
+// drop 25
+// drop 26

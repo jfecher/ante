@@ -1278,8 +1278,16 @@ impl<'a> CstDisplay<'a> {
     }
 
     fn fmt_handle(&mut self, handle_: &Handle, context: &impl IdStore, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "handle ")?;
-        self.fmt_expr(handle_.expression, context, f)?;
+        match context.get_expr(handle_.expression) {
+            Expr::Lambda(body) if body.is_move => {
+                write!(f, "move handle fn")?;
+                self.fmt_lambda_inner(body, handle_.expression, context, f, true)?;
+            },
+            _ => {
+                write!(f, "handle ")?;
+                self.fmt_expr(handle_.expression, context, f)?;
+            },
+        }
 
         for (pattern, branch) in &handle_.cases {
             self.newline(f)?;

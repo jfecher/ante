@@ -153,8 +153,21 @@ fn new_lowercase_files_are_importable() {
     assert_eq!(import_edits(&items, "fresh_fn"), ["import P.Fresh.fresh_fn\n"]);
 }
 
+/// True if the filesystem holding temporary directories treats `a` and `A` as the same name,
+/// as macOS does by default
+fn filesystem_ignores_case() -> bool {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("a"), "").unwrap();
+    directory.path().join("A").exists()
+}
+
 #[test]
 fn ambiguous_modules_are_never_suggested() {
+    // `amb.an` and `Amb.an` cannot both exist here, so neither can the ambiguity
+    if filesystem_ignores_case() {
+        return;
+    }
+
     let source = "main () = amb";
     let files = [("amb.an", "amb_fn () = 1\n"), ("Amb.an", "amb_fn () = 2\n"), ("main.an", source)];
     let project = Project::new(&files);

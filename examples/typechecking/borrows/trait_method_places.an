@@ -1,0 +1,94 @@
+// A place a trait method mutates may not alias any of its other places, whether
+// the method is named directly, read from a dictionary, or provided by an impl
+import Std.Collections.Vec
+
+use (_x: ref t): Unit = ()
+
+trait IndirectAccess t (e: effect) =
+    access: fn t (ref Vec I32) -> Unit can e
+
+trait Forward t u (e: effect) =
+    forward: fn t u -> Unit can e
+
+type VecRef 'o = ptr: mut 'o Vec I32
+
+impl copy_vecref: Copy (VecRef 'o) with (.*) = deref
+impl drop_vecref: Drop (VecRef 'o) pure with drop _ = ()
+
+impl vecref_access: IndirectAccess (VecRef 'o) (Mutate 'o) with
+    access self x =
+        elem = get_unchecked x 0
+        clear self.ptr
+        use elem
+
+impl vecref_forward {IndirectAccess u e} {Drop u pure}: Forward (VecRef 'o) u e with
+    forward self other =
+        access other self.ptr
+
+duplicate (a: t) {Forward t t e} {Copy t}: Unit can e =
+    forward a a
+
+forward_to (a: t) (b: u) {Forward t u e}: Unit can e =
+    forward a b
+
+bad_method () =
+    var v = Vec.of [1, 2, 3]
+    p = VecRef (mut v)
+    access p (ref v)
+
+ok_method () =
+    var v = Vec.of [1, 2, 3]
+    other = Vec.of [4]
+    p = VecRef (mut v)
+    access p (ref other)
+
+bad_dictionary {d: IndirectAccess (VecRef 'o) (Mutate 'o)} (p: VecRef 'o) (v: ref 'o Vec I32): Unit can Mutate 'o =
+    d.access p v
+
+ok_dictionary {d: IndirectAccess (VecRef 'o) (Mutate 'o)} (p: VecRef 'o) (v: ref Vec I32): Unit can Mutate 'o =
+    d.access p v
+
+bad_impl () =
+    var v = Vec.of [1, 2, 3]
+    p = VecRef (mut v)
+    forward p p
+
+// The impl is only instantiated once `duplicate` is, which is where its places are known
+bad_generic () =
+    var v = Vec.of [1, 2, 3]
+    p = VecRef (mut v)
+    duplicate p
+
+ok_generic () =
+    var v = Vec.of [1, 2, 3]
+    var w = Vec.of [4]
+    forward_to (VecRef (mut v)) (VecRef (mut w))
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/borrows/trait_method_places.an:37:5
+// 36 |     p = VecRef (mut v)
+//    |     // error: an inferred place cannot alias a place mutated by e in this use of access, but 'v was used for both
+// 37 |     access p (ref v)
+//    |     ^^^^^^
+// 
+// examples/typechecking/borrows/trait_method_places.an:46:6
+// 45 | bad_dictionary {d: IndirectAccess (VecRef 'o) (Mutate 'o)} (p: VecRef 'o) (v: ref 'o Vec I32): Unit can Mutate 'o =
+//    |     // error: an inferred place cannot alias a place mutated by e in this use of access, but 'o was used for both
+// 46 |     d.access p v
+//    |      ^^^^^^^
+// 
+// examples/typechecking/borrows/trait_method_places.an:54:5
+// 53 |     p = VecRef (mut v)
+//    |     // error: 'o cannot alias a place mutated by e in this use of vecref_forward, but 'v was used for both
+// 54 |     forward p p
+//    |     ^^^^^^^
+// 
+// examples/typechecking/borrows/trait_method_places.an:60:5
+// 59 |     p = VecRef (mut v)
+//    |     // error: 'o cannot alias a place mutated by e in this use of vecref_forward, but 'v was used for both
+// 60 |     duplicate p
+//    |     ^^^^^^^^^
+// 
+// Found 4 errors and 0 warnings

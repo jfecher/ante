@@ -53,7 +53,8 @@ pub(super) fn helper(operation: AtomicOperation, id: DefinitionId, ptr_size: u32
     let (mut definition, parameters) = new_definition("atomic", 0, parameters, Type::NO_CLOSURE_ENV, Type::UNIT);
     definition.id = id;
     let parameter = |index: usize| parameters[index];
-    let (pointer, size, result_pointer) = (parameter(0), parameter(1), parameter(2 + operand_count));
+    let (pointer, size) = (parameter(0), parameter(1));
+    let result_pointer = has_result.then(|| parameter(2 + operand_count));
     let operand_pointers = mapvec(0..operand_count, |index| parameter(2 + index));
 
     let exit = definition.new_cont(ContKind::Join, Vec::new());
@@ -81,7 +82,7 @@ pub(super) fn helper(operation: AtomicOperation, id: DefinitionId, ptr_size: u32
             },
         };
         let result = emit(&mut definition, value, result_type);
-        if has_result {
+        if let Some(result_pointer) = result_pointer {
             emit(&mut definition, Prim::Store { pointer: result_pointer, value: result }, Type::UNIT);
         }
         let jump = definition.push(Expr::Jump { cont: exit, arguments: Vec::new() });

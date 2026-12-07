@@ -40,9 +40,6 @@ pub(crate) struct TypeTable {
 
     /// Whether each named type looked at so far is zero-sized
     zero_sized: DashMap<Type, bool, FxBuildHasher>,
-
-    /// Whether each named type looked at so far may hold a resume or a capability
-    may_hold_resume: DashMap<Type, bool, FxBuildHasher>,
 }
 
 impl TypeTable {
@@ -166,7 +163,6 @@ impl TypeTable {
         self.layouts.clear();
         self.layout_generics.clear();
         self.zero_sized.clear();
-        self.may_hold_resume.clear();
     }
 
     /// Keeps only the named types for which keep is true
@@ -313,31 +309,6 @@ impl TypeTable {
         }
     }
 
-    /// True if a value of typ may be, hold or be given the resume of a handler or a capability,
-    /// as far as its type tells. A pointer may lead to anything, and so may whatever is not
-    /// known yet.
-    pub(crate) fn may_hold_resume(&self, typ: &Type) -> bool {
-        if let Some(holds) = self.may_hold_resume.get(typ) {
-            return *holds;
-        }
-        let holds = self.may_hold_resume_within(typ, &mut FxHashSet::default());
-        self.may_hold_resume.insert(*typ, holds);
-        holds
-    }
-
-    /// The visited set holds the named types already being looked at, which are only reached
-    /// again through themselves
-    fn may_hold_resume_within(&self, typ: &Type, visited: &mut FxHashSet<Type>) -> bool {
-        match typ.kind() {
-            TypeKind::Primitive(primitive) => *primitive == PrimitiveType::Pointer,
-            TypeKind::Generic(_) | TypeKind::Apply(..) => true,
-            TypeKind::U32(_) => false,
-            TypeKind::Evidence(entries) => !entries.is_empty(),
-            TypeKind::Named(_) => visited.insert(*typ) && self.may_hold_resume_within(&self.unfold(typ), visited),
-            _ => typ.any_child(|child| self.may_hold_resume_within(child, visited)),
-        }
-    }
-
     /// The parameters of a named type which its layout depends on. Those only given to the
     /// parameters of functions are left out.
     pub(crate) fn layout_generics(&self, id: TypeId) -> Arc<[u32]> {
@@ -433,7 +404,6 @@ mod tests {
         let s = self_referencing(&table);
         assert_eq!(table.layout(&s, 8), (16, 8));
         assert_eq!(table.field_offsets(&table.fields(&s), 8), vec![0, 8]);
-        assert!(!table.may_hold_resume(&s));
         assert_eq!(
             table
                 .layout_generics(match s.kind() {
@@ -466,14 +436,5 @@ mod tests {
         let empty = Type::named(id, name, Vec::new());
         assert!(table.is_zero_sized(&empty));
         assert_eq!(table.size_of(&Type::tuple(vec![empty, i32_type()]), 8), 4);
-    }
-
-    #[test]
-    fn a_pointer_within_a_named_type_may_hold_resume() {
-        let table = TypeTable::default();
-        let id = next_type_id();
-        table.declare(id, Arc::new("Boxed".to_string()), 0);
-        table.define(id, Type::tuple(vec![i32_type(), Type::POINTER]));
-        assert!(table.may_hold_resume(&Type::named(id, Arc::new("Boxed".to_string()), Vec::new())));
     }
 }

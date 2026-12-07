@@ -1,5 +1,5 @@
 import Std.Mem.transmute, deref_ptr
-import Std.Stream.all
+import Std.Stream.any
 export String, copy_cstring, from_string, puts, putchar, getchar, exit, system, strlen,
     malloc, calloc, realloc, free, memcpy, memcmp,
     File, copy_file, fopen, fclose, fputs, fputc, fwrite,
@@ -20,7 +20,7 @@ from_string (s: Std.Prelude.String): String can Fail =
 
     has_null_terminator = length > 0 and s.data.[length - 1] == '\0'
     content_length = if has_null_terminator then length - 1 else length
-    assert (all (0..content_length) fn i -> s.data.[i] != '\0')
+    fail_if (any (0..content_length) fn i -> s.data.[i] == '\0')
         
     buffer: Ptr Char = malloc (content_length + 1)
     memcpy buffer s.data length

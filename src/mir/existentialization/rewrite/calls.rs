@@ -38,7 +38,7 @@ impl Rewriter<'_> {
 
     pub(super) fn pack_closure(&mut self, function: &Value, environment: &Value, typ: &Type) -> Value {
         let Target::Function(target, bindings) = self.resolve(function) else {
-            panic!("existentialization: closure of an unknown function `{function:?}`")
+            panic!("existentialization: closure of an unknown function `{function:?}` in `{}`", self.old.name)
         };
         let environment = self.arg(environment);
         self.builder.function_value(target, &bindings, Some(environment), typ)
