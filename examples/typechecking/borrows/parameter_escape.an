@@ -1,0 +1,33 @@
+import Std.Collections.Vec.push, Vec
+
+// A parameter dies with the call, while what another parameter refers to is the caller's
+stores_parameter v (x: I32) =
+    push v (ref x)
+
+stores_closure_of_parameter v (x: I32) =
+    push v (fn () -> x)
+
+// The caller's vec only holds references to what the caller gave
+stores_argument (v: mut Vec (ref 'a I32)) (x: ref 'a I32) =
+    push v x
+
+main () = ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/borrows/parameter_escape.an:5:13
+// 3 | // A parameter dies with the call, while what another parameter refers to is the caller's
+// 4 | stores_parameter v (x: I32) =	// note: x is only valid until the end of this scope
+//   |                     -
+// 5 |     push v (ref x)	// error: This reference to x outlives its scope
+//   |             ^^^^^
+// 
+// examples/typechecking/borrows/parameter_escape.an:8:13
+//    | // note: x is only valid until the end of this scope
+//  7 | stores_closure_of_parameter v (x: I32) =
+//    |                                -
+//  8 |     push v (fn () -> x)	// error: This reference to x outlives its scope
+//    |             ^^^^^^^^^^
+// 
+// Found 2 errors and 0 warnings

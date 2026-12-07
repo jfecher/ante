@@ -385,6 +385,9 @@ struct ItemState {
     /// outlive, and to the effects the handle expression itself performs. The borrow checker binds
     /// the variable.
     resume_sites: FxHashMap<ExprId, (Type, Type)>,
+
+    /// Maps the body of each handle in the item whose resume is a value to its branches
+    resume_value_handles: FxHashMap<ExprId, Vec<ExprId>>,
 }
 
 /// The function a return returns from
@@ -2091,6 +2094,16 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     ///
     /// The map maps from the field name to a pair of (field type, field index).
     fn get_field_types(&mut self, typ: &Type, generic_args: Option<&[Type]>) -> BTreeMap<Name, (Type, u32)> {
+        self.get_field_types_and_method_generics(typ, generic_args, &mut None)
+    }
+
+    /// The type and index of each field of the given type, by name. This also sets
+    /// method_generics to the arguments a trait's dictionary was given if any are for generics
+    /// promoted from its method signatures. Such a generic is instantiated on each access to the
+    /// method rather than by the dictionary's type.
+    fn get_field_types_and_method_generics(
+        &mut self, typ: &Type, generic_args: Option<&[Type]>, method_generics: &mut Option<Vec<Type>>,
+    ) -> BTreeMap<Name, (Type, u32)> {
         match self.follow_type(typ) {
             Type::Application(constructor, arguments) => {
                 // TODO: Error if `generic_args` is non-empty
@@ -2107,7 +2120,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                     } else {
                         (None, arguments[0].clone())
                     };
-                    let inner_fields = self.get_field_types(&inner, None);
+                    let inner_fields = self.get_field_types_and_method_generics(&inner, None, method_generics);
 
                     // A reference to a reference reads through to the inner reference, and these
                     // are already its fields. They can only be mutated if both references allow it.
@@ -2145,12 +2158,13 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                         })
                         .collect();
                 }
-                self.get_field_types(&constructor, Some(&arguments))
+                self.get_field_types_and_method_generics(&constructor, Some(&arguments), method_generics)
             },
             Type::UserDefined(origin) => {
                 if let Origin::TopLevelDefinition(id) = origin {
                     let arguments = generic_args.and_then(|args| self.with_method_generics(*id, args, false));
                     let body = id.type_body(arguments.as_deref().or(generic_args), self.compiler);
+                    *method_generics = arguments;
                     match body {
                         TypeBody::Product { fields, .. } => {
                             let fields = fields.into_iter().enumerate();

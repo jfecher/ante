@@ -467,22 +467,39 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     pub(super) fn bind_row_end(
         &self, kind: RowKind, end: &Type, entries: &[Type], new_bindings: &mut TypeBindings,
     ) -> Result<(), ()> {
-        if kind == RowKind::Effects {
-            self.check_effect_bound(end, entries, new_bindings)?;
+        self.bind_row_end_growing(kind, end, entries, new_bindings, &mut Vec::new())
+    }
+
+    /// Bind the row end to entries while each end in growing is being grown to hold them too
+    fn bind_row_end_growing(
+        &self, kind: RowKind, end: &Type, entries: &[Type], new_bindings: &mut TypeBindings,
+        growing: &mut Vec<TypeVariableId>,
+    ) -> Result<(), ()> {
+        if kind == RowKind::Effects
+            && let Type::Variable(id) = end.follow_two(&self.bindings, new_bindings)
+        {
+            growing.push(id);
+            let result = self.check_effect_bound(id, entries, new_bindings, growing);
+            growing.pop();
+            result?;
         }
         let binding = construct_row(kind, entries, &self.bindings, new_bindings);
         self.subtype(end, &binding, Variance::Invariant, RowMode::Exact, new_bindings)
     }
 
-    /// Checks that each of `entries` is allowed by the bound on `end`, if any, before `end` is
+    /// Checks that each of entries is allowed by the bound on the open end id, if any, before it is
     /// bound to them. An open end bounded by a row (see [TypeChecker::effect_bounds]) may only
     /// be bound to effects from that row. Entries that are open ends themselves are skipped
     /// since they inherit the same bound, see [Self::effect_bounds_of].
     ///
     /// If the bound is itself open through an end with a bound of its own, as for a loop body
     /// within another loop body, that end grows to allow the entry, within its own bound.
-    fn check_effect_bound(&self, end: &Type, entries: &[Type], new_bindings: &mut TypeBindings) -> Result<(), ()> {
-        let Type::Variable(id) = end.follow_two(&self.bindings, new_bindings) else { return Ok(()) };
+    /// A bound may come to contain the end it bounds, or an end growing to allow the same entry,
+    /// once its own open ends are bound. Each end in growing will hold the entry, so such an end
+    /// in the bound allows it.
+    fn check_effect_bound(
+        &self, id: TypeVariableId, entries: &[Type], new_bindings: &mut TypeBindings, growing: &mut Vec<TypeVariableId>,
+    ) -> Result<(), ()> {
         for bound in self.effect_bounds_of(id, new_bindings) {
             for entry in entries {
                 if let Type::Variable(_) = entry.follow_two(&self.bindings, new_bindings) {
@@ -494,9 +511,10 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 let matches = allowed.iter().any(|effect| {
                     let mut trial = new_bindings.clone();
                     let matches = match effect.follow_two(&self.bindings, &trial) {
+                        Type::Variable(open) if growing.contains(&open) => true,
                         Type::Variable(open) if !self.effect_bounds_of(open, &trial).is_empty() => {
                             let grown = [entry.clone(), self.next_variable(RowKind::Effects.variable_kind())];
-                            self.bind_row_end(RowKind::Effects, effect, &grown, &mut trial).is_ok()
+                            self.bind_row_end_growing(RowKind::Effects, effect, &grown, &mut trial, growing).is_ok()
                         },
                         _ => self.subtype(entry, effect, Variance::Invariant, RowMode::Exact, &mut trial).is_ok(),
                     };

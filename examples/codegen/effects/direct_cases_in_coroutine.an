@@ -21,7 +21,7 @@ run (main: fn Unit -> Unit can Async, Print): Unit can Print, Panic =
         match pop_front queue
         | Some (Continue k) -> k ()
         | Some (Start f) ->
-            handle f ()
+            move handle f ()
             | suspend () -> push_back queue (Job.Continue resume)
             // Drops resume if `push_back` unwinds
             | spawn g ->

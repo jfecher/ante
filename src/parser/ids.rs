@@ -6,7 +6,7 @@ use crate::{
     diagnostics::Location,
     incremental::{DbHandle, Parse},
     name_resolution::namespace::SourceFileId,
-    parser::{context::TopLevelContext, cst::Name},
+    parser::cst::Name,
     vecmap::VecMap,
 };
 
@@ -156,8 +156,8 @@ impl From<usize> for PatternId {
 }
 
 impl PatternId {
-    pub fn for_each_variable(self, context: &TopLevelContext, f: &mut impl FnMut(NameId)) {
-        match &context.patterns[self] {
+    pub fn for_each_variable(self, context: &impl IdStore, f: &mut impl FnMut(NameId)) {
+        match context.get_pattern(self) {
             super::cst::Pattern::Error => (),
             super::cst::Pattern::Literal(_) => (),
             super::cst::Pattern::Variable(name) => f(*name),

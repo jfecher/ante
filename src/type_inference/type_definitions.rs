@@ -214,15 +214,13 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             }
 
             if !inferred.is_empty() {
-                result = match result {
-                    Type::Forall(existing, body) => {
-                        let mut combined = Vec::with_capacity(existing.len() + inferred.len());
-                        combined.extend(existing.iter().copied());
-                        combined.extend(inferred);
-                        Type::forall(combined, Shared::unwrap_or_clone(body), self.compiler)
-                    },
-                    other => Type::forall(inferred, other, self.compiler),
+                let substitutions = inferred.iter().map(|var| (*var, Type::Generic(*var))).collect();
+                let (mut generics, body) = match result {
+                    Type::Forall(existing, body) => (existing.to_vec(), Shared::unwrap_or_clone(body)),
+                    other => (Vec::new(), other),
                 };
+                generics.extend(inferred);
+                result = Type::forall(generics, body.substitute(&substitutions, &self.bindings), self.compiler);
             }
         }
 

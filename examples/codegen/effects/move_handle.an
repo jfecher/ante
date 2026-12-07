@@ -1,0 +1,99 @@
+import Std.Mem.forget
+
+type Tag = id: I64
+
+impl drop_tag: Drop Tag Print with
+    drop (t: Tag) =
+        print "drop "
+        println t.id
+
+effect Yield =
+    once yield: fn Unit -> Unit
+
+effect Stop =
+    stop: fn Unit -> Unit
+
+type Kept k =
+   | Nothing
+   | Later (once fn Unit [k] -> Kept k can Print)
+
+finish (kept: Kept k): Unit can Print =
+    match kept
+    | Nothing -> ()
+    | Later k -> finish (k ())
+
+// The body completes, and drops what it owns at its end
+completes (): Unit can Print =
+    t = Tag 1
+    move handle println "using ${t.id}"
+    | yield () -> resume ()
+    println "after completes"
+
+// The resume is dropped without being called, which unwinds the body
+abandoned (): Unit can Print =
+    t = Tag 2
+    kept = move handle
+            yield ()
+            println "never ${t.id}"
+            Kept.Nothing
+        | yield () -> Kept.Later resume
+    match kept
+    | Later k ->
+        println "dropping resume"
+        drop k
+    | Nothing -> ()
+    println "after abandoned"
+
+// The resume outlives the scope of the tag, which it owns until it finishes
+escapes (): Unit can Print =
+    kept = if true then
+        t = Tag 3
+        move handle
+            yield ()
+            println "resumed ${t.id}"
+            Kept.Nothing
+        | yield () -> Kept.Later resume
+    else Kept.Nothing
+    println "escaped"
+    finish kept
+
+// A branch which never resumes unwinds the body
+stops (): Unit can Print =
+    t = Tag 4
+    move handle
+        stop ()
+        println "never ${t.id}"
+    | stop () -> println "stopped"
+    println "after stops"
+
+// The body moves what it owns, so it doesn't drop it again
+moves (): Unit can Print =
+    t = Tag 5
+    move handle
+        drop t
+        println "moved"
+    | yield () -> resume ()
+
+main () =
+    completes ()
+    abandoned ()
+    escapes ()
+    stops ()
+    moves ()
+
+// args: --delete-binary --no-color
+// expected stdout:
+// using 1
+// drop 1
+// after completes
+// dropping resume
+// drop 2
+// after abandoned
+// escaped
+// resumed 3
+// drop 3
+// stopped
+// drop 4
+// after stops
+// drop 5
+// moved

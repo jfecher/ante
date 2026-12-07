@@ -1,0 +1,198 @@
+effect Yield =
+    once yield: fn Unit -> Unit
+
+type Kept k =
+   | Nothing
+   | Later (once fn Unit [k] -> Kept k)
+
+finish (kept: Kept k): Unit =
+    match kept
+    | Nothing -> ()
+    | Later k -> finish (k ())
+
+consume (_s: String): Unit = ()
+
+store (slot: mut 's Bool) (value: Bool): Unit can Mutate 's =
+    slot := value
+
+// error: reassigned after the handle, while kept still holds its resume
+assigns_after (): Unit =
+    var n = true
+    kept = handle
+            yield ()
+            if n then Kept.Nothing else Kept.Nothing
+        | yield () -> Kept.Later resume
+    n := false
+    finish kept
+
+// ok: reassigned before the handle exists
+assigns_before (): Unit =
+    var n = true
+    n := false
+    kept = handle
+            yield ()
+            if n then Kept.Nothing else Kept.Nothing
+        | yield () -> Kept.Later resume
+    finish kept
+
+// ok: reassigned after kept is finished with
+assigns_after_last_use (): Unit =
+    var n = true
+    kept = handle
+            yield ()
+            if n then Kept.Nothing else Kept.Nothing
+        | yield () -> Kept.Later resume
+    finish kept
+    n := false
+
+// error: mutated through a reference after the handle
+mutates_after (): Unit =
+    var n = true
+    kept = handle
+            yield ()
+            if n then Kept.Nothing else Kept.Nothing
+        | yield () -> Kept.Later resume
+    store (mut n) false
+    finish kept
+
+// error: moved after the handle
+moves_after (): Unit =
+    s = "hi"
+    kept = handle
+            yield ()
+            if s == "hi" then Kept.Nothing else Kept.Nothing
+        | yield () -> Kept.Later resume
+    consume s
+    finish kept
+
+// error: the resume refers to s, which the body moved before suspending
+moves_within (): Unit =
+    s = "hi"
+    kept = handle
+            consume s
+            yield ()
+            Kept.Nothing
+        | yield () -> Kept.Later resume
+    finish kept
+
+// ok: the body owns s
+moves_owned (): Unit =
+    s = "hi"
+    kept = move handle
+            consume s
+            yield ()
+            Kept.Nothing
+        | yield () -> Kept.Later resume
+    finish kept
+
+// error: the loop reassigns n before the handle on its next iteration
+loops (): Unit =
+    var n = true
+    var kept = Kept.Nothing
+    var i = 0
+    while i < 3 do
+        n := not n
+        finish kept
+        kept := handle
+                yield ()
+                if n then Kept.Nothing else Kept.Nothing
+            | yield () -> Kept.Later resume
+        i += 1
+    finish kept
+
+// ok: n is declared within the loop
+loops_inner (): Unit =
+    var i = 0
+    while i < 3 do
+        var n = true
+        n := false
+        kept = handle
+                yield ()
+                if n then Kept.Nothing else Kept.Nothing
+            | yield () -> Kept.Later resume
+        finish kept
+        i += 1
+
+// ok: only a branch reads n, and it reads it afresh each time it runs
+branch_assigns_after (): Unit =
+    var n = true
+    kept = handle
+            yield ()
+            Kept.Nothing
+        | yield () -> if n then Kept.Later resume else Kept.Nothing
+    n := false
+    finish kept
+
+// error: a branch which may run again reads s after it is moved
+branch_moves_after (): Unit =
+    s = "hi"
+    kept = handle
+            yield ()
+            Kept.Nothing
+        | yield () -> if s == "hi" then Kept.Later resume else Kept.Nothing
+    consume s
+    finish kept
+
+main () = ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/resume_invalidation.an:26:12
+// 24 |         | yield () -> Kept.Later resume
+// 25 |     n := false	// note: kept may be invalidated by this mutation
+//    |     ----------
+// 26 |     finish kept	// error: kept may have been invalidated by an earlier mutation
+//    |            ^^^^
+// 
+// examples/typechecking/resume_invalidation.an:56:12
+// 54 |         | yield () -> Kept.Later resume
+// 55 |     store (mut n) false	// note: kept may be invalidated by this mutation
+//    |     -------------------
+// 56 |     finish kept	// error: kept may have been invalidated by an earlier mutation
+//    |            ^^^^
+// 
+// examples/typechecking/resume_invalidation.an:66:12
+// 64 |         | yield () -> Kept.Later resume
+// 65 |     consume s	// note: s was previously moved here
+//    |             -
+// 66 |     finish kept	// error: This reference may refer to s which has already been moved
+//    |            ^^^^
+// 
+// examples/typechecking/resume_invalidation.an:75:34
+// 71 |     kept = handle
+// 72 |             consume s	// note: s was previously moved here
+//    |                     -
+// 73 |             yield ()
+// 74 |             Kept.Nothing
+//    |         // error: This reference may refer to s which has already been moved
+// 75 |         | yield () -> Kept.Later resume
+//    |                                  ^^^^^^
+// 76 |     finish kept
+// 
+// examples/typechecking/resume_invalidation.an:95:16
+// 93 |     while i < 3 do
+// 94 |         n := not n	// note: kept may be invalidated by this mutation
+//    |         ----------
+// 95 |         finish kept	// error: kept may have been invalidated by an earlier mutation
+//    |                ^^^^
+// 96 |         kept := handle
+// 
+// examples/typechecking/resume_invalidation.an:101:12
+//  93 |     while i < 3 do
+//  94 |         n := not n	// note: kept may be invalidated by this mutation
+//     |         ----------
+//  95 |         finish kept
+// ... | 
+// 100 |         i += 1
+// 101 |     finish kept	// error: kept may have been invalidated by an earlier mutation
+//     |            ^^^^
+// 
+// examples/typechecking/resume_invalidation.an:134:12
+// 132 |         | yield () -> if s == "hi" then Kept.Later resume else Kept.Nothing
+// 133 |     consume s	// note: s was previously moved here
+//     |             -
+// 134 |     finish kept	// error: This reference may refer to s which has already been moved
+//     |            ^^^^
+// 
+// Found 7 errors and 0 warnings

@@ -2055,6 +2055,7 @@ impl<'tokens> Parser<'tokens> {
             Token::If => self.parse_if_expr(),
             Token::Match => self.parse_match(),
             Token::Handle => self.parse_handle(),
+            Token::Move if self.starts_move_handle() => self.parse_handle(),
             Token::Loop => self.parse_loop(),
             Token::While => self.parse_while(),
             Token::For => self.parse_for(),
@@ -2106,7 +2107,8 @@ impl<'tokens> Parser<'tokens> {
 
             // Allow `x := if ...`
             let keyword_rhs = prec == Self::ASSIGNMENT_PRECEDENCE
-                && matches!(self.current_token(), Token::If | Token::Match | Token::Handle | Token::Loop);
+                && (matches!(self.current_token(), Token::If | Token::Match | Token::Handle | Token::Loop)
+                    || self.starts_move_handle());
             let value = if keyword_rhs {
                 self.parse_expression_trailing(new_min_prec, ban_do)?
             } else {
@@ -2700,8 +2702,14 @@ impl<'tokens> Parser<'tokens> {
         })
     }
 
+    /// True if the current tokens are `move handle`
+    fn starts_move_handle(&self) -> bool {
+        *self.current_token() == Token::Move && *self.peek_next_token() == Token::Handle
+    }
+
     fn parse_handle(&mut self) -> Result<ExprId> {
         self.with_expr_id_and_location(|this| {
+            let is_move = this.accept(Token::Move);
             let handle_location = this.current_token_location();
             this.expect(Token::Handle, "`handle` to start this handle expression")?;
 
@@ -2710,7 +2718,7 @@ impl<'tokens> Parser<'tokens> {
             // Wrap the handled expression in a lambda. This will be the init function for the coroutine
             let body_location = this.current_context.expr_locations[body].clone();
             let unit_pattern = this.push_pattern(Pattern::Literal(Literal::Unit), body_location);
-            let expression = this.wrap_in_handle_lambda(vec![cst::Parameter::new(unit_pattern)], body);
+            let expression = this.wrap_in_handle_lambda(vec![cst::Parameter::new(unit_pattern)], body, is_move);
 
             let cases = this.many1(|this| {
                 if *this.peek_next_token() == Token::Pipe {
@@ -2728,7 +2736,7 @@ impl<'tokens> Parser<'tokens> {
                 let mut params = mapvec(&pattern.args, |arg| cst::Parameter::new(*arg));
                 params.push(cst::Parameter::new(resume_pattern));
 
-                Ok((pattern, this.wrap_in_handle_lambda(params, branch)))
+                Ok((pattern, this.wrap_in_handle_lambda(params, branch, false)))
             })?;
 
             // This is a holdover from when handler exprs defined named handlers. Now it is just
@@ -2742,9 +2750,9 @@ impl<'tokens> Parser<'tokens> {
     }
 
     /// Wrap the body in a lambda of [cst::LambdaKind::Handle]
-    fn wrap_in_handle_lambda(&mut self, parameters: Vec<cst::Parameter>, body: ExprId) -> ExprId {
+    fn wrap_in_handle_lambda(&mut self, parameters: Vec<cst::Parameter>, body: ExprId, is_move: bool) -> ExprId {
         let location = self.current_context.expr_locations[body].clone();
-        let lambda = cst::Lambda { kind: cst::LambdaKind::Handle, ..cst::Lambda::new(parameters, body) };
+        let lambda = cst::Lambda { kind: cst::LambdaKind::Handle, is_move, ..cst::Lambda::new(parameters, body) };
         self.push_expr(Expr::Lambda(lambda), location)
     }
 
