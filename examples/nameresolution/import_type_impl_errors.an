@@ -40,6 +40,12 @@ main () =
 //   |                                      ^^^^^^^^^^^^
 // 7 | import Std.Collections.Vec.type, Vec
 // 
+// examples/nameresolution/import_type_impl_errors.an:7:28
+// 6 | import Std.Collections.HashMap.impl, drop_hashmap
+// 7 | import Std.Collections.Vec.type, Vec	// warning: Unused import `Std.Collections.Vec.type`
+//   |                            ^^^^
+// 8 | // As is importing it again on another line
+// 
 // examples/nameresolution/import_type_impl_errors.an:7:34
 // 6 | import Std.Collections.HashMap.impl, drop_hashmap
 //   | // warning: This imports `Vec`, which has already been defined
@@ -47,11 +53,35 @@ main () =
 //   |                                  ^^^
 // 8 | // As is importing it again on another line
 // 
+// examples/nameresolution/import_type_impl_errors.an:7:34
+// 6 | import Std.Collections.HashMap.impl, drop_hashmap
+// 7 | import Std.Collections.Vec.type, Vec	// warning: Unused import `Std.Collections.Vec.Vec`
+//   |                                  ^^^
+// 8 | // As is importing it again on another line
+// 
+// examples/nameresolution/import_type_impl_errors.an:9:21
+//  8 | // As is importing it again on another line
+//  9 | import Std.Sync.Arc.clone_arc	// warning: Unused import `Std.Sync.Arc.clone_arc`
+//    |                     ^^^^^^^^^
+// 10 | import Std.Sync.Arc.type, impl
+// 
 // examples/nameresolution/import_type_impl_errors.an:10:8
 //  9 | import Std.Sync.Arc.clone_arc
 //    | // warning: This imports `clone_arc`, which has already been defined
 // 10 | import Std.Sync.Arc.type, impl
 //    |        ^^^^^^^^^^^^^^^^^^^^^^^
+// 11 | // `type` alone does not import the module
+// 
+// examples/nameresolution/import_type_impl_errors.an:10:21
+//  9 | import Std.Sync.Arc.clone_arc
+// 10 | import Std.Sync.Arc.type, impl	// warning: Unused import `Std.Sync.Arc.type`
+//    |                     ^^^^
+// 11 | // `type` alone does not import the module
+// 
+// examples/nameresolution/import_type_impl_errors.an:10:27
+//  9 | import Std.Sync.Arc.clone_arc
+// 10 | import Std.Sync.Arc.type, impl	// warning: Unused import `Std.Sync.Arc.impl`
+//    |                           ^^^^
 // 11 | // `type` alone does not import the module
 // 
 // examples/nameresolution/import_type_impl_errors.an:14:17
@@ -72,5 +102,5 @@ main () =
 // 19 |     _: HashMap U8 I32 = HashMap.empty ()
 //    |                                 ^^^^^
 // 
-// Found 5 errors and 3 warnings
+// Found 5 errors and 8 warnings
 

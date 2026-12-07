@@ -59,3 +59,14 @@ main () =
 // after 2, events = 2
 // after 1, events = 2
 // 492
+
+// expected stderr:
+// examples/codegen/effects/large_stack_size.an:31:7
+// 30 |         logged 0 + logged 3
+//    |     // warning: This handles Log but the handled expression never performs it
+// 31 |     | log _ -> resume ()
+//    |       ^^^
+// 32 |     | tally x ->
+// 
+// Compiled with 1 warning
+

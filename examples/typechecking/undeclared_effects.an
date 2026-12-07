@@ -32,5 +32,11 @@ main () =
 // 14 | uses_effect_as_implicit {Log}: Unit = ()
 //    |                          ^^^
 // 
-// Found 2 errors and 0 warnings
+// examples/typechecking/undeclared_effects.an:19:7
+// 18 |     handle bar (fn () -> ())
+//    |     // warning: This handles Log but the handled expression never performs it
+// 19 |     | log _ -> resume ()
+//    |       ^^^
+// 
+// Found 2 errors and 1 warning
 

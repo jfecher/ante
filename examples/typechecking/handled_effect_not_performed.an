@@ -1,0 +1,73 @@
+effect Log =
+    log: fn String -> Unit
+
+effect Ask =
+    ask: fn Unit -> I32
+
+logs (): Unit can Log = log "hi"
+
+never_logs (): Unit can Print =
+    handle print "hello"
+    | log _ -> resume ()
+
+// Only the handled effect matters, not which of its operations are handled
+never_asks (): I32 =
+    handle 3
+    | ask () -> resume 1
+
+// Handlers are scoped, so `e` is never `Log` here even if `generic` is called with a function
+// that logs
+generic (f: fn Unit -> Unit can e) =
+    handle f ()
+    | log _ -> resume ()
+
+elided (f: fn Unit -> Unit) =
+    handle f ()
+    | log _ -> resume ()
+
+// These perform `Log`, so neither warns
+calls_logger (): Unit =
+    handle logs ()
+    | log _ -> resume ()
+
+local_closure () =
+    f = fn () -> log "x"
+    handle f ()
+    | log _ -> resume ()
+
+main () =
+    never_logs ()
+    print (never_asks ())
+    generic (fn () -> ())
+    elided (fn () -> ())
+    calls_logger ()
+    local_closure ()
+
+// args: --check --no-color
+// expected stderr:
+// examples/typechecking/handled_effect_not_performed.an:11:7
+// 10 |     handle print "hello"
+//    |     // warning: This handles Log but the handled expression never performs it
+// 11 |     | log _ -> resume ()
+//    |       ^^^
+// 
+// examples/typechecking/handled_effect_not_performed.an:16:7
+// 15 |     handle 3
+//    |     // warning: This handles Ask but the handled expression never performs it
+// 16 |     | ask () -> resume 1
+//    |       ^^^
+// 
+// examples/typechecking/handled_effect_not_performed.an:22:7
+// 21 |     handle f ()
+//    |     // warning: This handles Log but the handled expression never performs it
+// 22 |     | log _ -> resume ()
+//    |       ^^^
+// 
+// examples/typechecking/handled_effect_not_performed.an:26:7
+// 25 |     handle f ()
+//    |     // warning: This handles Log but the handled expression never performs it
+// 26 |     | log _ -> resume ()
+//    |       ^^^
+// 
+// Compiled with 4 warnings
+

@@ -46,3 +46,13 @@ main () =
 // drop 4
 // drop 3
 
+// expected stderr:
+// examples/codegen/drops/handlers.an:32:7
+// 31 |         println "body"
+//    |     // warning: This handles Fail but the handled expression never performs it
+// 32 |     | fail () -> println "unreachable"
+//    |       ^^^^
+// 33 |     println "end"
+// 
+// Compiled with 1 warning
+

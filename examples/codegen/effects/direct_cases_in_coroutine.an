@@ -1,7 +1,7 @@
 // A handle in which `suspend` keeps resume as a value runs its body in a coroutine.
 // Its other cases are still called directly by the code performing their operation.
 // This used to panic.
-import Std.Collections.Deque.Deque, empty, push_back, pop_front, is_empty
+import Std.Collections.Deque.empty, push_back, pop_front, is_empty
 import Std.Mem.forget
 
 effect Async =

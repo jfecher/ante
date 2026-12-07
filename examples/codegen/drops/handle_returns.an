@@ -164,3 +164,40 @@ main () =
 // drop 12
 // 0
 
+// expected stderr:
+// examples/codegen/drops/handle_returns.an:24:7
+// 23 |         2
+//    |     // warning: This handles Abort but the handled expression never performs it
+// 24 |     | abort v -> v
+//    |       ^^^^^
+// 25 |     println "after"
+// 
+// examples/codegen/drops/handle_returns.an:52:61
+// 51 | temporary_outside (n: I32): I32 can Print =
+//    |     // warning: This handles Abort but the handled expression never performs it
+// 52 |     check (ref S 40) (handle (if n == 1 then return 6); 0 | abort v -> v)
+//    |                                                             ^^^^^
+// 53 |     0
+// 
+// examples/codegen/drops/handle_returns.an:66:7
+// 65 |         | ask () -> resume 1
+//    |     // warning: This handles Abort but the handled expression never performs it
+// 66 |     | abort v -> v
+//    |       ^^^^^
+// 
+// examples/codegen/drops/handle_returns.an:73:11
+// 72 |             if i == n then return 8
+//    |         // warning: This handles Abort but the handled expression never performs it
+// 73 |         | abort _ -> ()
+//    |           ^^^^^
+// 74 |     0
+// 
+// examples/codegen/drops/handle_returns.an:84:11
+// 83 |             t.x
+//    |         // warning: This handles Abort but the handled expression never performs it
+// 84 |         | abort v -> v
+//    |           ^^^^^
+// 85 |     f ()
+// 
+// Compiled with 5 warnings
+

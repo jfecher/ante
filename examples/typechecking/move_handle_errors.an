@@ -71,6 +71,13 @@ main () = ()
 //    |                     ^^^
 // 28 |         resume ()
 // 
+// examples/typechecking/move_handle_errors.an:44:7
+// 43 |     move handle println "${t.id}"
+//    |     // warning: This handles Yield but the handled expression never performs it
+// 44 |     | yield () -> resume ()
+//    |       ^^^^^
+// 45 |     println "${t.id}"
+// 
 // examples/typechecking/move_handle_errors.an:45:17
 // 42 |     t = Tag 3
 // 43 |     move handle println "${t.id}"	// note: t.id was previously moved here
@@ -89,4 +96,5 @@ main () = ()
 //    |         ^^^^^^
 // 52 |             yield ()
 // 
-// Found 3 errors and 0 warnings
+// Found 3 errors and 1 warning
+

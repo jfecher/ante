@@ -59,6 +59,9 @@ pub struct ResolutionResult {
     /// Each local variable whose place is named by a `'x` in a type. Excludes parameters named
     /// this way in the item's own signature, where `'x` is a generic of the signature instead.
     pub local_place_roots: BTreeSet<NameId>,
+
+    /// Each module imported into this item's file which qualifies a path in this item
+    pub used_imported_modules: BTreeSet<Name>,
 }
 
 /// Which unresolved names may be deferred to type inference instead of erroring
@@ -112,6 +115,9 @@ struct Resolver<'local, 'inner> {
 
     /// Parameters whose place is named by a `'x` in the item's signature
     signature_place_roots: BTreeSet<NameId>,
+
+    /// Each module imported into this item's file which qualifies a path in this item
+    used_imported_modules: BTreeSet<Name>,
 
     /// True while resolving the item's own signature, where a `'x` is a generic of the
     /// signature rather than the place of the local `x`
@@ -361,6 +367,7 @@ impl<'local, 'inner> Resolver<'local, 'inner> {
             argument_resolved_names: Default::default(),
             local_place_roots: Default::default(),
             signature_place_roots: Default::default(),
+            used_imported_modules: Default::default(),
             in_signature: false,
             context,
         }
@@ -375,6 +382,7 @@ impl<'local, 'inner> Resolver<'local, 'inner> {
             constructs_trait_outside_impl: self.constructs_trait_outside_impl,
             argument_resolved_names: self.argument_resolved_names,
             local_place_roots: self.local_place_roots,
+            used_imported_modules: self.used_imported_modules,
         }
     }
 
@@ -391,16 +399,20 @@ impl<'local, 'inner> Resolver<'local, 'inner> {
     fn pop_local_scope(&mut self) -> BTreeMap<Name, NameId> {
         let scope = self.names_in_local_scope.pop().unwrap();
         for (name, id) in &scope {
-            if self.checked_locals.contains(id)
-                && !self.used_locals.contains(id)
-                && !name.starts_with('_')
-                && !self.context.is_synthetic_name(*id)
-            {
-                let location = self.context.name_location(*id).clone();
-                self.emit_diagnostic(Diagnostic::UnusedName { name: name.clone(), location });
-            }
+            self.warn_if_unused(name, *id);
         }
         scope
+    }
+
+    fn warn_if_unused(&mut self, name: &Name, id: NameId) {
+        if self.checked_locals.contains(&id)
+            && !self.used_locals.contains(&id)
+            && !name.starts_with('_')
+            && !self.context.is_synthetic_name(id)
+        {
+            let location = self.context.name_location(id).clone();
+            self.emit_diagnostic(Diagnostic::UnusedName { name: name.clone(), location });
+        }
     }
 
     /// Pop a local scope without checking for unused names.
@@ -412,8 +424,11 @@ impl<'local, 'inner> Resolver<'local, 'inner> {
     /// is never used. It is false for type variables and implicits.
     fn declare_name(&mut self, id: NameId, check_unused: bool) {
         let scope = self.names_in_local_scope.last_mut().unwrap();
-        let name = self.context[id].clone();
-        scope.insert(name, id);
+        let name = &self.context[id];
+        // Nothing can refer to a binding once it is shadowed, so whether it was used is known now
+        if let Some(shadowed) = scope.insert(name.clone(), id) {
+            self.warn_if_unused(name, shadowed);
+        }
         self.name_links.insert(id, Origin::Local(id));
         if check_unused {
             self.checked_locals.insert(id);
@@ -475,7 +490,15 @@ impl<'local, 'inner> Resolver<'local, 'inner> {
             module_path.push(item_name.as_str());
 
             match self.get_child_namespace(item_name, namespace) {
-                Ok(Some(next_namespace)) => namespace = next_namespace,
+                Ok(Some(next_namespace)) => {
+                    if namespace == Namespace::Local
+                        && let Namespace::Module(id) = next_namespace
+                        && self.names_in_global_scope.imported_modules.get(item_name) == Some(&id)
+                    {
+                        self.used_imported_modules.insert(item_name.clone());
+                    }
+                    namespace = next_namespace;
+                },
                 Err(files) => {
                     let module = module_path.join(".");
                     let location = item_location.clone();

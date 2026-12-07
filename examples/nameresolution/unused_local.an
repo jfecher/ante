@@ -18,6 +18,16 @@ main () =
     | Some bound -> ()
     | None -> ()
 
+    // A binding shadowed before it is used is never used
+    shadowed = 1
+    shadowed = 2
+    print shadowed
+
+    // The definition shadowing a binding may still use it
+    count = 1
+    count = count + 1
+    print count
+
 // args: -e ast-r --no-color
 // expected stdout:
 // // id = c1m723_5188
@@ -40,6 +50,12 @@ main () =
 //     match Maybe.Some_c0m703_5164_3 used_2
 //     | Some_td bound_3 -> ()
 //     | None_td -> ()
+//     shadowed_4 = 1
+//     shadowed_5 = 2
+//     print_c0m21_3948_3 shadowed_5
+//     count_6 = 1
+//     count_7 = count_6 +_c0m145_2840_2 1
+//     print_c0m21_3948_3 count_7
 
 // expected stderr:
 // examples/nameresolution/unused_local.an:2:14
@@ -72,5 +88,13 @@ main () =
 //    |            ^^^^^
 // 19 |     | None -> ()
 // 
-// Compiled with 4 warnings
+// examples/nameresolution/unused_local.an:22:5
+// 21 |     // A binding shadowed before it is used is never used
+//    |     // warning: `shadowed` is never used
+//    |     // note: Prefix the name with `_` to silence this warning
+// 22 |     shadowed = 1
+//    |     ^^^^^^^^
+// 23 |     shadowed = 2
+// 
+// Compiled with 5 warnings
 

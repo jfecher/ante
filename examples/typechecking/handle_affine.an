@@ -43,5 +43,11 @@ impl drop_resource: Drop Resource pure with
 //    |                 ^
 // 14 |         resume ()
 // 
-// Found 1 error and 0 warnings
+// examples/typechecking/handle_affine.an:29:7
+// 28 |     handle consume r
+//    |     // warning: This handles Emit Unit but the handled expression never performs it
+// 29 |     | emit () -> resume ()
+//    |       ^^^^
+// 
+// Found 1 error and 1 warning
 

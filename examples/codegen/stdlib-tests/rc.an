@@ -9,7 +9,7 @@ main () =
     assert <| as_ref rc == 42
 
     // Clone increments ref count, both clones share storage
-    rc2 = clone rc
+    _rc2 = clone rc
     assert <| ref_count rc == 2
 
     // Manual inc/dec ref count

@@ -1,5 +1,3 @@
-import Std.Mem.forget
-
 type Tag = id: I64
 
 impl drop_tag: Drop Tag Print with
@@ -97,3 +95,20 @@ main () =
 // after stops
 // drop 5
 // moved
+
+// expected stderr:
+// examples/codegen/effects/move_handle.an:27:7
+// 26 |     move handle println "using ${t.id}"
+//    |     // warning: This handles Yield but the handled expression never performs it
+// 27 |     | yield () -> resume ()
+//    |       ^^^^^
+// 28 |     println "after completes"
+// 
+// examples/codegen/effects/move_handle.an:73:7
+// 72 |         println "moved"
+//    |     // warning: This handles Yield but the handled expression never performs it
+// 73 |     | yield () -> resume ()
+//    |       ^^^^^
+// 
+// Compiled with 2 warnings
+

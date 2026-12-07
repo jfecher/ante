@@ -57,6 +57,13 @@ main () =
 //     (log: fn String -> Unit can Log) "foo"
 
 // expected stderr:
+// examples/typechecking/effects.an:15:7
+// 14 |     handle ()
+//    |     // warning: This handles Use I32 but the handled expression never performs it
+// 15 |     | get () -> resume 3i32
+//    |       ^^^
+// 16 |     | set _ -> resume ()
+// 
 // examples/typechecking/effects.an:24:5
 // 23 | pure_fn (): Unit is pure =
 // 24 |     log "foo"	// error: This can perform Log but only pure is allowed here
@@ -68,5 +75,5 @@ main () =
 //    | ^^^^
 // 28 |     log "foo"
 // 
-// Found 2 errors and 0 warnings
+// Found 2 errors and 1 warning
 

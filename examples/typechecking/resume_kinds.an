@@ -125,6 +125,12 @@ main () = ()
 //    |                               ^^^^^^
 // 37 |         | yield _ -> 0
 // 
+// examples/typechecking/resume_kinds.an:37:11
+// 36 |         handle apply fn () -> resume 1
+//    |         // warning: This handles Stored but the handled expression never performs it
+// 37 |         | yield _ -> 0
+//    |           ^^^^^
+// 
 // examples/typechecking/resume_kinds.an:45:9
 // 43 |         k = resume
 // 44 |         k ()	// note: k was previously moved here
@@ -145,6 +151,12 @@ main () = ()
 //    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 // 75 |                 Kept.Nothing
 // 
+// examples/typechecking/resume_kinds.an:78:7
+// 77 |         kept
+//    |     // warning: This handles Other but the handled expression never performs it
+// 78 |     | other () -> resume ()
+//    |       ^^^^^
+// 
 // examples/typechecking/resume_kinds.an:83:1
 // 82 |         kept = handle
 //    |                 // error: This can perform Other, _ but only pure is allowed here
@@ -152,5 +164,11 @@ main () = ()
 //    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 // 84 |                 Kept.Nothing
 // 
-// Found 9 errors and 0 warnings
+// examples/typechecking/resume_kinds.an:87:7
+// 86 |         finish kept
+//    |     // warning: This handles Other but the handled expression never performs it
+// 87 |     | other () -> resume ()
+//    |       ^^^^^
+// 
+// Found 9 errors and 3 warnings
 

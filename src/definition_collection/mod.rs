@@ -21,6 +21,7 @@ use crate::{
     type_inference::kinds::Kind,
 };
 
+pub mod unused_imports;
 pub mod visible_implicits;
 
 /// Collect all definitions which should be visible to expressions within this file.

@@ -1,4 +1,4 @@
-import Std.Collections.Deque.Deque, push_back, empty
+import Std.Collections.Deque.push_back, empty
 import Std.Mem.forget
 
 effect Yield =

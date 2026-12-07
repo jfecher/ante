@@ -1,0 +1,41 @@
+// Each unused item of an import warns on its own
+import Std.Collections.HashMap.module, type, drop_hashmap, insert, get
+// A module is used by qualifying a path with it
+import Std.Collections.Vec
+import Std.Collections.HashSet
+// An `impl` import is only used if type inference picks one of its impls
+import Std.Collections.Heap.impl
+// A re-exported import is used by its export
+import Std.Collections.Vec.push
+
+export push
+
+main () =
+    var map: HashMap U8 I32 = HashMap.empty ()
+    ignore (insert map 1 2)
+    v = Vec.of [1, 2]
+    print (Vec.len v)
+
+// args: --check --no-color
+// expected stderr:
+// examples/nameresolution/unused_imports.an:2:68
+// 1 | // Each unused item of an import warns on its own
+//   | // warning: Unused import `Std.Collections.HashMap.get`
+// 2 | import Std.Collections.HashMap.module, type, drop_hashmap, insert, get
+//   |                                                                    ^^^
+// 3 | // A module is used by qualifying a path with it
+// 
+// examples/nameresolution/unused_imports.an:5:24
+// 4 | import Std.Collections.Vec
+// 5 | import Std.Collections.HashSet	// warning: Unused import `Std.Collections.HashSet`
+//   |                        ^^^^^^^
+// 6 | // An `impl` import is only used if type inference picks one of its impls
+// 
+// examples/nameresolution/unused_imports.an:7:29
+// 6 | // An `impl` import is only used if type inference picks one of its impls
+// 7 | import Std.Collections.Heap.impl	// warning: Unused import `Std.Collections.Heap.impl`
+//   |                             ^^^^
+// 8 | // A re-exported import is used by its export
+// 
+// Compiled with 3 warnings
+

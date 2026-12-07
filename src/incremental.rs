@@ -90,6 +90,7 @@ pub struct DbStorage {
     type_checks: HashMapStorage<TypeCheck>,
     type_dependency_graph: SingletonStorage<TypeCheckDependencyGraph>,
     get_type_check_sccs: HashMapStorage<GetTypeCheckSCC>,
+    check_imports: HashMapStorage<CheckImports>,
     all_diagnostics: SingletonStorage<CheckAll>,
 
     // Skipped to save space in the .inc file
@@ -557,6 +558,13 @@ define_intermediate!(1700, assume_changed TypeCheckDependencyGraph -> Arc<TypeCh
 #[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GetTypeCheckSCC(pub TopLevelId);
 define_intermediate!(1800, GetTypeCheckSCC -> SCC, DbStorage, type_inference::dependency_graph::get_type_check_scc_impl);
+
+///////////////////////////////////////////////////////////////////////////////////////////////////
+/// Warns about each import in a file that nothing in the file uses. Runs after type checking the
+/// file's items since that decides which impls they use.
+#[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckImports(pub SourceFileId);
+define_intermediate!(1850, CheckImports -> (), DbStorage, definition_collection::unused_imports::check_imports_impl);
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 /// Checks the entire program and returns any diagnostics found from all crates

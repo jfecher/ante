@@ -55,3 +55,27 @@ main () =
 // 5
 // 50
 // 7
+
+// expected stderr:
+// examples/codegen/effects/resume_in_nested_handles.an:33:31
+// 32 |     | ask () ->
+//    |         // warning: This handles Note but the handled expression never performs it
+// 33 |         r = handle resume n | note _ -> 0
+//    |                               ^^^^
+// 34 |         r * 10
+// 
+// examples/codegen/effects/resume_in_nested_handles.an:41:15
+// 40 |             handle resume n
+//    |             // warning: This handles Note but the handled expression never performs it
+// 41 |             | note _ -> 0
+//    |               ^^^^
+// 42 |         | abort _ -> 0
+// 
+// examples/codegen/effects/resume_in_nested_handles.an:42:11
+// 41 |             | note _ -> 0
+//    |         // warning: This handles Abort but the handled expression never performs it
+// 42 |         | abort _ -> 0
+//    |           ^^^^^
+// 
+// Compiled with 3 warnings
+

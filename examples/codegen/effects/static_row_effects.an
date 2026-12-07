@@ -122,3 +122,12 @@ main () =
     test_values ()
 
 // args: --delete-binary --no-color
+// expected stderr:
+// examples/codegen/effects/static_row_effects.an:18:7
+// 17 |     handle f ()
+//    |     // warning: This handles Ask but the handled expression never performs it
+// 18 |     | ask () -> resume 1
+//    |       ^^^
+// 
+// Compiled with 1 warning
+

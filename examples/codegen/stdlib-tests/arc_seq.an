@@ -1,4 +1,4 @@
-import Std.Collections.Seq.module, type, impl, ArcSeq
+import Std.Collections.Seq.module, impl, ArcSeq
 import Std.Stream.iota
 
 type Tag = id: U32

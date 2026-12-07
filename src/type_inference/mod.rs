@@ -118,6 +118,7 @@ pub fn type_check_impl(context: &TypeCheckSCC, compiler: &DbHandle) -> Arc<TypeC
 
     // Drops in a later item of the SCC may add effects to an earlier item's rows
     checker.default_deferred_effects_to_pure();
+    checker.check_handled_effects_are_performed();
     checker.default_once_variables();
 
     // Whether a dictionary coercion widens any effects may depend on later items in the SCC
@@ -271,6 +272,11 @@ struct TypeChecker<'local, 'inner> {
     /// Open effect rows. These are only defaulted to pure once every item in the SCC is borrow
     /// checked since a drop may still add effects to them.
     deferred_effect_defaults: Vec<TypeVariableId>,
+
+    /// The effect row of each `handle` body in the SCC, the effect the handle handles, and its
+    /// item and first case. A body that cannot perform the effect is warned about once these rows
+    /// can no longer grow.
+    handled_effects: Vec<(Type, Type, TopLevelId, PathId)>,
 
     /// Each loop condition and body has its effect row left open so that it can include the effects
     /// of its drops. These are the row variables used for that. See [Self::discharge_effects].
@@ -475,6 +481,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             drop_trait: None,
             pair_type: Default::default(),
             deferred_effect_defaults: Vec::new(),
+            handled_effects: Vec::new(),
             once_variables: Vec::new(),
             handle_environments: Default::default(),
             loop_row_ends: Default::default(),

@@ -1595,6 +1595,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
         // There's always at least one case, so `handled_effect` is always set by now.
         let handled_effect = handled_effect.as_ref().unwrap();
+        let item = self.current_item.expect("handle expressions are within an item");
+        self.handled_effects.push((body_row.clone(), handled_effect.clone(), item, handle.cases[0].0.function));
         self.unify(&handler_name_type, handled_effect, TypeErrorKind::General, handle.expression);
 
         self.item.handle_lambdas.insert(handle.expression);
@@ -1611,7 +1613,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         //
         // If the body performs the effect at several different types, we let the branches decide
         // which one is handled
-        let subtract_first = !self.performs_effect_at_several_types(&body_row, handled_effect);
+        let subtract_first = !self.count_effect(&body_row, handled_effect).is_some_and(|count| count > 1);
         let subtract = |this: &mut Self| {
             let mut new_bindings = TypeBindings::default();
             let leftover = this.subtract_effect(&body_row, handled_effect, &mut new_bindings);
@@ -1654,10 +1656,25 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         result_type
     }
 
-    /// True if `row` contains more than one effect with the same head as `handled`
-    fn performs_effect_at_several_types(&self, row: &Type, handled: &Type) -> bool {
-        let Some(Some(handled)) = self.effect_heads(handled).into_iter().next() else { return false };
-        self.effect_heads(row).into_iter().filter(|head| *head == Some(handled)).count() > 1
+    /// Warn about each `handle` whose body never performs the handled effect. Handlers are
+    /// scoped, so an effect variable or generic in the body's row is never the handled effect even
+    /// if it is later instantiated to it.
+    pub(super) fn check_handled_effects_are_performed(&mut self) {
+        for (body_row, handled, item, case) in std::mem::take(&mut self.handled_effects) {
+            if self.count_effect(&body_row, &handled) == Some(0) {
+                self.current_item = Some(item);
+                let effect = self.type_to_string(&handled);
+                let location = case.locate(self);
+                self.compiler.accumulate(Diagnostic::HandledEffectNotPerformed { effect, location });
+            }
+        }
+        self.current_item = None;
+    }
+
+    /// How many effects in `row` share a head with `handled`, if that head is known
+    fn count_effect(&self, row: &Type, handled: &Type) -> Option<usize> {
+        let handled = self.effect_heads(handled).into_iter().next()??;
+        Some(self.effect_heads(row).into_iter().filter(|head| *head == Some(handled)).count())
     }
 
     /// Remove `handled`'s effect(s) out of `row`

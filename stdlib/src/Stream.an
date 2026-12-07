@@ -118,7 +118,7 @@ enumerate (stream: s) {Stream s a e} = move fn () can Emit (Usz, a), e ->
         i += 1
         resume ()
 
-/// Given `a1, a2, .., aN` and an initial value `initial`, return `(f (.. (f (f initial a1) a2) ..) aN)`
+/// Given `a1, a2, .., aN` and an initial value `initial`, return `f (.. (f (f initial a1) a2) ..) aN`
 ///
 /// Unlike `foldr`, `foldl` is tail-resumptive and thus more efficient. If `f` is commutative, prefer
 /// `foldl` over `foldr`.

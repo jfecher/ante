@@ -64,6 +64,12 @@ main () = ()
 //    |         ^^
 // 28 |         ()
 // 
+// examples/typechecking/drops/drop_effects.an:29:7
+// 28 |         ()
+//    |     // warning: This handles Fail but the handled expression never performs it
+// 29 |     | fail () -> ()
+//    |       ^^^^
+// 
 // examples/typechecking/drops/drop_effects.an:34:9
 // 33 |     | fail () ->
 //    |         // error: _n is dropped when it goes out of scope, but dropping a Noisy performs Print which this function cannot
@@ -71,5 +77,5 @@ main () = ()
 //    |         ^^
 // 35 |         ()
 // 
-// Found 4 errors and 0 warnings
+// Found 4 errors and 1 warning
 

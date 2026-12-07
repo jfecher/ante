@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     incremental::{
-        self, CheckAll, Db, DbHandle, GetCrateGraph, Parse, SourceFile, TypeCheck, TypeCheckDependencyGraph,
-        ValidateExports,
+        self, CheckAll, CheckImports, Db, DbHandle, GetCrateGraph, Parse, SourceFile, TypeCheck,
+        TypeCheckDependencyGraph, ValidateExports,
     },
     iterator_extensions::mapvec,
     lexer::{
@@ -70,6 +70,10 @@ pub enum Diagnostic {
     },
     UnusedName {
         name: Name,
+        location: Location,
+    },
+    UnusedImport {
+        name: String,
         location: Location,
     },
     UnknownImportFile {
@@ -216,6 +220,10 @@ pub enum Diagnostic {
         location: Location,
     },
     UnreachableCase {
+        location: Location,
+    },
+    HandledEffectNotPerformed {
+        effect: String,
         location: Location,
     },
     MissingCases {
@@ -579,7 +587,9 @@ impl Diagnostic {
             | NameAlreadyInScope { .. }
             | ImportedNameAlreadyInScope { .. }
             | UnusedName { .. }
+            | UnusedImport { .. }
             | UnreachableCase { .. }
+            | HandledEffectNotPerformed { .. }
             | InvalidRangeInPattern { .. }
             | ConfusingOperatorAfterBody { .. } => DiagnosticKind::Warning,
             _ => DiagnosticKind::Error,
@@ -627,6 +637,9 @@ impl Diagnostic {
             },
             Diagnostic::UnusedName { name, location: _ } => {
                 format!("`{name}` is never used")
+            },
+            Diagnostic::UnusedImport { name, location: _ } => {
+                format!("Unused import `{name}`")
             },
             Diagnostic::UnknownImportFile { crate_name, module_name, location: _ } => {
                 if module_name.display().to_string().is_empty() {
@@ -723,6 +736,9 @@ impl Diagnostic {
                 format!("Cannot match on an object of type {}", color_type(typ))
             },
             Diagnostic::UnreachableCase { location: _ } => "This case is already matched by prior patterns".to_string(),
+            Diagnostic::HandledEffectNotPerformed { effect, location: _ } => {
+                format!("This handles {} but the handled expression never performs it", color_type(effect))
+            },
             Diagnostic::MissingCases { cases, location: _ } => {
                 let cases_string = mapvec(cases.iter().take(5), |case| color_type(case).to_string()).join(", ");
 
@@ -1076,6 +1092,8 @@ impl Diagnostic {
             | Diagnostic::NameAlreadyInScope { second_location: location, .. }
             | Diagnostic::ImportedNameAlreadyInScope { second_location: location, .. }
             | Diagnostic::UnusedName { location, .. }
+            | Diagnostic::UnusedImport { location, .. }
+            | Diagnostic::HandledEffectNotPerformed { location, .. }
             | Diagnostic::UnknownImportFile { location, .. }
             | Diagnostic::AmbiguousModule { location, .. }
             | Diagnostic::UnknownImportItem { location, .. }
@@ -1676,6 +1694,7 @@ pub(crate) fn check_all(_: &CheckAll, compiler: &DbHandle) {
             });
 
             ValidateExports(*file).get(compiler);
+            CheckImports(*file).get(compiler);
         });
     });
 
