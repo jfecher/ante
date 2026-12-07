@@ -4,7 +4,7 @@ import Std.Mem.Type, null, ref_to_ptr
 import Std.Bitwise.type, band, bor, shr, bitwise_u32, bitwise_u64
 import Std.Num.wrapping_mul, wrapping_u64
 import Std.Stream.enumerate, all
-import Std.Sync.Sharing.MaybeAtomic, Local, Shared, is_shared, load_acquire, store_release, fetch_add_relaxed, fetch_sub_acq_rel, compare_and_swap_acq_rel
+import Std.Sync.MaybeAtomic.type, Local, Shared, is_shared, load_acquire, store_release, fetch_add_relaxed, fetch_sub_acq_rel, compare_and_swap_acq_rel
 
 export SeqMap, ArcSeqMap, empty, arc_empty, of, arc_of, insert, insert_with, remove, get, contains, len, is_empty, keys, values,
     key_copies, value_copies, clone_seqmap, drop_seqmap, stream_seqmap, stream_seqmap_copy, eq_seqmap, print_seqmap, extract_seqmap

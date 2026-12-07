@@ -142,6 +142,8 @@ new_data (cap: U32): Ptr (Data mode t) =
     d.parent := null ()
     data
 
+len (seq: ref Seq a): U32 = seq.len
+
 /// Push an element to this sequence, returning a new sequence.
 push (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
     if seq.data == null () then
