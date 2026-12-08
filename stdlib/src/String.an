@@ -9,7 +9,6 @@ import Std.Math.f64_nan
 import Std.Mem.transmute, null, forget, offset_bytes
 import Std.Bitwise.band, bitwise_u64
 import Std.Stream.intersperse
-import Std.Collections.Deque.with_capacity
 import Std.Collections.Vec.capacity
 import Std.Array.array_get_unchecked
 
