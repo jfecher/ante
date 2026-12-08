@@ -394,6 +394,11 @@ struct ItemState {
 
     /// Maps the body of each handle in the item whose resume is a value to its branches
     resume_value_handles: FxHashMap<ExprId, Vec<ExprId>>,
+
+    /// What each generic of the item is instantiated to at each use of the item within its own
+    /// body. Only the places differ from the item's own generics, so the borrow checker reads
+    /// these while Mir treats such a use as sharing the item's generics.
+    place_instantiations: FxHashMap<PathId, Vec<Type>>,
 }
 
 /// The function a return returns from

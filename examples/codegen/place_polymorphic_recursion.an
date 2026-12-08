@@ -1,0 +1,54 @@
+import Std.Collections.Vec.module, type, impl
+
+pick (x: ref 'p I32) (y: ref 'p I32) (n: I32): ref 'p I32 =
+    if n == 0 then return x
+    pick y x (n - 1)
+
+type Tree =
+    | Leaf I32
+    | Node (Vec Tree)
+
+impl drop_tree: Drop Tree pure with drop _ = ()
+
+depth (t: ref Tree) (sum: mut I32): I32 can Panic, Mutate 'sum =
+    match t
+    | Leaf x ->
+        sum += x.*
+        1
+    | Node children ->
+        var deepest = 0
+        var inner = 0
+        for i in 0 .. len children do
+            d = depth children.[i] inner
+            if d > deepest then deepest := d
+        sum += inner
+        deepest + 1
+
+countdown (name: ref String) (n: I32): Unit can Print =
+    if n == 0 then return ()
+    println name
+    countdown (clone name ++ "!") (n - 1)
+
+main () =
+    a = 3
+    b = 4
+    println (pick a b 1).*
+    println (pick a b 2).*
+
+    tree = Tree.Node (Vec.of [Tree.Leaf 1, Tree.Node (Vec.of [Tree.Leaf 2, Tree.Leaf 3]), Tree.Leaf 4])
+    var sum = 0
+    println (depth tree sum)
+    println sum
+
+    countdown "go" 3
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 4
+// 3
+// 3
+// 10
+// go
+// go!
+// go!!
+

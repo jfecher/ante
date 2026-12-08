@@ -1,4 +1,4 @@
-// TODO: This should compile. `tree_sum l` needs `'t` to contain `'t!`, so recursive calls must instantiate places.
+// A recursive call may be given references to places other than the ones its caller was given
 shared type Tree =
     | Leaf I32
     | Node Tree Tree
@@ -8,20 +8,44 @@ tree_sum (t: ref Tree): I32 =
     | Leaf x -> x.*
     | Node l r -> tree_sum l + tree_sum r
 
+count (name: ref String) (n: I32): I32 =
+    if n == 0 then return 0
+    local = "abc"
+    count local (n - 1) + count (clone name) (n - 1)
+
+bump (a: mut I32) (b: mut I32) (n: I32): Unit can Mutate 'a, Mutate 'b =
+    if n == 0 then return ()
+    a += 1
+    b += 2
+    var c = 0
+    bump b c (n - 1)
+
+// It is still checked like any other call
+alias (a: mut I32) (b: mut I32) (n: I32): Unit can Mutate 'a, Mutate 'b =
+    if n == 0 then return ()
+    a += 1
+    b += 2
+    alias a a (n - 1)
+
+escape (x: ref I32) (n: I32): ref I32 =
+    if n == 0 then return x
+    local = 5
+    escape local (n - 1)
+
 // args: --check --no-color
 // expected exit status: 1
 // expected stderr:
-// examples/typechecking/polymorphic_place_recursion.an:9:28
-//  8 |     | Leaf x -> x.*
-//    |     // error: Argument 1 has type ref 't! Tree but ref 't Tree was expected
-//  9 |     | Node l r -> tree_sum l + tree_sum r
-//    |                            ^
+// examples/typechecking/polymorphic_place_recursion.an:28:5
+// 27 |     b += 2
+//    |     // error: 'a cannot alias 'b in this use of alias, but 'a was used for both
+// 28 |     alias a a (n - 1)
+//    |     ^^^^^
 // 
-// examples/typechecking/polymorphic_place_recursion.an:9:41
-//  8 |     | Leaf x -> x.*
-//    |     // error: Argument 1 has type ref 't! Tree but ref 't Tree was expected
-//  9 |     | Node l r -> tree_sum l + tree_sum r
-//    |                                         ^
+// examples/typechecking/polymorphic_place_recursion.an:33:12
+// 32 |     local = 5
+//    |     // error: Argument 1 has type ref 'local I32 but ref 'x I32 was expected
+// 33 |     escape local (n - 1)
+//    |            ^^^^^
 // 
 // Found 2 errors and 0 warnings
 
