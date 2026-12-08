@@ -297,7 +297,7 @@ ends_with (s: ref String) (suffix: ref String): Bool =
 
 /// True if `needle` appears anywhere in `s`. O(n*m) naive scan.
 contains (s: ref String) (needle: ref String): Bool =
-    index_of s is Some _
+    index_of s needle is Some _
 
 /// Returns the index of the first letter that matches the first letter of `needle` if `needle` appears anywhere in `s`. O(n*m) naive scan.
 index_of (s: ref String) (needle: ref String): Maybe U32 =
