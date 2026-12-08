@@ -8,7 +8,7 @@ import Std.Bitwise.bxor, Bitwise, shr
 import Std.Math.f64_nan
 import Std.Mem.transmute, null, forget, offset_bytes
 import Std.Bitwise.band, bitwise_u64
-import Std.Stream.intersperse
+import Std.Stream.intersperse, any
 import Std.Array.array_get_unchecked
 
 export String, from_parts, append_string, clone_string, drop_string, is_valid_utf8, is_valid_utf8_bytes, eq_string, cmp_string, reverse, split, split_str, lines, substr, string_of,
@@ -590,13 +590,9 @@ from_c_string (cstr: C.String): String can Fail =
 to_ascii_lowercase (s: ref String): String =
     len = Usz s.length
 
-    var all_lower = true
+    any_upper = any (chars ( clone s )) fn c -> c >= 'A' and c <= 'Z'
 
-    for i in 0 .. len do
-        if s.data.[i] >= 'A' and s.data.[i] <= 'Z' then
-            all_lower := false
-
-    if all_lower then return clone s
+    if any_upper then return clone s
 
     buf = malloc len
     for i in 0 .. len do
@@ -607,13 +603,10 @@ to_ascii_lowercase (s: ref String): String =
 /// The original string is never mutated.
 to_ascii_uppercase (s: ref String): String =
     len = Usz s.length
-    var all_upper = true
+    
+    any_lower = any (chars ( clone s )) fn c -> c >= 'a' and c <= 'z'
 
-    for i in 0 .. len do
-        if s.data.[i] >= 'a' and s.data.[i] <= 'z' then
-            all_upper := false
-
-    if all_upper then return clone s
+    if any_lower then return clone s
 
     buf = malloc len
     for i in 0 .. len do
