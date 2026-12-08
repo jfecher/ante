@@ -1,12 +1,13 @@
 import Std.C.malloc, realloc, memcpy, free, calloc
 import Std.Mem.Type, null, dangling, forget
 import Std.Slice.module, type
+import Std.String.from_parts
 
 export Vec, empty, of, is_empty, len, extend, capacity, reserve, push, pop, get, get_unchecked,
     remove_index, remove_first, remove_indices, remove_all, swap_last,
     reverse, swap, insert, dedup, truncate, clear, sort_by, sort,
     slice, slice_range, slice_from, slice_until, windows, chunks, permutations,
-    print_vec, extract_vec, stream_vec, stream_ref_vec, eq_vec, cmp_vec, clone_vec, drop_vec, insert_vec
+    print_vec, extract_vec, stream_vec, stream_ref_vec, eq_vec, cmp_vec, clone_vec, drop_vec, insert_vec, to_string, bytes_to_string
 
 type Vec t =
     data: Ptr t
@@ -325,6 +326,22 @@ permutations (v: ref 'v Vec t) = move fn () can Emit (Slice 'v! t) ->
 
     deallocate buffer
     free counters
+
+to_string (v: Vec Char): String =
+    string = from_parts v.data (U32 (len v))
+
+    // Leak v as ownership of the allocated data has been transferred to the string
+    forget v
+
+    string
+
+bytes_to_string (v: Vec U8): String =
+    string = from_parts (transmute v.data) (U32 (len v))
+
+    // Leak v as ownership of the allocated data has been transferred to the string
+    forget v
+
+    string
 
 impl print_vec {p: Display t e}: Display (Vec t) e with
     print v =
