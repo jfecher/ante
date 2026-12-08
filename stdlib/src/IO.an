@@ -1,7 +1,6 @@
 import Std.C.fread, malloc, realloc, free, getchar, copy_file, copy_cstring
 import Std.C
 import Std.Mem.null
-import Std.Collections.Vec
 import Std.String
 
 export read_line, read_file, read_file_bytes, create_dir, create_dir_all
