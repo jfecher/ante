@@ -164,7 +164,7 @@ split_str (s: String) (separator: String) = move fn () can Emit String ->
 /// Empty lines are emitted as empty strings.
 ///
 /// Shorthand for `s.split '\n'`
-lines (s: String) =
+lines (s: String) = move fn () can Emit String ->
     split s '\n'
 
 /// Returns a substring into the given string. The given
@@ -239,8 +239,8 @@ char_at_unchecked (s: ref String) (i: U32): Char =
 /// Replaces every `target` inside of the string provided with the replacement and returns a new string.
 ///
 /// Example: `replace "Hello, Arnold!" "Arnold" "Roger" // Hello, Roger!`
-replace (s: String) (target: String) (replacement: String) =
-    if len target == 1 and len replacement == 1 then
+replace (s: String) (target: String) (replacement: String): String can Panic, Fail =
+    if len target == 1 and len replacement == 1 then 
         return chars s 
             |> map (fn character -> if character == char_at target 0 then char_at replacement 0 else character) 
             |> string_of
@@ -249,7 +249,7 @@ replace (s: String) (target: String) (replacement: String) =
 
 /// Converts the number provided to a string that contains the octal representation of `n`.
 ///
-/// Example: `octal 8 // "10"`
+/// Example: `octal 8 // The result: octal 8 == "10"`
 octal (var n: U64): String can Panic =
     var buffer = Vec.empty ()
 
@@ -271,7 +271,7 @@ octal (var n: U64): String can Panic =
 
 /// Converts the number provided to a string that contains the hex representation of the number provided.
 ///
-/// Example: `hex 15 // "F"`
+/// Example: `hex 15 // The result: hex 15 == "F"`
 hex (var n: U64): String can Panic =
     var table = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F']
 
