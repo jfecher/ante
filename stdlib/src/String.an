@@ -16,7 +16,7 @@ export String, from_parts, append_string, clone_string, drop_string, is_valid_ut
     parse_i8, parse_i16, parse_i32, parse_i64, parse_isz, parse_u8, parse_u16, parse_u32, parse_u64, parse_usz, parse_f64,
     parse_signed_int, parse_unsigned_int,
     try_cast_string_i8, try_cast_string_i16, try_cast_string_i32, try_cast_string_i64, try_cast_string_isz, try_cast_string_u8, try_cast_string_u16, try_cast_string_u32, try_cast_string_u64, try_cast_string_f64, try_cast_string_usz,
-    from_c_string, to_ascii_lowercase, to_ascii_uppercase, byte_at, char_at, hex, octal, replace, byte_at_unchecked, char_at_unchecked
+    from_c_string, to_ascii_lowercase, to_ascii_uppercase, byte_at, char_at, hex, octal, replace, byte_at_unchecked, char_at_unchecked, index_of
 
 type String =
     data: Ptr Char
@@ -190,11 +190,7 @@ string_of (stream: s) {Stream s Char e}: String can Panic, Fail, e =
     var chars = Vec.of stream
     fail_if <| not is_valid_utf8_bytes (transmute chars.data) (Usz chars.len)
 
-    result = from_parts (chars.data) (U32 chars.len)
-
-    // Leak the Vec, it has been transferred to the String.
-    forget chars
-    result
+    Vec.to_string chars
 
 /// Join each string from the stream into one string.
 ///
@@ -264,10 +260,7 @@ octal (var n: U64): String can Panic =
 
     Vec.reverse buffer
 
-    string = from_parts buffer.data (U32 (Vec.len buffer))
-    forget buffer
-
-    string
+    Vec.to_string buffer
 
 /// Converts the number provided to a string that contains the hex representation of the number provided.
 ///
@@ -288,10 +281,7 @@ hex (var n: U64): String can Panic =
 
     Vec.reverse buffer
 
-    string = from_parts buffer.data (U32 (Vec.len buffer))
-    forget buffer
-
-    string
+    Vec.to_string buffer
 
 /// True if `s` begins with `prefix`.
 starts_with (s: ref String) (prefix: ref String): Bool =
@@ -309,12 +299,39 @@ ends_with (s: ref String) (suffix: ref String): Bool =
 contains (s: ref String) (needle: ref String): Bool =
     if needle.length == 0 then return true
     if needle.length > s.length then return false
-    nlen = Usz needle.length
-    end = Usz (s.length - needle.length) + 1
+
+    nlen = needle.length
+    end = s.length - needle.length + 1
+
+    // We avoid bound checks here and in the loop to avoid the `Panic` effect.
+    first = char_at_unchecked needle 0
+    last = char_at_unchecked needle (nlen - 1)
+    
     for i in 0 .. end do
-        if memcmp (offset_bytes s.data i) needle.data nlen == 0 then
-            return true
+        if char_at_unchecked s i == first and char_at_unchecked s (i + nlen - 1) == last then
+            if memcmp (offset_bytes s.data (Usz i) ) needle.data (Usz nlen) == 0 then
+                return true
+
     false
+
+/// Returns the index of the first letter that matches the first letter of `needle` if `needle` appears anywhere in `s`. O(n*m) naive scan.
+index_of (s: ref String) (needle: ref String): Maybe U32 =
+    if needle.length == 0 then return Some ( 0 )
+    if needle.length > s.length then return None
+    
+    nlen = needle.length
+    end = s.length - needle.length + 1
+
+    // We avoid bound checks here and in the loop to avoid the `Panic` effect.
+    first = char_at_unchecked needle 0
+    last = char_at_unchecked needle (nlen - 1)
+    
+    for i in 0 .. end do
+        if char_at_unchecked s i == first and char_at_unchecked s (i + nlen - 1) == last then
+            if memcmp (offset_bytes s.data (Usz i) ) needle.data (Usz nlen) == 0 then
+                return Some ( i )
+
+    None
 
 /// Return a substring with leading ASCII whitespace removed.
 trim_start (s: String): String =
@@ -585,9 +602,17 @@ from_c_string (cstr: C.String): String can Fail =
 
 /// Returns the given string with each ASCII letter converted to lowercase.
 /// The original string is never mutated.
-// TODO: Return the original string if it was already lowercase
 to_ascii_lowercase (s: ref String): String =
     len = Usz s.length
+
+    var all_lower = true
+
+    for i in 0 .. len do
+        if s.data.[i] >= 'A' and s.data.[i] <= 'Z' then
+            all_lower := false
+
+    if all_lower then return clone s
+
     buf = malloc len
     for i in 0 .. len do
         array_insert buf i (to_ascii_lower s.data.[i])
@@ -595,9 +620,16 @@ to_ascii_lowercase (s: ref String): String =
 
 /// Returns the given string with each ASCII letter converted to uppercase.
 /// The original string is never mutated.
-// TODO: Return the original string if it was already uppercase
 to_ascii_uppercase (s: ref String): String =
     len = Usz s.length
+    var all_upper = true
+
+    for i in 0 .. len do
+        if s.data.[i] >= 'a' and s.data.[i] <= 'z' then
+            all_upper := false
+
+    if all_upper then return clone s
+
     buf = malloc len
     for i in 0 .. len do
         array_insert buf i (to_ascii_upper s.data.[i])
