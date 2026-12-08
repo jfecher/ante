@@ -301,7 +301,7 @@ contains (s: ref String) (needle: ref String): Bool =
 
 /// Returns the index of the first letter that matches the first letter of `needle` if `needle` appears anywhere in `s`. O(n*m) naive scan.
 index_of (s: ref String) (needle: ref String): Maybe U32 =
-    if needle.length == 0 then return Some ( 0 )
+    if needle.length == 0 then return Some 0
     if needle.length > s.length then return None
     
     nlen = needle.length
@@ -313,8 +313,8 @@ index_of (s: ref String) (needle: ref String): Maybe U32 =
     
     for i in 0 .. end do
         if char_at_unchecked s i == first and char_at_unchecked s (i + nlen - 1) == last then
-            if memcmp (offset_bytes s.data (Usz i) ) needle.data (Usz nlen) == 0 then
-                return Some ( i )
+            if memcmp (offset_bytes s.data (Usz i)) needle.data (Usz nlen) == 0 then
+                return Some i
 
     None
 
@@ -589,10 +589,8 @@ from_c_string (cstr: C.String): String can Fail =
 /// The original string is never mutated.
 to_ascii_lowercase (s: ref String): String =
     len = Usz s.length
-
-    any_upper = any (chars ( clone s )) fn c -> c >= 'A' and c <= 'Z'
-
-    if not any_upper then return clone s
+    all_lower = all (chars (clone s)) fn c -> c < 'A' or c > 'Z'
+    if all_lower then return clone s
 
     buf = malloc len
     for i in 0 .. len do

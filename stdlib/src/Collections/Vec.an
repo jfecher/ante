@@ -340,7 +340,6 @@ bytes_to_string (v: Vec U8): String =
 
     // Leak v as ownership of the allocated data has been transferred to the string
     forget v
-
     string
 
 impl print_vec {p: Display t e}: Display (Vec t) e with
