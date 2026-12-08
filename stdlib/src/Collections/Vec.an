@@ -1,13 +1,12 @@
 import Std.C.malloc, realloc, memcpy, free, calloc
 import Std.Mem.Type, null, dangling, forget
 import Std.Slice.module, type
-import Std.String.from_parts, is_valid_utf8_bytes
 
 export Vec, empty, of, is_empty, len, extend, capacity, reserve, push, pop, get, get_unchecked,
     remove_index, remove_first, remove_indices, remove_all, swap_last,
     reverse, swap, insert, dedup, truncate, clear, sort_by, sort,
     slice, slice_range, slice_from, slice_until, windows, chunks, permutations,
-    print_vec, extract_vec, stream_vec, stream_ref_vec, eq_vec, cmp_vec, clone_vec, drop_vec, insert_vec, from_utf8, from_bytes, from_utf8_unchecked, from_bytes_unchecked
+    print_vec, extract_vec, stream_vec, stream_ref_vec, eq_vec, cmp_vec, clone_vec, drop_vec, insert_vec
 
 type Vec t =
     data: Ptr t
@@ -326,31 +325,6 @@ permutations (v: ref 'v Vec t) = move fn () can Emit (Slice 'v! t) ->
 
     deallocate buffer
     free counters
-
-from_utf8 (v: Vec Char): String can Fail =
-    fail_if (not is_valid_utf8_bytes (transmute v.data) v.len)
-
-    from_utf8_unchecked v
-
-from_bytes (v: Vec U8): String can Fail =
-    fail_if (not is_valid_utf8_bytes v.data v.len)
-
-    from_bytes_unchecked v
-
-from_utf8_unchecked (v: Vec Char): String =
-    string = from_parts v.data (U32 (len v))
-
-    // Leak v as ownership of the allocated data has been transferred to the string
-    forget v
-
-    string
-
-from_bytes_unchecked (v: Vec U8): String =
-    string = from_parts (transmute v.data) (U32 (len v))
-
-    // Leak v as ownership of the allocated data has been transferred to the string
-    forget v
-    string
 
 impl print_vec {p: Display t e}: Display (Vec t) e with
     print v =
