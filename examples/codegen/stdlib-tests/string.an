@@ -1,5 +1,5 @@
 import Std.C
-import Std.String.module, impl, string_of, join
+import Std.String.module, impl, string_of, join, replace, octal, hex
 import Std.Stream.intersperse
 import Std.Math.f64_nan, f64_infinity, f64_neg_infinity
 
@@ -31,6 +31,41 @@ main () =
     assert <| (intersperse abc_stream ", " |> join) == "a, b, c"
     test_predicates ()
     test_parse ()
+
+    // replace:
+    assert_eq (replace "I really love pie!" "pie" "apples") "I really love apples!"
+    assert_eq (replace "aabaabab" "aab" "X") "XXab"
+
+    // octal:
+    assert_eq (octal 4294967295) "37777777777"
+
+    assert_eq (octal 8) "10"
+    assert_eq (octal 4096) "10000" 
+
+    // hex:
+    assert_eq (hex 2863311530) "AAAAAAAA"
+    assert_eq (hex 1431655765) "55555555"
+    assert_eq (hex 4294967295) "FFFFFFFF"
+    
+    assert_eq (hex 10) "A"
+    assert_eq (hex 11) "B"
+    assert_eq (hex 12) "C"
+    assert_eq (hex 13) "D"
+    assert_eq (hex 14) "E"
+    assert_eq (hex 15) "F"
+    
+    assert_eq (hex 1) "1"
+    assert_eq (hex 2) "2"
+    assert_eq (hex 3) "3"
+    assert_eq (hex 4) "4"
+    assert_eq (hex 5) "5"
+    assert_eq (hex 6) "6"
+    assert_eq (hex 7) "7"
+    assert_eq (hex 8) "8"
+    assert_eq (hex 9) "9"
+
+    assert_eq (hex 16) "10"
+    assert_eq (hex 31) "1F"
 
     // C strings:
     assert <| String.from_c_string (C.from_string "round trip") == "round trip"
