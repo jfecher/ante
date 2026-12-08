@@ -603,10 +603,8 @@ to_ascii_lowercase (s: ref String): String =
 /// The original string is never mutated.
 to_ascii_uppercase (s: ref String): String =
     len = Usz s.length
-    
-    any_lower = any (chars ( clone s )) fn c -> c >= 'a' and c <= 'z'
-
-    if not any_lower then return clone s
+    all_upper = all (chars (clone s)) fn c -> c < 'a' or c > 'z'
+    if all_upper then return clone s
 
     buf = malloc len
     for i in 0 .. len do
