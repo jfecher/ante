@@ -592,7 +592,7 @@ to_ascii_lowercase (s: ref String): String =
 
     any_upper = any (chars ( clone s )) fn c -> c >= 'A' and c <= 'Z'
 
-    if any_upper then return clone s
+    if not any_upper then return clone s
 
     buf = malloc len
     for i in 0 .. len do
@@ -606,7 +606,7 @@ to_ascii_uppercase (s: ref String): String =
     
     any_lower = any (chars ( clone s )) fn c -> c >= 'a' and c <= 'z'
 
-    if any_lower then return clone s
+    if not any_lower then return clone s
 
     buf = malloc len
     for i in 0 .. len do
