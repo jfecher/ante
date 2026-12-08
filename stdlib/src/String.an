@@ -9,7 +9,6 @@ import Std.Math.f64_nan
 import Std.Mem.transmute, null, forget, offset_bytes
 import Std.Bitwise.band, bitwise_u64
 import Std.Stream.intersperse
-import Std.Collections.Vec.capacity
 import Std.Array.array_get_unchecked
 
 export String, from_parts, append_string, clone_string, drop_string, is_valid_utf8, is_valid_utf8_bytes, eq_string, cmp_string, reverse, split, split_str, lines, substr, string_of,
