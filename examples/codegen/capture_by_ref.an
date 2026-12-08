@@ -1,3 +1,5 @@
+import Std.Collections.Vec.module, impl
+
 // A closure copies a reference it captures instead of borrowing the variable holding
 // it, so it may outlive that variable as long as what it refers to is still alive
 adder (n: ref I32) = fn (m: I32) -> n.* + m
@@ -7,6 +9,8 @@ sum_with (n: ref I32) (m: I32): I32 = n.* + m
 section (n: ref I32) = sum_with n _
 
 nested (n: ref I32) = fn () -> fn (m: I32) -> n.* * m
+
+size (s: ref String): U32 = s.length
 
 main () =
     var x = 0
@@ -27,6 +31,24 @@ main () =
     assign ()
     println z
 
+    // The same holds if it also moves the `var`, as long as it assigns it again
+    var s = "a" ++ "b"
+    grow () =
+        s := s ++ "!"
+    grow ()
+    grow ()
+    println s
+
+    // The closure may also be called from elsewhere, and others may read the `var` meanwhile
+    var seen = "" ++ ""
+    kept = map [1u32, 2, 3, 4] (fn (x: U32) -> x + size seen)
+        |> filter fn x ->
+            seen := seen ++ "."
+            x.* % 2 == 1
+        |> Vec.of
+    println seen
+    println kept
+
     base = 10
     add = adder base
     add_section = section base
@@ -39,5 +61,8 @@ main () =
 // 5
 // 5
 // 5
+// ab!!
+// ....
+// [1, 3, 5, 7]
 // 15, 11, 60
 

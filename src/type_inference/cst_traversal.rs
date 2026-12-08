@@ -1705,7 +1705,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let mut lhs_type = self.infer_expr(assignment.lhs, &lhs_hint);
         self.inferring_assignment_lhs = was_inferring_lhs;
 
-        let lhs_is_var = self.lhs_is_var_place(assignment.lhs);
+        let lhs_is_var = self.assigned_var(assignment.lhs).is_some();
         if !lhs_is_var && let Err(diagnostic) = self.check_lhs_mutable(assignment.lhs, true) {
             self.compiler.accumulate(diagnostic);
         }
@@ -1832,9 +1832,18 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         }
     }
 
-    /// True if `lhs` is storage owned by a `var`
-    fn lhs_is_var_place(&self, lhs: ExprId) -> bool {
-        self.owned_place_root(lhs).is_some_and(|root| self.current_extended_context().is_mutable_name(root))
+    /// The mutable variable owning the storage this assigns to, if any
+    pub(super) fn assigned_var(&self, lhs: ExprId) -> Option<NameId> {
+        self.owned_place_root(lhs).filter(|root| self.current_extended_context().is_mutable_name(*root))
+    }
+
+    /// The place the left side of an assignment writes to. Inference rewrites an assignment to
+    /// a place to assign through a mutable reference to it, so this is what that reference is to.
+    pub(super) fn assignment_target(&self, lhs: ExprId) -> ExprId {
+        match self.resolved_expr(lhs).as_ref() {
+            Expr::Reference(reference) => reference.rhs,
+            _ => lhs,
+        }
     }
 
     /// If `expr` is a local or a field chain from one that never crosses a reference, return that local

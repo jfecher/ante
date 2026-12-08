@@ -65,11 +65,6 @@ impl MoveScope {
         self.entries.insert(path, MoveState::Moved(location));
     }
 
-    /// Record a move of the given path in this scope
-    pub(super) fn insert_moved_path(&mut self, path: Place, location: Location) {
-        self.insert_moved(path, location);
-    }
-
     /// Record each move in the other scope as a move in this scope as well
     pub(super) fn merge_moves(&mut self, other: &MoveScope) {
         for (path, location) in other.moved_paths() {
@@ -178,9 +173,15 @@ impl MoveTracker {
     /// moves. Copying every mutation would make each such state cost as much as all the code before
     /// it.
     pub(super) fn moves_since(&self, base: usize) -> MoveScope {
+        self.moves_since_where(base, |_| true)
+    }
+
+    /// The moves and reassignments of the places to keep in every scope from index base onward.
+    /// A state which is only queried for some places need not copy the rest.
+    pub(super) fn moves_since_where(&self, base: usize, keep: impl Fn(&Place) -> bool) -> MoveScope {
         let mut state = MoveScope::default();
         for scope in &self.scopes[base..] {
-            for (path, entry) in &scope.entries {
+            for (path, entry) in scope.entries.iter().filter(|(path, _)| keep(path)) {
                 match entry {
                     MoveState::Moved(location) => state.insert_moved(path.clone(), location.clone()),
                     MoveState::Cleared(tick) => state.insert_cleared(path.clone(), *tick),

@@ -911,9 +911,9 @@ pub struct Return {
 /// Evaluates its body in place, which is a desugared loop or a handle expression. Each return
 /// within the lambdas of the body is [Return::non_local] and returns to this point.
 ///
-/// Its value is the value of the body. When a return returns to it, it drops what it still owns
-/// and returns that value from the enclosing function. A non-local point is itself within such
-/// a lambda and returns to the point around it instead.
+/// Its value is the value of the body. When a return returns to it, it returns that value from
+/// the enclosing function. A non-local point is itself within such a lambda and returns to the
+/// point around it instead.
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Hash, Clone)]
 pub struct ReturnPoint {
     /// The value returned to this point, which has the return type of the enclosing function
