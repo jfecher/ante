@@ -22,7 +22,7 @@ use crate::{
         get_type::{get_partial_type, implicit_result_omitted_type_args, try_get_generalized_type},
         kinds::Kind,
         places::{Mutability, Place},
-        types::{self, FunctionType, ParameterType, PrimitiveType, Type, TypeBindings},
+        types::{self, FunctionType, GenericSubstitutions, ParameterType, PrimitiveType, Type, TypeBindings},
         value_impls::{Owned, OwnedRoot},
     },
 };
@@ -595,7 +595,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// Stores the result of the instantiation (if any) to the given [PathId].
     pub(super) fn type_of_top_level_name(&mut self, name: &TopLevelName, path: PathId) -> Type {
         if let Some(typ) = self.item_types.get(name) {
-            typ.clone()
+            let typ = typ.clone();
+            self.instantiate_places(name, typ, path)
         } else {
             let typ = GetType(*name).get(self.compiler);
             let (typ, bindings) = self.instantiate(typ);
@@ -604,6 +605,26 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             }
             typ
         }
+    }
+
+    /// Instantiate each place on this item. Places are currently the only thing we allow
+    /// polymorphic recursion for, hence this function instantiating only them.
+    fn instantiate_places(&mut self, name: &TopLevelName, typ: Type, path: PathId) -> Type {
+        let Some(Type::Forall(generics, _)) = self.declared_types.get(name) else { return typ };
+        let mut substitutions = GenericSubstitutions::default();
+        let bindings = mapvec(generics.iter().zip(generics.kinds()), |(generic, kind)| {
+            if *kind != Kind::Place || generic.as_inferred().is_some() {
+                return generic.as_type();
+            }
+            let place = self.next_variable(Kind::Place);
+            substitutions.insert(*generic, place.clone());
+            place
+        });
+        if substitutions.is_empty() {
+            return typ;
+        }
+        self.item.place_instantiations.insert(path, bindings);
+        typ.substitute(&substitutions, &self.bindings)
     }
 
     /// Returns the type of a [TopLevelName], possibly instantiating it and returning the bindings,

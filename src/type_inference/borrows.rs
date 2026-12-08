@@ -924,7 +924,8 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     fn instantiation(
         &self, path: PathId, name: TopLevelName,
     ) -> Option<(Shared<ForallGenerics>, Shared<Type>, GenericSubstitutions)> {
-        let arguments = self.tc.current_extended_context().get_instantiation(path)?;
+        let instantiation = self.tc.current_extended_context().get_instantiation(path);
+        let arguments = instantiation.or_else(|| self.tc.item.place_instantiations.get(&path))?;
         self.instantiate(name, arguments)
     }
 
