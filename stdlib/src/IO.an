@@ -1,7 +1,8 @@
 import Std.C.fread, malloc, realloc, free, getchar, copy_file, copy_cstring
 import Std.C
-import Std.Mem.null, forget
+import Std.Mem.null
 import Std.String.is_valid_utf8_bytes
+import Std.Collections.Vec
 import Std.String
 
 export read_line, read_file, read_file_bytes, create_dir, create_dir_all
@@ -49,10 +50,8 @@ read_file (path: String): String can Fs, Fail =
     bytes = read_file_bytes path
     fail_if (bytes.len > 0xFFFF_FFFF)
     fail_if (not is_valid_utf8_bytes bytes.data bytes.len)
-    string = String.from_parts (transmute bytes.data) (U32 bytes.len)
-    // The Vec's buffer now belongs to the String
-    forget bytes
-    string
+
+    Vec.bytes_to_string bytes
 
 create_dir_: fn C.String -> I32 can Fs = extern "ante_create_dir"
 
