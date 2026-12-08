@@ -34,13 +34,23 @@ global_action = make_action ()
 
 from_global () = global_action ()
 
+fallible (s: String): String can Fail =
+    if s == "" then fail ()
+    s
+
+// A capture moved into a call which may unwind is missing from the closure if that call unwinds
+moved_while_unwinding (): Unit can Fail =
+    var s = make ()
+    twice move fn () ->
+        s := fallible s
+
 // These are fine
 owned_field (holder: Holder env): Unit =
     holder.action ()
 
 run_once (f: once fn Unit => Unit): Unit = f ()
 
-twice (f: fn Unit [env] -> Unit) {Drop env pure}: Unit =
+twice (f: fn Unit [env] -> Unit can e) {Drop env pure}: Unit can e =
     f ()
     f ()
 
@@ -94,5 +104,11 @@ main () = ()
 // 35 | from_global () = global_action ()
 //    |                  ^^^^^^^^^^^^^
 // 
-// Found 6 errors and 0 warnings
+// examples/typechecking/drops/once_closures.an:45:23
+// 44 |     twice move fn () ->
+//    |         // error: Cannot move s out of this closure because it is used as a fn, which may be called more than once. Only a once fn may move what it captures
+// 45 |         s := fallible s
+//    |                       ^
+// 
+// Found 7 errors and 0 warnings
 

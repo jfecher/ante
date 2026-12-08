@@ -27,7 +27,7 @@ use std::collections::BTreeSet;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
-    diagnostics::{Diagnostic, Location, RepeatedContext, UnownedHolder},
+    diagnostics::{CaptureExit, Diagnostic, Location, RepeatedContext, UnownedHolder},
     incremental::{GetItem, GetType},
     iterator_extensions::mapvec,
     name_resolution::{Origin, TraitMember},
@@ -80,7 +80,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             loop_parts: Vec::new(),
             in_place: Vec::new(),
             finished_in_place: Vec::new(),
-            in_place_moved: Vec::new(),
             in_place_base: None,
             balancing_in_place: false,
             closures: Vec::new(),
@@ -224,10 +223,6 @@ pub(super) struct BorrowChecker<'a, 'local, 'inner> {
     /// Each in-place lambda walked whose call or handle is still being walked
     pub(super) finished_in_place: Vec<InPlaceLambda>,
 
-    /// What each call or handle walked so far treats as moved when it unwinds. Each
-    /// [cst::ReturnPoint] takes those within it.
-    in_place_moved: Vec<Place>,
-
     /// The move scope the unwind sites of the next in-place lambda walked are relative to, if not
     /// the one its body starts in
     in_place_base: Option<usize>,
@@ -237,8 +232,7 @@ pub(super) struct BorrowChecker<'a, 'local, 'inner> {
     pub(super) balancing_in_place: bool,
 
     /// Stack of each lambda whose body is being walked. Innermost lambda is last.
-    /// Each entry is `None` unless it is a `move` closure since those are the only closures
-    /// that own what they capture.
+    /// Each entry is `None` unless it is a closure which is called rather than run in place.
     pub(super) closures: Vec<Option<ClosureState>>,
 
     /// True if control never reaches the point being walked. This happens when an earlier
@@ -323,21 +317,11 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
                         // This unwinds to the return point through the in-place lambdas it is in
                         self.record_unwind_site(DropSlot::BeforeJump(expr), None, false);
                     } else {
-                        self.return_from_closure(expr);
+                        self.leave_closure(DropSlot::BeforeJump(expr));
                     }
                 }
             },
-            Expr::ReturnPoint(point) => {
-                // A return within the body's lambdas lands here, which is reachable if the point is
-                let reachable = !self.diverged;
-                let moved_count = self.in_place_moved.len();
-                self.walk_expr(point.body, depth, usage);
-                let moved = self.in_place_moved.split_off(moved_count);
-                if reachable {
-                    self.return_to_point(expr, &moved);
-                }
-                self.in_place_moved.extend(moved);
-            },
+            Expr::ReturnPoint(point) => self.walk_expr(point.body, depth, usage),
             Expr::Assignment(assignment) => self.walk_assignment(&assignment, expr, depth, usage),
             Expr::Reference(reference) => {
                 self.borrow_sites.push(expr);
@@ -390,7 +374,6 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
                         self.drop_on_abort_excluding(expr, &moved, effects, loop_jump);
                     }
                 }
-                self.in_place_moved.extend(moved);
             },
             Expr::TypeAnnotation(annotation) => self.walk_expr(annotation.lhs, depth, usage),
             Expr::Constructor(constructor) => {
@@ -401,7 +384,6 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
                 if !self.diverged {
                     self.drop_on_abort_excluding(expr, &moved, None, false);
                 }
-                self.in_place_moved.extend(moved);
             },
             Expr::ArrayLiteral(elements) => self.walk_in_flight(elements.iter().copied(), depth),
             Expr::Variable(path) => self.walk_variable(path, expr, usage),
@@ -1253,40 +1235,45 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     fn check_moves_in_repeated_context(
         &mut self, body_scope: &MoveScope, body_depth: ScopeDepth, context: RepeatedContext,
     ) {
-        self.report_outer_moves(body_scope, body_depth, &[], |name, location| Diagnostic::MoveInRepeatedContext {
-            name,
-            context,
-            location,
-        });
+        for (path, location) in self.outer_moves(body_scope, body_depth, &[]) {
+            let name = path.display_name(self.tc.current_extended_context());
+            self.tc.compiler.accumulate(Diagnostic::MoveInRepeatedContext { name, context, location });
+        }
     }
 
-    /// Emit `diagnostic` for each place declared outside `body_scope` that was moved within it,
-    /// other than those within `owned`
-    fn report_outer_moves(
-        &mut self, body_scope: &MoveScope, body_depth: ScopeDepth, owned: &[Place],
-        diagnostic: impl Fn(String, Location) -> Diagnostic,
-    ) {
+    /// Each place declared outside the given body that was moved within it, other than those the
+    /// body owns
+    fn outer_moves(&self, body_scope: &MoveScope, body_depth: ScopeDepth, owned: &[Place]) -> Vec<(Place, Location)> {
         let moved = body_scope.moved_paths().filter(|(path, _)| {
             self.atom_depth(path).is_some_and(|depth| depth < body_depth)
                 && !owned.iter().any(|place| path.is_within(place))
         });
-        for (path, location) in mapvec(moved, |(path, location)| (path.clone(), location.clone())) {
-            let name = path.display_name(self.tc.current_extended_context());
-            self.tc.compiler.accumulate(diagnostic(name, location));
-        }
+        mapvec(moved, |(path, location)| (path.clone(), location.clone()))
     }
 
-    /// Closures other than `move` closures capture by reference whatever their body doesn't move.
-    /// Emit an error for each variable moved within the closure's body, which happens if a move
-    /// was only found by the borrow walk.
+    /// What a closure captures by reference still belongs to the code around it, so it must hold
+    /// a value wherever the closure can be left. Emit an error for each one which is moved at the
+    /// end of the body or at one of the given exits.
     fn check_moves_out_of_reference_captures(
-        &mut self, lambda: ExprId, body_scope: &MoveScope, body_depth: ScopeDepth,
+        &mut self, lambda: ExprId, body_scope: &MoveScope, body_depth: ScopeDepth, exits: &[(MoveScope, DropSlot)],
     ) {
         let moved = self.tc.current_extended_context().moved_captures(lambda).cloned().unwrap_or_default();
         let owned = mapvec(moved, |name| self.tc.binding_place(name));
-        self.report_outer_moves(body_scope, body_depth, &owned, |name, location| {
-            Diagnostic::MoveOutOfReferenceCapture { name, location }
-        });
+        let mut reported = FxHashSet::default();
+        let exits = exits.iter().map(|(moves, slot)| (moves, Some(*slot)));
+        for (moves, slot) in std::iter::once((body_scope, None)).chain(exits) {
+            for (path, location) in self.outer_moves(moves, body_depth, &owned) {
+                if reported.insert(path.clone()) {
+                    let name = path.display_name(self.tc.current_extended_context());
+                    let exit = slot.map(|slot| match slot {
+                        DropSlot::BeforeJump(jump) => CaptureExit::Return(jump.locate(self.tc)),
+                        DropSlot::OnAbort(site) => CaptureExit::Unwind(site.locate(self.tc)),
+                        _ => unreachable!("a closure is only left early by returning or unwinding"),
+                    });
+                    self.tc.compiler.accumulate(Diagnostic::MoveOutOfReferenceCapture { name, location, exit });
+                }
+            }
+        }
     }
 
     /// Emit errors for any outer holder the current body uses then may invalidate before running again
@@ -1332,10 +1319,7 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     }
 
     fn move_path_of_assignment_lhs(&self, lhs: ExprId) -> Option<Place> {
-        match self.tc.resolved_expr(lhs).as_ref() {
-            Expr::Reference(reference) => self.tc.try_build_move_path(reference.rhs),
-            _ => self.tc.try_build_move_path(lhs),
-        }
+        self.tc.try_build_move_path(self.tc.assignment_target(lhs))
     }
 
     fn walk_variable(&mut self, path: PathId, expr: ExprId, usage: Use) {
@@ -1797,7 +1781,8 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
             self.loop_parts.push(is_loop_part.then(|| LoopState { move_scopes, jumps: Vec::new() }));
         }
         let is_closure = kind == LambdaKind::Closure && !self.tc.is_impl_method(lambda_expr);
-        self.enter_closure(lambda_expr, is_closure);
+        let tracked = is_closure && !is_loop_part;
+        self.enter_closure(lambda_expr, tracked, body_depth);
         if is_closure {
             self.infer_called_once(&lambda);
         }
@@ -1821,15 +1806,15 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         self.frame_depth = old_frame_depth;
         let body = self.finish_body(body_depth, context);
         self.exit_in_place(lambda_expr, body_depth);
-        self.exit_closure(lambda_expr, lambda.body, &body, is_closure, completes);
+        let exits = self.exit_closure(lambda_expr, lambda.body, &body, is_closure, completes);
         self.function_rows.pop();
         self.in_flight = in_flight;
 
         if is_closure {
             self.record_move_captures(lambda_expr, self_name);
             // Moves in a loop were already reported by `finish_body`
-            if !lambda.is_move && !is_loop_part {
-                self.check_moves_out_of_reference_captures(lambda_expr, &body, body_depth);
+            if tracked && !lambda.is_move {
+                self.check_moves_out_of_reference_captures(lambda_expr, &body, body_depth, &exits);
             }
         }
         (body, completes)

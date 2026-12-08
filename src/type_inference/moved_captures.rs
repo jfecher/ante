@@ -6,6 +6,10 @@
 //! the closure rather than borrowing the variable which holds it. The closure then depends on what
 //! the reference points to but not on that variable, so `fn i -> get m i` can be returned from the
 //! function m was passed to.
+//!
+//! A mutable variable the body assigns is captured by reference even if the body also moves it,
+//! since the assignment is meant to be seen outside of the closure. The borrow checker then
+//! requires that it is assigned again before the closure can be left.
 use std::collections::BTreeSet;
 
 use crate::{
@@ -17,28 +21,34 @@ use crate::{
     type_inference::{Locateable, TypeChecker, patterns::WILDCARD_PATTERN, types::Type},
 };
 
+/// How the body of a closure uses its captures
+#[derive(Default)]
+struct CaptureUses {
+    moved: BTreeSet<NameId>,
+    /// Each captured mutable variable the body assigns
+    assigned: BTreeSet<NameId>,
+}
+
 impl TypeChecker<'_, '_> {
     /// Returns each capture that the given closure takes by value. These are the ones its body may
-    /// move and the references it uses.
+    /// move without assigning and the references it uses.
     pub(super) fn moved_captures(&mut self, lambda: ExprId, captures: &BTreeSet<NameId>) -> BTreeSet<NameId> {
-        let mut moved = BTreeSet::new();
-        self.find_in_lambda_body(lambda, captures, &mut moved);
-        moved
+        let mut uses = CaptureUses::default();
+        self.find_in_lambda_body(lambda, captures, &mut uses);
+        uses.moved.difference(&uses.assigned).copied().collect()
     }
 
-    fn find_in_lambda_body(&mut self, lambda: ExprId, captures: &BTreeSet<NameId>, moved: &mut BTreeSet<NameId>) {
+    fn find_in_lambda_body(&mut self, lambda: ExprId, captures: &BTreeSet<NameId>, uses: &mut CaptureUses) {
         if let Expr::Lambda(lambda) = self.resolved_expr(lambda).into_owned() {
-            self.find_moved_captures(lambda.body, true, captures, moved);
+            self.find_moved_captures(lambda.body, true, captures, uses);
         }
     }
 
-    /// Add each of `captures` that evaluating `expr` may move to `moved`. `moves` is false if the
-    /// value of `expr` is used in place.
-    fn find_moved_captures(
-        &mut self, expr: ExprId, moves: bool, captures: &BTreeSet<NameId>, moved: &mut BTreeSet<NameId>,
-    ) {
+    /// Record each of the captures that evaluating the expression may move or assign. `moves` is
+    /// false if its value is used in place.
+    fn find_moved_captures(&mut self, expr: ExprId, moves: bool, captures: &BTreeSet<NameId>, uses: &mut CaptureUses) {
         let mut find =
-            |this: &mut Self, expr: ExprId, moves: bool| this.find_moved_captures(expr, moves, captures, moved);
+            |this: &mut Self, expr: ExprId, moves: bool| this.find_moved_captures(expr, moves, captures, uses);
 
         match self.resolved_expr(expr).into_owned() {
             Expr::Sequence(items) => {
@@ -61,28 +71,28 @@ impl TypeChecker<'_, '_> {
             Expr::Match(match_) => {
                 // Only patterns which bind part of the value move it
                 let binds = match_.cases.iter().any(|(pattern, _)| self.pattern_binds_name(*pattern));
-                self.find_operand_moved_captures(match_.expression, moves && binds, captures, moved);
+                self.find_operand_moved_captures(match_.expression, moves && binds, captures, uses);
                 for (_, branch) in match_.cases.iter() {
-                    self.find_moved_captures(*branch, moves, captures, moved);
+                    self.find_moved_captures(*branch, moves, captures, uses);
                 }
             },
             // A loop condition or body runs in place. It never owns what it captures, so what it
             // moves is moved out of this closure.
-            Expr::Lambda(_) if self.is_loop_part(expr) => self.find_in_lambda_body(expr, captures, moved),
+            Expr::Lambda(_) if self.is_loop_part(expr) => self.find_in_lambda_body(expr, captures, uses),
             Expr::Lambda(_) => {
                 // A nested closure moves what it captures by value
                 let environment = self.current_extended_context().get_closure_environment(expr).cloned();
                 for name in environment.unwrap_or_default().intersection(captures) {
                     let by_value = self.current_extended_context().captures_by_value(expr, *name);
                     if by_value && (!self.capture_is_copy(*name) || self.is_copied_reference(*name)) {
-                        moved.insert(*name);
+                        uses.moved.insert(*name);
                     }
                 }
             },
             Expr::Handle(handle) => {
                 // The body and branches of a `handle` run in place
                 for lambda in std::iter::once(handle.expression).chain(handle.cases.iter().map(|(_, branch)| *branch)) {
-                    self.find_in_lambda_body(lambda, captures, moved);
+                    self.find_in_lambda_body(lambda, captures, uses);
                 }
             },
             Expr::Return(return_) => find(self, return_.expression, moves),
@@ -94,17 +104,21 @@ impl TypeChecker<'_, '_> {
                 if let Some((_, op_expr)) = assignment.op {
                     find(self, op_expr, moves);
                 }
+                let target = self.assignment_target(assignment.lhs);
+                if let Some(name) = self.assigned_var(target).filter(|name| captures.contains(name)) {
+                    uses.assigned.insert(name);
+                }
             },
             Expr::Reference(reference) => {
                 // `ref x` borrows the variable x itself rather than using its value
                 if !matches!(self.resolved_expr(reference.rhs).as_ref(), Expr::Variable(_)) {
-                    self.find_operand_moved_captures(reference.rhs, false, captures, moved);
+                    self.find_operand_moved_captures(reference.rhs, false, captures, uses);
                 }
             },
             Expr::MemberAccess(access) => {
-                self.find_operand_moved_captures(access.object, false, captures, moved);
+                self.find_operand_moved_captures(access.object, false, captures, uses);
                 if moves {
-                    self.record_moved_capture(expr, true, captures, moved);
+                    self.record_moved_capture(expr, true, captures, uses);
                 }
             },
             Expr::Call(call) => {
@@ -112,9 +126,9 @@ impl TypeChecker<'_, '_> {
                 let once = self
                     .expr_function_type(call.function)
                     .is_some_and(|function| *self.follow_type(&function.once) == Type::ONCE);
-                self.find_operand_moved_captures(call.function, moves && once, captures, moved);
+                self.find_operand_moved_captures(call.function, moves && once, captures, uses);
                 for argument in call.arguments.iter() {
-                    self.find_moved_captures(argument.expr, true, captures, moved);
+                    self.find_moved_captures(argument.expr, true, captures, uses);
                 }
             },
             Expr::TypeAnnotation(annotation) => find(self, annotation.lhs, moves),
@@ -128,7 +142,7 @@ impl TypeChecker<'_, '_> {
                     find(self, element, true);
                 }
             },
-            Expr::Variable(_) => self.record_moved_capture(expr, moves, captures, moved),
+            Expr::Variable(_) => self.record_moved_capture(expr, moves, captures, uses),
             Expr::Literal(_) | Expr::Error | Expr::Extern(_) | Expr::Quoted(_) | Expr::Fallthrough => (),
             Expr::Is(_)
             | Expr::Do(_)
@@ -146,24 +160,22 @@ impl TypeChecker<'_, '_> {
     /// Like [Self::find_moved_captures], but an `expr` which isn't a place produces a new value
     /// and so always moves what it reads
     fn find_operand_moved_captures(
-        &mut self, expr: ExprId, moves: bool, captures: &BTreeSet<NameId>, moved: &mut BTreeSet<NameId>,
+        &mut self, expr: ExprId, moves: bool, captures: &BTreeSet<NameId>, uses: &mut CaptureUses,
     ) {
         let in_place = self.classify_place(expr).is_some_and(|place| place.is_named());
-        self.find_moved_captures(expr, moves || !in_place, captures, moved);
+        self.find_moved_captures(expr, moves || !in_place, captures, uses);
     }
 
     /// Using the given place takes the capture it is rooted at by value if the capture is a
     /// reference, or if moves is true and this use moves it. A use moves the capture when it isn't
     /// read through a reference and its value isn't Copy.
-    fn record_moved_capture(
-        &mut self, expr: ExprId, moves: bool, captures: &BTreeSet<NameId>, moved: &mut BTreeSet<NameId>,
-    ) {
+    fn record_moved_capture(&mut self, expr: ExprId, moves: bool, captures: &BTreeSet<NameId>, uses: &mut CaptureUses) {
         let Some(name) = self.classify_place(expr).and_then(|place| place.local()) else { return };
-        if !captures.contains(&name) || moved.contains(&name) {
+        if !captures.contains(&name) || uses.moved.contains(&name) {
             return;
         }
         if self.is_copied_reference(name) {
-            moved.insert(name);
+            uses.moved.insert(name);
             return;
         }
         if !moves || self.place_is_indirect(expr) {
@@ -171,7 +183,7 @@ impl TypeChecker<'_, '_> {
         }
         let Some(typ) = self.expr_types.get(&expr).cloned() else { return };
         if !self.may_be_copy(&typ, expr.locate(self)) {
-            moved.insert(name);
+            uses.moved.insert(name);
         }
     }
 

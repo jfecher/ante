@@ -1,0 +1,104 @@
+// A closure captures a `var` it assigns by reference, even if it also moves it. The variable
+// must hold a value again wherever the closure can be left.
+make (): String = "a" ++ "b"
+
+grow (s: String): String = s ++ "!"
+
+grow_or_fail (s: String): String can Fail =
+    if s == "" then fail ()
+    s ++ "!"
+
+consume (_s: String): Unit = ()
+
+// These are fine
+reassigned () =
+    var s = make ()
+    f () =
+        s := grow s
+    f ()
+    f ()
+    println s
+
+reassigned_later () =
+    var s = make ()
+    f () =
+        old = s
+        s := grow old
+    f ()
+    println s
+
+private_copy () =
+    var s = make ()
+    move fn () ->
+        s := grow s
+        s := grow_or_fail s
+
+left_moved () =
+    var s = make ()
+    f () =
+        s := make ()
+        consume s
+    f ()
+
+returns_while_moved () =
+    var s = make ()
+    f (early: Bool): Unit =
+        old = s
+        if early then return ()
+        s := old
+    f true
+
+unwinds_while_moved () =
+    var s = make ()
+    f () =
+        s := grow_or_fail s
+    try f
+    println s
+
+unwinds_while_in_flight () =
+    var s = make ()
+    join (a: String) (b: String): String = a ++ b
+    f () =
+        s := join s (grow_or_fail (make ()))
+    try f
+    println s
+
+main () = ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/borrows/closure_move_reassign.an:40:17
+// 39 |         s := make ()
+//    |         // error: Cannot move s because this closure captures it by reference. Use a move fn to capture it by value
+// 40 |         consume s
+//    |                 ^
+// 41 |     f ()
+// 
+// examples/typechecking/borrows/closure_move_reassign.an:46:15
+// 45 |     f (early: Bool): Unit =
+//    |         // error: Cannot move s because this closure captures it by reference. Use a move fn to capture it by value
+// 46 |         old = s
+//    |               ^
+// 47 |         if early then return ()	// note: s must be assigned again before returning here
+//    |                       ---------
+// 48 |         s := old
+// 
+// examples/typechecking/borrows/closure_move_reassign.an:54:27
+// 53 |     f () =
+//    |         // error: Cannot move s because this closure captures it by reference. Use a move fn to capture it by value
+//    |         // note: s must be assigned again before this, which may unwind
+// 54 |         s := grow_or_fail s
+//    |              -------------^
+// 55 |     try f
+// 
+// examples/typechecking/borrows/closure_move_reassign.an:62:19
+// 61 |     f () =
+//    |         // error: Cannot move s because this closure captures it by reference. Use a move fn to capture it by value
+//    |         // note: s must be assigned again before this, which may unwind
+// 62 |         s := join s (grow_or_fail (make ()))
+//    |                   ^  ---------------------
+// 63 |     try f
+// 
+// Found 4 errors and 0 warnings
+

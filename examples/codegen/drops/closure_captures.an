@@ -8,6 +8,9 @@ show (r: ref R) = println "show ${r.x}"
 
 take (r: R) = println "take ${r.x}"
 
+// TODO: the parenthesization required here is odd
+bump ((r, count): R, I32): R, I32 = r, count + 1
+
 // A closure captures what its body moves by value and everything else by reference
 moved_captures () =
     a = R 1
@@ -59,6 +62,15 @@ main () =
         inner ()
         show c
     nested ()
+
+    // Despite the RHS `bump d` moving d, it should still be captured by reference since it gets restored
+    var d = R 5, 0
+    step () =
+        d := bump d
+    step ()
+    step ()
+    show d.first
+    println d.second
     println "end"
 
 // args: --delete-binary --no-color
@@ -80,7 +92,10 @@ main () =
 // 11
 // show 1
 // show 4
+// show 5
+// 2
 // end
+// drop 5
 // drop 4
 // drop 1
 

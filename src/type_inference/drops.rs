@@ -106,19 +106,23 @@ pub(super) struct ChainState {
     pub(super) fallthroughs: Vec<(MoveScope, ExprId)>,
 }
 
-/// State for a `move` closure whose body we're currently walking. Since it owns its captures, the
-/// closure becomes a `once fn` if its body moves any of them. Calling it then moves the closure
-/// into its body, which drops any captures it didn't move. See [BorrowChecker::exit_closure].
+/// State for a closure whose body we're currently walking. A closure which owns captures becomes
+/// a `once fn` if its body moves any of them. Calling it then moves the closure into its body,
+/// which drops any captures it didn't move.
 pub(super) struct ClosureState {
-    /// Each captured variable that isn't `Copy`
+    /// Each captured variable the closure owns that isn't `Copy`
     captures: Vec<NameId>,
 
     /// The number of move scopes enclosing the closure's body
     move_scopes: usize,
 
-    /// Each return reached so far, along with what the body had moved at that point. This includes
-    /// the landing of each [cst::ReturnPoint], where a return within a loop or handle returns.
-    returns: Vec<(MoveScope, ExprId)>,
+    body_depth: ScopeDepth,
+
+    /// Each way out of the body reached so far other than its end, along with what the body had
+    /// moved at that point out of what was declared outside of it. These are each return and each
+    /// call or handle the body may unwind from. A return within a loop or handle leaves by
+    /// unwinding from that loop or handle.
+    exits: Vec<(MoveScope, DropSlot)>,
 }
 
 /// Where to run the drops at the end of a branch
@@ -479,6 +483,7 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         self.drop_scopes_before(DropSlot::OnAbort(site), outermost);
         self.dropping_on_abort = was_dropping_on_abort;
         self.record_unwind_site(DropSlot::OnAbort(site), effects, loop_jump);
+        self.leave_closure(DropSlot::OnAbort(site));
     }
 
     /// Calls [Self::drop_on_abort] for a call or handle whose in-place lambdas may have moved the
@@ -730,12 +735,12 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         }
     }
 
-    /// Start walking the body of a lambda. If it is a closure owning any of its captures, track
-    /// the non-Copy ones it owns.
-    pub(super) fn enter_closure(&mut self, lambda: ExprId, is_closure: bool) {
+    /// Start walking the body of a lambda. If it is tracked, remember the non-Copy captures it owns.
+    /// Only a closure which is called is tracked. A loop condition or body is left out since it
+    /// runs in place and owns nothing.
+    pub(super) fn enter_closure(&mut self, lambda: ExprId, tracked: bool, body_depth: ScopeDepth) {
         let context = self.tc.current_extended_context();
-        let owns_captures = is_closure && (context.is_move_closure(lambda) || context.moved_captures(lambda).is_some());
-        let state = owns_captures.then(|| {
+        let state = tracked.then(|| {
             let captured = context.get_closure_environment(lambda).into_iter().flatten().copied();
             let captures = captured
                 .filter(|name| {
@@ -743,59 +748,65 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
                         && !self.tc.copy_impl_found(&Owned::new(OwnedRoot::Name(*name)), &self.tc.name_types[name])
                 })
                 .collect();
-            ClosureState { captures, move_scopes: self.moves.scope_count() - 1, returns: Vec::new() }
+            let move_scopes = self.moves.scope_count() - 1;
+            ClosureState { captures, move_scopes, body_depth, exits: Vec::new() }
         });
         self.closures.push(state);
     }
 
-    /// Remember what the innermost closure had moved by the time it reached the `return` expression `jump`
-    pub(super) fn return_from_closure(&mut self, jump: ExprId) {
-        let Some(Some(state)) = self.closures.last_mut() else { return };
-        let moves = self.moves.moves_since(state.move_scopes);
-        state.returns.push((moves, jump));
-    }
-
-    /// A return within the lambdas of the given [cst::ReturnPoint] returns from the innermost
-    /// closure there once the in-place lambdas within it have unwound. Those lambdas may have moved
-    /// each of the given moved places.
-    pub(super) fn return_to_point(&mut self, point: ExprId, moved: &[Place]) {
+    /// Remember what the innermost closure had moved by the time it reached the given slot, which
+    /// is a return or a call or handle it may unwind from. Only what was declared outside of the
+    /// closure matters once it is left.
+    pub(super) fn leave_closure(&mut self, slot: DropSlot) {
         let Some(Some(state)) = self.closures.last() else { return };
-        let mut moves = self.moves.moves_since(state.move_scopes);
-        let location = point.locate(self.tc);
-        for path in moved {
-            moves.insert_moved_path(path.clone(), location.clone());
-        }
+        let body_depth = state.body_depth;
+        let moves = self
+            .moves
+            .moves_since_where(state.move_scopes, |path| self.atom_depth(path).is_none_or(|depth| depth < body_depth));
         if let Some(Some(state)) = self.closures.last_mut() {
-            state.returns.push((moves, point));
+            state.exits.push((moves, slot));
         }
     }
 
-    /// If its type doesn't already say, decide whether the lambda whose body was just walked is a
-    /// `once fn`. It is one if it moved any of its captures in `moves`. If so, we drop whatever
-    /// captures it still owns at each of its exits.
+    /// Stop tracking the lambda whose body was just walked, deciding whether it is a once fn if
+    /// it is a closure. The given moves are what it had moved at the end of its body, and
+    /// completes is false if the body never reaches its end.
     ///
-    /// `completes` is false if the body never reaches its end.
+    /// Returns each way out of the body other than its end, along with what it had moved by then.
     pub(super) fn exit_closure(
         &mut self, lambda: ExprId, body: ExprId, moves: &MoveScope, is_closure: bool, completes: bool,
-    ) {
+    ) -> Vec<(MoveScope, DropSlot)> {
         let state = self.closures.pop().expect("exit_closure called without a closure");
-        if !is_closure {
-            return;
+        let (captures, exits) = state.map(|state| (state.captures, state.exits)).unwrap_or_default();
+        if is_closure {
+            self.decide_once(lambda, body, moves, &captures, &exits, completes);
         }
+        exits
+    }
+
+    /// If its type doesn't already say, decide whether the given closure is a once fn. It is one
+    /// if it had moved any of the captures it owns at the end of its body or at any of its other
+    /// exits. If so, we drop whatever captures it still owns at each of its exits.
+    fn decide_once(
+        &mut self, lambda: ExprId, body: ExprId, moves: &MoveScope, captures: &[NameId],
+        exits: &[(MoveScope, DropSlot)], completes: bool,
+    ) {
         let Some(function) = self.tc.expr_function_type(lambda) else { return };
 
         // A capture bound within an alias pattern is moved as part of the alias, so check its place
         // within the alias
-        let (captures, returns) =
-            state.as_ref().map_or((&[][..], &[][..]), |state| (&state.captures[..], &state.returns[..]));
         let places = mapvec(captures, |name| self.tc.binding_place(*name));
-        // A return never reaches the end of the body, so check what was moved before each as well
-        let mut exits = MoveScope::default();
-        for exit in std::iter::once(moves).chain(returns.iter().map(|(moves, _)| moves)) {
-            exits.merge_moves(exit);
+        let mut moved = Vec::new();
+        if !places.is_empty() {
+            // The other exits never reach the end of the body, so check what was moved before each as well
+            let mut all_moves = MoveScope::default();
+            for exit in std::iter::once(moves).chain(exits.iter().map(|(moves, _)| moves)) {
+                all_moves.merge_moves(exit);
+            }
+            let of_captures =
+                all_moves.moved_paths().filter(|(path, _)| places.iter().any(|place| path.overlaps(place)));
+            moved = mapvec(of_captures, |(path, location)| (path.clone(), location.clone()));
         }
-        let moved = exits.moved_paths().filter(|(path, _)| places.iter().any(|place| path.overlaps(place)));
-        let moved = mapvec(moved, |(path, location)| (path.clone(), location.clone()));
 
         self.tc.bind_if_unbound(&function.once, if moved.is_empty() { Type::MANY } else { Type::ONCE });
         if *self.tc.follow_type(&function.once) != Type::ONCE {
@@ -805,22 +816,24 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
             }
             return;
         }
-
-        let Some(state) = state else { return };
-        let mut exits = mapvec(state.returns, |(moves, jump)| (moves, DropSlot::BeforeJump(jump)));
-        if completes {
-            exits.push((moves.clone(), DropSlot::After(body)));
+        if captures.is_empty() {
+            return;
         }
-        for (moves, slot) in exits {
-            let moved_captures = self.moves_of_captured_variables(&state.captures, &moves);
+
+        let end = completes.then(|| (moves.clone(), DropSlot::After(body)));
+        for (moves, slot) in exits.iter().cloned().chain(end) {
+            let moved_captures = self.moves_of_captured_variables(captures, &moves);
             self.moves.reenter_scope(moves);
             for (path, location) in moved_captures {
                 self.moves.record_move(path, location);
             }
+            let was_dropping_on_abort =
+                std::mem::replace(&mut self.dropping_on_abort, matches!(slot, DropSlot::OnAbort(_)));
             let mut drops = Vec::new();
-            for name in state.captures.iter().rev() {
+            for name in captures.iter().rev() {
                 self.drop_place(&Place::variable(*name), false, &DropCause::ScopeEnd, &mut drops);
             }
+            self.dropping_on_abort = was_dropping_on_abort;
             self.moves.pop_scope();
             self.record_drops(slot, drops);
         }

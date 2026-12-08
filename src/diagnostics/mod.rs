@@ -314,6 +314,8 @@ pub enum Diagnostic {
     MoveOutOfReferenceCapture {
         name: String,
         location: Location,
+        /// Where the closure may be left while the value is still moved, if not at its end
+        exit: Option<CaptureExit>,
     },
     MoveOutOfFn {
         name: String,
@@ -539,6 +541,13 @@ pub struct ImportSuggestion {
     /// Fully-qualified import path, e.g. `Std.Collections.HashMap.empty`
     pub qualified_path: String,
     pub location: Location,
+}
+
+/// Where a closure may be left while a variable it captures by reference is moved
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
+pub enum CaptureExit {
+    Return(Location),
+    Unwind(Location),
 }
 
 /// Identifies a syntactic context whose body may execute more than once.
@@ -887,7 +896,7 @@ impl Diagnostic {
                     context.description()
                 )
             },
-            Diagnostic::MoveOutOfReferenceCapture { name, location: _ } => {
+            Diagnostic::MoveOutOfReferenceCapture { name, .. } => {
                 format!(
                     "Cannot move {} because this closure captures it by reference. Use a {} to capture it by value",
                     color_name(name),
@@ -1188,6 +1197,13 @@ impl Diagnostic {
             | Diagnostic::ReferenceToMovedValue { name, location: _, moved_in } => {
                 let message = format!("{} was previously moved here", color_name(name));
                 Some((moved_in, message))
+            },
+            Diagnostic::MoveOutOfReferenceCapture { name, exit: Some(exit), .. } => {
+                let (location, exit) = match exit {
+                    CaptureExit::Return(location) => (location, "returning here"),
+                    CaptureExit::Unwind(location) => (location, "this, which may unwind"),
+                };
+                Some((location, format!("{} must be assigned again before {exit}", color_name(name))))
             },
             Diagnostic::MissingDrop { suggestions, .. } if !suggestions.is_empty() => {
                 let impl_ = color_name(&suggestions[0].qualified_path);

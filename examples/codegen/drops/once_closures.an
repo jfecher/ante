@@ -30,6 +30,29 @@ returns_early (r: R) (s: R) (early: Bool): Unit can Print =
 
 make (r: R) = move fn () -> println "show ${r.x}"
 
+// A `once fn` which unwinds drops whatever it captured and did not move
+unwinds (a: R) (b: R): Unit can Print =
+    f = move fn () ->
+        take a
+        fail ()
+        take b
+    handle call_once f
+    | fail () -> println "failed"
+
+pass_or_fail (r: R) (bad: Bool): R can Fail, Print =
+    if bad then fail ()
+    r
+
+// A capture moved into a call which may unwind makes the closure a `once fn` as well, even if
+// it is assigned again afterward
+reassigns (n: I32) (bad: Bool): Unit can Print =
+    var r = R n
+    f = move fn () ->
+        r := pass_or_fail r bad
+        println "passed"
+    handle f ()
+    | fail () -> println "failed"
+
 main () =
     a = R 1
     takes = move fn () -> take a
@@ -76,6 +99,10 @@ main () =
 
     returns_early (R 10) (R 11) true
     returns_early (R 12) (R 13) false
+
+    unwinds (R 15) (R 16)
+    reassigns 17 true
+    reassigns 18 false
     println "end"
 
 // args: --delete-binary --no-color
@@ -105,6 +132,14 @@ main () =
 // show 13
 // drop 13
 // drop 12
+// take 15
+// drop 15
+// failed
+// drop 16
+// failed
+// drop 17
+// passed
+// drop 18
 // end
 // drop 8
 // drop 3

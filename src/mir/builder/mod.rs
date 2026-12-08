@@ -978,7 +978,6 @@ where
         self.terminate_block(Terminator::jump(end, value));
 
         self.switch_to_block(landing);
-        self.run_drops_at(DropSlot::BeforeJump(expr));
         let returned = self.push(Prim::Unary(UnaryOp::Deref, frame), returned_type);
         self.return_value(returned, point.non_local);
 
