@@ -4,17 +4,22 @@ import Std.C.malloc, memcpy, memcmp, copy_cstring, free
 import Std.Math.CheckedNum, checked_add, checked_sub, checked_mul, f64_neg_infinity, f64_infinity
 import Std.Math.checked_num_i8, checked_num_i16, checked_num_i32, checked_num_i64, checked_num_isz
 import Std.Math.checked_num_u8, checked_num_u16, checked_num_u32, checked_num_u64, checked_num_usz
-import Std.Bitwise.bxor
+import Std.Bitwise.bxor, Bitwise, shr
 import Std.Math.f64_nan
-import Std.Mem.transmute, null, forget
+import Std.Mem.transmute, null, forget, offset_bytes
 import Std.Bitwise.band, bitwise_u64
+import Std.Stream.intersperse, enumerate
+import Std.Collections.Deque.with_capacity
+import Std.Collections.Vec.capacity
+import Std.Sync.Condvar.new
+import Std.Array.array_get_unchecked
 
 export String, from_parts, append_string, clone_string, drop_string, is_valid_utf8, is_valid_utf8_bytes, eq_string, cmp_string, reverse, split, split_str, lines, substr, string_of,
     join, bytes, chars, starts_with, ends_with, contains, trim_start, trim_end, trim,
     parse_i8, parse_i16, parse_i32, parse_i64, parse_isz, parse_u8, parse_u16, parse_u32, parse_u64, parse_usz, parse_f64,
     parse_signed_int, parse_unsigned_int,
     try_cast_string_i8, try_cast_string_i16, try_cast_string_i32, try_cast_string_i64, try_cast_string_isz, try_cast_string_u8, try_cast_string_u16, try_cast_string_u32, try_cast_string_u64, try_cast_string_f64, try_cast_string_usz,
-    from_c_string, to_ascii_lowercase, to_ascii_uppercase
+    from_c_string, to_ascii_lowercase, to_ascii_uppercase, byte_at, char_at, hex, octal, replace, byte_at_unchecked, char_at_unchecked
 
 type String =
     data: Ptr Char
@@ -30,6 +35,8 @@ from_parts (pointer: Ptr Char) (length: U32): String =
     String pointer rc length 0
 
 len (s: ref String): U32 = s.length
+
+hex_digits = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F']
 
 // First 256 entries (byte classification)
 utf8d: Array 400 U8 = [
@@ -47,6 +54,7 @@ utf8d: Array 400 U8 = [
   1,2,1,1,1,1,1,2,1,2,1,1,1,1,1,1,1,1,1,1,1,1,1,2,1,1,1,1,1,1,1,1, // s3..s4
   1,2,1,1,1,1,1,1,1,2,1,1,1,1,1,1,1,1,1,1,1,1,1,3,1,3,1,1,1,1,1,1, // s5..s6
   1,3,1,1,1,1,1,3,1,3,1,1,1,1,1,1,1,3,1,1,1,1,1,1,1,1,1,1,1,1,1,1] // s7..s8
+
 
 /// True if the 8 bytes starting at `p` are all ASCII. `p` need not be aligned.
 is_ascii_word (p: Ptr U8): Bool =
@@ -202,15 +210,83 @@ join (stream: s) {Stream s String e}: String can e =
 
 /// Emits each byte in this string
 bytes (s: String) = move fn () can Emit U8 ->
-    var data = transmute s.data : Usz
     for i in 0 .. s.length do
-        ptr = data + Usz i
-        c = deref_ptr <| transmute ptr : Ptr U8
-        emit c
+        emit (byte_at_unchecked s i)
 
 /// Emits each character in this string
 chars (s: String) =
     bytes s |> map (fn b -> Char b)
+
+/// Emits each byte in this string
+byte_at_unchecked (s: ref String) (i: U32): U8 =
+    var data = transmute s.data : Usz
+
+    ptr = data + Usz i
+    deref_ptr <| transmute ptr : Ptr U8
+
+/// Emits each byte in this string
+byte_at (s: ref String) (i: U32): U8 can Panic =
+    if (len s) <= i then
+        panic ("index out of bounds for array: ${i}")
+
+    byte_at_unchecked s i
+
+char_at (s: ref String) (i: U32): Char can Panic =
+    b = byte_at s i
+    Char b
+
+char_at_unchecked (s: ref String) (i: U32): Char =
+    b = byte_at_unchecked s i
+    Char b
+
+replace (s: String) (target: String) (replacement: String) =
+    if (len target) == 1 and (len replacement) == 1 then 
+        return chars s 
+            |> map (fn character -> if character == char_at target 0 then char_at replacement 0 else character) 
+            |> string_of
+
+    join <| intersperse (split_str s target) replacement
+
+octal (var n: U64): String can Panic =
+    var buffer = Vec.empty ()
+
+    if n == 0 then
+        return "0"
+
+    while n != 0 do
+        a = band n 7 
+        char = (U8 '0' + U8 a)
+        push buffer (Char char)
+        n := shr n 3
+
+    Vec.reverse buffer
+
+    string = from_parts buffer.data (U32 (Vec.len buffer))
+    forget buffer
+
+    string
+
+hex (var n: U64): String can Panic =
+    // FIXME: Using hex_digits directly copies onto the stack on each use
+    var table = hex_digits
+
+    var buffer = Vec.empty ()
+
+    if n == 0 then
+        return "0"
+
+    while n != 0 do
+        digit = band n 15
+        hex_digit = (array_get_unchecked table (Usz digit)).*
+        push buffer hex_digit
+        n := shr n 4
+
+    Vec.reverse buffer
+
+    string = from_parts buffer.data (U32 (Vec.len buffer))
+    forget buffer
+
+    string
 
 /// True if `s` begins with `prefix`.
 starts_with (s: ref String) (prefix: ref String): Bool =
