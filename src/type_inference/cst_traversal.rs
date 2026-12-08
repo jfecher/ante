@@ -1203,6 +1203,11 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let member = member_access.member;
         let member_name = self.member_name(member_access).clone();
 
+        // The parser already reported a member access whose name is missing
+        if member_name.is_empty() {
+            return Type::ERROR;
+        }
+
         let mut method_generics = None;
         let fields = self.get_field_types_and_method_generics(&struct_type, None, &mut method_generics);
         if let Some((field, field_index)) = fields.get(&member_name) {

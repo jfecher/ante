@@ -4,7 +4,7 @@ use ante::{incremental::Db, name_resolution::namespace::SourceFileId};
 
 use dashmap::DashMap;
 use ropey::Rope;
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, RwLockReadGuard};
 use tower_lsp::{jsonrpc, jsonrpc::Result, lsp_types::*, Client, LanguageServer, LspService, Server};
 
 mod auto_import;
@@ -24,7 +24,10 @@ use completion::completions_at;
 use definition::definition_at;
 use diagnostics::{init_db, rope_for_file, CrateRoots, DiagnosticsWorker, DirtyDocs};
 use hover::hover_at;
-use util::{byte_range_to_lsp_range, identifier_prefix_before, lsp_range_to_rope_range, position_to_byte_offset};
+use util::{
+    byte_range_to_lsp_range, identifier_prefix_before, lsp_range_to_rope_range, position_to_byte_offset,
+    qualifier_before,
+};
 
 struct Backend {
     client: Client,
@@ -86,7 +89,7 @@ impl LanguageServer for Backend {
                 definition_provider: Some(OneOf::Left(true)),
                 completion_provider: Some(CompletionOptions {
                     resolve_provider: Some(false),
-                    trigger_characters: None,
+                    trigger_characters: Some(vec![".".to_string()]),
                     all_commit_characters: None,
                     work_done_progress_options: Default::default(),
                     completion_item: None,
@@ -222,7 +225,13 @@ impl LanguageServer for Backend {
         };
 
         let prefix = identifier_prefix_before(&ctx.rope, ctx.byte_offset);
-        let compiler = self.compiler.read().await;
+        // Members after a dot are found in the parsed document, which the diagnostics
+        // worker only updates once typing pauses.
+        let compiler = if qualifier_before(&ctx.rope, ctx.byte_offset).is_some() {
+            self.compiler_with_document(&ctx).await
+        } else {
+            self.compiler.read().await
+        };
         let items = completions_at(&compiler, ctx.file_id, ctx.byte_offset, &ctx.rope, &prefix);
         // incomplete so we can add out-of-scope items when the input is closer to their name
         // instead of adding every item in every library all the time.
@@ -435,6 +444,14 @@ impl Backend {
         let file_id = diagnostics::file_id_for_path(roots, &path);
 
         Some(RequestContext { uri, rope, byte_offset, file_id })
+    }
+
+    async fn compiler_with_document(&self, ctx: &RequestContext) -> RwLockReadGuard<'_, Db> {
+        let mut compiler = self.compiler.write().await;
+        if let (Some(roots), Ok(path)) = (self.crate_roots.get(), ctx.uri.to_file_path()) {
+            diagnostics::set_file_content(&mut compiler, roots, &path, &ctx.rope);
+        }
+        compiler.downgrade()
     }
 }
 

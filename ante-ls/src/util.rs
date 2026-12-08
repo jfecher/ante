@@ -1,3 +1,5 @@
+use ante::incremental::Db;
+use ante::type_inference::dependency_graph::TypeCheckResult;
 use ante::type_inference::types::{PrimitiveType, Type};
 use ropey::Rope;
 use tower_lsp::lsp_types::*;
@@ -76,17 +78,56 @@ pub fn is_internal_only_type(typ: &Type) -> bool {
     matches!(typ, Type::Primitive(PrimitiveType::Error | PrimitiveType::NoClosureEnv))
 }
 
+pub fn typed_name(tc: &TypeCheckResult, compiler: &Db, name: &str, typ: &Type) -> Option<String> {
+    let typ = typ.follow(&tc.bindings);
+    if is_internal_only_type(typ) {
+        return None;
+    }
+    let type_str = typ.to_string(&tc.bindings, &tc.result.context, compiler);
+    Some(format!("{name} : {type_str}"))
+}
+
 /// Walk backward from `byte_offset` through any identifier characters and return that prefix.
 /// Empty if the cursor isn't adjacent to an identifier.
 pub fn identifier_prefix_before(rope: &Rope, byte_offset: usize) -> String {
-    let byte_offset = byte_offset.min(rope.len_bytes());
-    let char_idx = rope.byte_to_char(byte_offset);
-    let mut chars = rope.chars_at(char_idx);
+    identifier_before(&mut chars_before(rope, byte_offset))
+}
+
+/// The dotted path before the identifier at the cursor, which is `["Std", "IO"]` for `Std.IO.re|`.
+/// This is None if no dot precedes that identifier, and empty when the dot follows
+/// something other than a plain path as in `xs.[0].|`.
+pub fn qualifier_before(rope: &Rope, byte_offset: usize) -> Option<Vec<String>> {
+    let mut chars = chars_before(rope, byte_offset);
+    identifier_before(&mut chars);
+
+    let mut path = Vec::new();
+    while chars.prev() == Some('.') {
+        let name = identifier_before(&mut chars);
+        if name.is_empty() {
+            // `..` is a range rather than a member access
+            if chars.prev() != Some('.') {
+                return Some(Vec::new());
+            }
+            break;
+        }
+        path.push(name);
+    }
+    path.reverse();
+    (!path.is_empty()).then_some(path)
+}
+
+fn chars_before(rope: &Rope, byte_offset: usize) -> ropey::iter::Chars<'_> {
+    rope.chars_at(rope.byte_to_char(byte_offset.min(rope.len_bytes())))
+}
+
+/// Walk backward through any identifier characters, stopping in front of the first other character
+fn identifier_before(chars: &mut ropey::iter::Chars) -> String {
     let mut collected: Vec<char> = Vec::new();
     while let Some(c) = chars.prev() {
         if c.is_alphanumeric() || c == '_' {
             collected.push(c);
         } else {
+            chars.next();
             break;
         }
     }
@@ -99,4 +140,30 @@ pub fn format_doc_comments(comments: &[String]) -> Option<Documentation> {
         return None;
     }
     Some(Documentation::MarkupContent(MarkupContent { kind: MarkupKind::Markdown, value: comments.join("\n") }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn qualifier(text: &str) -> Option<Vec<String>> {
+        qualifier_before(&Rope::from_str(text), text.len())
+    }
+
+    #[test]
+    fn qualifier_before_reads_the_path_in_front_of_a_dot() {
+        let path = |names: &[&str]| Some(names.iter().map(|name| name.to_string()).collect::<Vec<_>>());
+
+        assert_eq!(qualifier("x = Std.IO."), path(&["Std", "IO"]));
+        assert_eq!(qualifier("x = Std.IO.re"), path(&["Std", "IO"]));
+        assert_eq!(qualifier("p."), path(&["p"]));
+        assert_eq!(qualifier("0..Vec.le"), path(&["Vec"]));
+
+        assert_eq!(qualifier("xs.[0]."), path(&[]));
+        assert_eq!(qualifier("(f x).na"), path(&[]));
+
+        assert_eq!(qualifier("x = pri"), None);
+        assert_eq!(qualifier("1..n"), None);
+        assert_eq!(qualifier(""), None);
+    }
 }

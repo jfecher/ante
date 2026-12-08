@@ -2175,27 +2175,9 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             Type::UserDefined(origin) => {
                 if let Origin::TopLevelDefinition(id) = origin {
                     let arguments = generic_args.and_then(|args| self.with_method_generics(*id, args, false));
-                    let body = id.type_body(arguments.as_deref().or(generic_args), self.compiler);
+                    let fields = id.fields(arguments.as_deref().or(generic_args), self.compiler);
                     *method_generics = arguments;
-                    match body {
-                        TypeBody::Product { fields, .. } => {
-                            let fields = fields.into_iter().enumerate();
-                            return fields.map(|(i, (name, typ))| (name, (typ, i as u32))).collect();
-                        },
-                        TypeBody::Sum(variants) => {
-                            // Common fields from a `with` clause are the trailing `k` entries of every variant
-                            let k = id.common_field_count(self.compiler);
-                            if k > 0 && !variants.is_empty() {
-                                let (_, _, fields) = &variants[0];
-                                let start = fields.len() - k;
-                                return fields[start..]
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, (name, typ))| (name.clone(), (typ.clone(), i as u32)))
-                                    .collect();
-                            }
-                        },
-                    }
+                    return fields.into_iter().enumerate().map(|(i, (name, typ))| (name, (typ, i as u32))).collect();
                 }
                 BTreeMap::default()
             },

@@ -1898,9 +1898,7 @@ impl Type {
     }
 
     /// The top-level definition this type names, along with its arguments if it is applied
-    pub(crate) fn definition_head<'a>(
-        &'a self, bindings: &'a TypeBindings,
-    ) -> Option<(TopLevelName, Option<&'a [Type]>)> {
+    pub fn definition_head<'a>(&'a self, bindings: &'a TypeBindings) -> Option<(TopLevelName, Option<&'a [Type]>)> {
         match self.head_and_args(bindings) {
             (Type::UserDefined(Origin::TopLevelDefinition(name)), args) => Some((*name, args)),
             _ => None,

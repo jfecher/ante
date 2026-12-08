@@ -146,10 +146,11 @@ impl DirtyDocs {
     }
 }
 
-/// Single-flight diagnostics worker. All compiler content updates and `CheckAll` runs
-/// funnel through this one task, so each compile sees the freshest rope of every dirty
-/// document and diagnostics are always published in compile order - notification
-/// handlers themselves only mark documents dirty and return. Spawned in `initialize`.
+/// Single-flight diagnostics worker. All `CheckAll` runs funnel through this one task,
+/// so each compile sees the freshest rope of every dirty document and diagnostics are
+/// always published in compile order. Notification handlers themselves only mark
+/// documents dirty and return. Rename and completion after a dot also write document
+/// contents since they cannot wait for the debounce.
 pub struct DiagnosticsWorker {
     pub client: Client,
     pub document_map: Arc<DashMap<Url, Rope>>,

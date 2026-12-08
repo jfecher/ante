@@ -1427,25 +1427,30 @@ where
     if index + 1 >= components.len() {
         return None;
     }
+    resolve_qualifier(db, file, components[..=index].iter().map(|(name, _)| &**name))
+}
 
+pub fn resolve_qualifier<'a, Db>(
+    db: &Db, file: SourceFileId, names: impl IntoIterator<Item = &'a String>,
+) -> Option<Qualifier>
+where
+    Db: DbGet<GetCrateGraph> + DbGet<VisibleDefinitions> + DbGet<GetItem> + DbGet<ExportedTypes> + DbGet<Submodules>,
+{
+    let mut names = names.into_iter().peekable();
     let mut current = None;
-    let mut i = 0;
 
-    // The first component of a multi-component path may name a dependency crate.
+    // The first qualifier may name a dependency crate
     let crates = GetCrateGraph.get(db);
-    if let Some(local_crate) = crates.get(&CrateId::LOCAL) {
-        let dependency =
-            local_crate.dependencies.iter().copied().find(|dependency| *components[0].0 == crates[dependency].name);
-
-        if let Some(crate_id) = dependency {
-            current = Some(Qualifier::Crate(crate_id));
-            i = 1;
-        }
+    if let Some(local_crate) = crates.get(&CrateId::LOCAL)
+        && let Some(first) = names.peek()
+        && let Some(crate_id) = local_crate.dependencies.iter().copied().find(|id| **first == crates[id].name)
+    {
+        current = Some(Qualifier::Crate(crate_id));
+        names.next();
     }
 
-    while i <= index {
-        current = Some(resolve_qualifier_child(db, file, &components[i].0, current).ok()??);
-        i += 1;
+    for name in names {
+        current = Some(resolve_qualifier_child(db, file, name, current).ok()??);
     }
     current
 }

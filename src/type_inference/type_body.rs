@@ -122,6 +122,22 @@ impl TopLevelName {
         TypeBody::Product { type_name, fields }
     }
 
+    /// The fields a value of this type or variant has. A union only has the fields
+    /// its with clause adds to the end of every variant.
+    pub fn fields<Db>(self, arguments: Option<&[Type]>, compiler: &Db) -> Vec<(Name, Type)>
+    where
+        Db: DbGet<TypeCheck> + DbGet<GetItem>,
+    {
+        match self.type_body(arguments, compiler) {
+            TypeBody::Product { fields, .. } => fields,
+            TypeBody::Sum(variants) => {
+                let common = self.common_field_count(compiler);
+                let variant = variants.into_iter().next();
+                variant.map(|(_, _, mut fields)| fields.split_off(fields.len() - common)).unwrap_or_default()
+            },
+        }
+    }
+
     /// Number of `with`-clause common fields on the union type `self`
     pub fn common_field_count<Db: DbGet<GetItem>>(self, compiler: &Db) -> usize {
         let (item, _) = GetItem(self.top_level_item).get(compiler);

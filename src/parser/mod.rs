@@ -2245,7 +2245,14 @@ impl<'tokens> Parser<'tokens> {
                 Token::MemberAccess => {
                     result = self.with_expr_id_and_location(|this| {
                         this.advance();
-                        let member = this.parse_member_name_id()?;
+                        let member = this.parse_member_name_id().unwrap_or_else(|error| {
+                            // Keep the access with an empty name so the object is still checked
+                            this.report(error);
+                            let end = this.previous_token_span().end;
+                            let location = Span { start: end, end }.in_file(this.file_id);
+                            let name = this.static_name("");
+                            this.push_name(name, location)
+                        });
                         Ok(Expr::MemberAccess(MemberAccess { object: result, member }))
                     })?;
                 },

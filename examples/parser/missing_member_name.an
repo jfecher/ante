@@ -1,0 +1,22 @@
+type Point =
+    x: I32
+    y: I32
+
+first (p: ref Point): I32 =
+    a = p.
+    b = p.x + 1
+    a + b
+
+main () = ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/parser/missing_member_name.an:6:10
+// 5 | first (p: ref Point): I32 =
+// 6 |     a = p.	// error: Expected an identifier but found a newline
+//   |          ^
+// 7 |     b = p.x + 1
+// 
+// Found 1 error and 0 warnings
+
