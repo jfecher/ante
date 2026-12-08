@@ -33,8 +33,6 @@ from_parts (pointer: Ptr Char) (length: U32): String =
 
 len (s: ref String): U32 = s.length
 
-hex_digits = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F']
-
 // First 256 entries (byte classification)
 utf8d: Array 400 U8 = [
   0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 00..1f
@@ -214,30 +212,32 @@ bytes (s: String) = move fn () can Emit U8 ->
 chars (s: String) =
     bytes s |> map (fn b -> Char b)
 
-/// Emits each byte in this string
+/// Accesses the byte at the `i` index of this string. This is an unchecked version of `byte_at` and should be avoided unless you can verify that `i` does not go out of bounds. This can cause UB if the invariant was not followed.
 byte_at_unchecked (s: ref String) (i: U32): U8 =
     var data = transmute s.data : Usz
 
     ptr = data + Usz i
     deref_ptr <| transmute ptr : Ptr U8
 
-/// Emits each byte in this string
+/// Accesses the byte at the `i` index of this string. Panics if `i` is out of bounds. `byte_at_unchecked` is the unchecked version of this function
 byte_at (s: ref String) (i: U32): U8 can Panic =
     if (len s) <= i then
         panic ("index out of bounds for array: ${i}")
 
     byte_at_unchecked s i
 
+/// Accesses the character at the `i` index of this string. This is an unchecked version of `char_at` and should be avoided unless you can verify that `i` does not go out of bounds. This can cause UB if the invariant was not followed.
 char_at (s: ref String) (i: U32): Char can Panic =
     b = byte_at s i
     Char b
 
+/// Accesses the character at the `i` index of this string. Panics if `i` is out of bounds. `char_at_unchecked` is the unchecked version of this function
 char_at_unchecked (s: ref String) (i: U32): Char =
     b = byte_at_unchecked s i
     Char b
 
 replace (s: String) (target: String) (replacement: String) =
-    if (len target) == 1 and (len replacement) == 1 then 
+    if len target == 1 and len replacement == 1 then
         return chars s 
             |> map (fn character -> if character == char_at target 0 then char_at replacement 0 else character) 
             |> string_of
@@ -264,8 +264,7 @@ octal (var n: U64): String can Panic =
     string
 
 hex (var n: U64): String can Panic =
-    // FIXME: Using hex_digits directly copies onto the stack on each use
-    var table = hex_digits
+    var table = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F']
 
     var buffer = Vec.empty ()
 
@@ -274,7 +273,7 @@ hex (var n: U64): String can Panic =
 
     while n != 0 do
         digit = band n 15
-        hex_digit = (array_get_unchecked table (Usz digit)).*
+        hex_digit = array_get_unchecked table (Usz digit) |> copy
         push buffer hex_digit
         n := shr n 4
 
