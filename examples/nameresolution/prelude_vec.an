@@ -1,0 +1,4 @@
+empty_vec (): Vec I32 = Vec.empty ()
+of_vec (): Vec I32 can Panic = Vec.of [1i32, 2]
+
+// args: --check --no-color

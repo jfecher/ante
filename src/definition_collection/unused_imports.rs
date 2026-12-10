@@ -46,6 +46,10 @@ pub fn check_imports_impl(context: &CheckImports, db: &DbHandle) {
         }
 
         let visible_modules = &VisibleDefinitions(context.0).get(db).imported_modules;
+        if context.0 == SourceFileId::prelude() {
+            // Prelude module imports are implicitly visible to other files.
+            used_modules.extend(visible_modules.keys().cloned());
+        }
         for import in &parse.cst.imports {
             check_import(import, &used_items, &used_modules, visible_modules, db);
         }

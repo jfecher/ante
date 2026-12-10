@@ -6,7 +6,7 @@
 import Std.C.exit
 import Std.Fail.type, fail, try, on_fail, fail_if, or_panic, panic_on_fail, abort_on_fail
 import Std.Stream.type, impl, stream, Emit, emit, iter, map, filter, foldl, (for), (while), Loop, (break), (continue)
-import Std.Collections.Vec.type, impl
+import Std.Collections.Vec.module, type, impl
 import Std.String.type, append_string, clone_string, drop_string, eq_string, cmp_string
 import Std.Slice.impl
 import Std.Cast.type, impl, cast, TryCast, try_cast

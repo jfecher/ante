@@ -1485,7 +1485,19 @@ where
                 return Some(Qualifier::Module(module_id));
             }
 
-            let type_id = visible.definitions.get(name)?;
+            let definition = visible.definitions.get(name);
+            let prelude_file = SourceFileId::prelude();
+            if current_file != prelude_file {
+                let prelude = VisibleDefinitions(prelude_file).get(db);
+                // A Prelude module can share a name with a Prelude type. Local definitions still take precedence.
+                if let Some(&module_id) = prelude.imported_modules.get(name)
+                    && definition.is_none_or(|id| prelude.definitions.get(name) == Some(id))
+                {
+                    return Some(Qualifier::Module(module_id));
+                }
+            }
+
+            let type_id = definition?;
             let (item, _) = GetItem(type_id.top_level_item).get(db);
             matches!(&item.kind, TopLevelItemKind::TypeDefinition(_)).then_some(Qualifier::Type(*type_id))
         },
