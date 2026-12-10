@@ -1,0 +1,90 @@
+import Std.Mem.ref_to_ptr
+
+export OrdMap, empty, of, extend, len, is_empty, get, contains, insert, remove, clear,
+    keys, values, stream_ordmap, stream_ref_ordmap, drop_ordmap
+
+type OrdMap k v (c = _) =
+    cmp: Cmp k c
+    entries: Vec (k, v)
+
+empty () {cmp: Cmp k c}: OrdMap k v c = OrdMap cmp (Vec.empty ())
+
+of (pairs: s) {Stream s (k, v) e} {Cmp k c} {Drop k d} {Drop v d}: OrdMap k v c can Panic, e, d =
+    var map = empty ()
+    extend map pairs
+    map
+
+extend (map: mut OrdMap k v) (pairs: s) {Stream s (k, v) e} {Drop k d} {Drop v d}: Unit can Panic, e, d, Mutate 'map =
+    iter pairs fn (key, value) -> ignore (insert map key value)
+
+len (map: ref OrdMap k v): Usz = Vec.len map.entries
+
+is_empty (map: ref OrdMap k v): Bool = Vec.is_empty map.entries
+
+get (map: ref 'm OrdMap k v) (key: ref k): ref 'm.entries! v can Fail =
+    index, found = search map key
+    if not found then fail ()
+
+    entry = Vec.get_unchecked map.entries index
+    entry.second
+
+contains (map: ref OrdMap k v) (key: ref k): Bool =
+    _, found = search map key
+    found
+
+insert (map: mut OrdMap k v) (key: k) (value: v) {Drop k d}: Maybe v can Panic, d, Mutate 'map =
+    index, found = search map key
+    if found then
+        entry = Vec.get_unchecked map.entries index
+        previous = deref entry.second
+        ptr_store (ref_to_ptr entry.second) value
+        Some previous
+    else
+        Vec.insert map.entries index (key, value) ~> panic_on_fail
+        None
+
+remove (map: mut OrdMap k v) (key: ref k) {Drop k d}: Maybe v can Panic, d, Mutate 'map =
+    index, found = search map key
+    if not found then return None
+
+    old_key, value = Vec.remove_index map.entries index ~> panic_on_fail
+    drop old_key
+    Some value
+
+clear (map: mut OrdMap k v) {Drop k d} {Drop v d}: Unit can d, Mutate 'map =
+    Vec.clear map.entries
+
+keys (map: ref 'm OrdMap k v) = move fn () can Emit (ref 'm.entries!.first k) ->
+    for entry in map.entries do
+        emit entry.first
+
+values (map: ref 'm OrdMap k v) = move fn () can Emit (ref 'm.entries!.second v) ->
+    for entry in map.entries do
+        emit entry.second
+
+impl stream_ordmap: Stream (OrdMap k v) (k, v) pure with
+    stream map = iter map.entries emit
+
+impl stream_ref_ordmap: Stream (ref 'm OrdMap k v) (ref 'm.entries!.first k, ref 'm.entries!.second v) pure with
+    stream map =
+        for entry in map.entries do
+            emit (entry.first, entry.second)
+
+impl drop_ordmap {Drop k d} {Drop v d}: Drop (OrdMap k v c) d with
+    drop _ = ()
+
+search (map: ref OrdMap k v) (key: ref k): (Usz, Bool) =
+    var start = 0usz
+    var end = len map
+
+    while start < end do
+        middle = start + (end - start) / 2
+        entry = Vec.get_unchecked map.entries middle
+        if map.cmp.(<) entry.first key then
+            start := middle + 1
+        else if map.cmp.(<) key entry.first then
+            end := middle
+        else
+            return (middle, true)
+
+    (start, false)
