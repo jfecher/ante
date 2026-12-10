@@ -1,90 +1,257 @@
-import Std.Mem.ref_to_ptr
+import Std.C.malloc, free
+import Std.Mem.Type, forget, null, ref_to_ptr
 
 export OrdMap, empty, of, extend, len, is_empty, get, contains, insert, remove, clear,
     keys, values, stream_ordmap, stream_ref_ordmap, drop_ordmap
 
+/// An ordered map backed by an AVL tree.
+///
+/// The stored `Cmp` defines iteration order. Two keys are equivalent when neither
+/// compares less than the other. The comparator must define a consistent ordering.
+/// Lookup, insertion, and removal take O(log n) time.
 type OrdMap k v (c = _) =
     cmp: Cmp k c
-    entries: Vec (k, v)
+    root: Ptr (Node k v)
+    count: Usz
 
-empty () {cmp: Cmp k c}: OrdMap k v c = OrdMap cmp (Vec.empty ())
+/// Creates an empty collection with the given comparator without allocating.
+empty () {cmp: Cmp k c}: OrdMap k v c = OrdMap cmp (null ()) 0
 
+/// Builds a map from a stream of key-value pairs.
+/// For equivalent keys, keeps the first key and the last value.
 of (pairs: s) {Stream s (k, v) e} {Cmp k c} {Drop k d} {Drop v d}: OrdMap k v c can Panic, e, d =
     var map = empty ()
     extend map pairs
     map
 
+/// Inserts each key-value pair from the stream, replacing existing values
+/// when the keys compare equivalent.
 extend (map: mut OrdMap k v) (pairs: s) {Stream s (k, v) e} {Drop k d} {Drop v d}: Unit can Panic, e, d, Mutate 'map =
     iter pairs fn (key, value) -> ignore (insert map key value)
 
-len (map: ref OrdMap k v): Usz = Vec.len map.entries
+/// Returns the number of key-value pairs.
+len (map: ref OrdMap k v): Usz = map.count
 
-is_empty (map: ref OrdMap k v): Bool = Vec.is_empty map.entries
+/// Returns true if the collection has no entries.
+is_empty (map: ref OrdMap k v): Bool = map.count == 0
 
-get (map: ref 'm OrdMap k v) (key: ref k): ref 'm.entries! v can Fail =
-    index, found = search map key
-    if not found then fail ()
+/// Returns a reference to the value associated with `key`.
+/// Fails if the key is absent.
+get (map: ref 'm OrdMap k v) (key: ref k): ref 'm! v can Fail =
+    node = find map key
+    if node == null () then fail ()
 
-    entry = Vec.get_unchecked map.entries index
-    entry.second
+    entry = ptr_to_ref node
+    ptr_to_ref (ref_to_ptr entry.value)
 
-contains (map: ref OrdMap k v) (key: ref k): Bool =
-    _, found = search map key
-    found
+/// Returns true if the map contains a key equivalent to `key`.
+contains (map: ref OrdMap k v) (key: ref k): Bool = find map key != null ()
 
+/// Inserts a key-value pair. Returns `None` for a new key.
+/// For an equivalent key, keeps the stored key and returns the previous value.
 insert (map: mut OrdMap k v) (key: k) (value: v) {Drop k d}: Maybe v can Panic, d, Mutate 'map =
-    index, found = search map key
-    if found then
-        entry = Vec.get_unchecked map.entries index
-        previous = deref entry.second
-        ptr_store (ref_to_ptr entry.second) value
-        Some previous
-    else
-        Vec.insert map.entries index (key, value) ~> panic_on_fail
-        None
+    root, previous = insert_node map.root map.cmp key value
+    map.root := root
+    if previous is None then map.count += 1
 
-remove (map: mut OrdMap k v) (key: ref k) {Drop k d}: Maybe v can Panic, d, Mutate 'map =
-    index, found = search map key
-    if not found then return None
+    previous
 
-    old_key, value = Vec.remove_index map.entries index ~> panic_on_fail
-    drop old_key
-    Some value
+/// Removes the entry for `key` and returns its value.
+/// Returns `None` if the key is absent.
+remove (map: mut OrdMap k v) (key: ref k) {Drop k d}: Maybe v can d, Mutate 'map =
+    root, removed = remove_node map.root map.cmp key
+    map.root := root
+    if removed == null () then return None
 
+    map.count -= 1
+    entry = deref_ptr removed
+    free removed
+    drop entry.key
+    Some entry.value
+
+/// Drops all keys and values and empties the map.
 clear (map: mut OrdMap k v) {Drop k d} {Drop v d}: Unit can d, Mutate 'map =
-    Vec.clear map.entries
+    root = map.root
+    map.root := null ()
+    map.count := 0
+    drop_nodes root
 
-keys (map: ref 'm OrdMap k v) = move fn () can Emit (ref 'm.entries!.first k) ->
-    for entry in map.entries do
-        emit entry.first
+/// Returns a stream of borrowed keys in comparator order.
+keys (map: ref 'm OrdMap k v) = move fn () can Emit (ref 'm! k) ->
+    for node in (do stream_nodes map.root) do
+        entry = ptr_to_ref node
+        key: ref 'm! k = ptr_to_ref (ref_to_ptr entry.key)
+        emit key
 
-values (map: ref 'm OrdMap k v) = move fn () can Emit (ref 'm.entries!.second v) ->
-    for entry in map.entries do
-        emit entry.second
+/// Returns a stream of borrowed values in their keys' comparator order.
+values (map: ref 'm OrdMap k v) = move fn () can Emit (ref 'm! v) ->
+    for node in (do stream_nodes map.root) do
+        entry = ptr_to_ref node
+        value: ref 'm! v = ptr_to_ref (ref_to_ptr entry.value)
+        emit value
 
+/// Consumes the map and streams its owned pairs in key order.
 impl stream_ordmap: Stream (OrdMap k v) (k, v) pure with
-    stream map = iter map.entries emit
-
-impl stream_ref_ordmap: Stream (ref 'm OrdMap k v) (ref 'm.entries!.first k, ref 'm.entries!.second v) pure with
     stream map =
-        for entry in map.entries do
-            emit (entry.first, entry.second)
+        root = map.root
+        forget map
+        consume_nodes root
+
+/// Streams borrowed key-value pairs in key order.
+impl stream_ref_ordmap: Stream (ref 'm OrdMap k v) (ref 'm! k, ref 'm! v) pure with
+    stream map =
+        for node in (do stream_nodes map.root) do
+            entry = ptr_to_ref node
+            key: ref 'm! k = ptr_to_ref (ref_to_ptr entry.key)
+            value: ref 'm! v = ptr_to_ref (ref_to_ptr entry.value)
+            emit (key, value)
 
 impl drop_ordmap {Drop k d} {Drop v d}: Drop (OrdMap k v c) d with
-    drop _ = ()
+    drop map = drop_nodes map.root
 
-search (map: ref OrdMap k v) (key: ref k): (Usz, Bool) =
-    var start = 0usz
-    var end = len map
+type Node k v =
+    key: k
+    value: v
+    left: Ptr (Node k v)
+    right: Ptr (Node k v)
+    height: I32
 
-    while start < end do
-        middle = start + (end - start) / 2
-        entry = Vec.get_unchecked map.entries middle
-        if map.cmp.(<) entry.first key then
-            start := middle + 1
-        else if map.cmp.(<) key entry.first then
-            end := middle
+find (map: ref OrdMap k v) (key: ref k): Ptr (Node k v) =
+    var node = map.root
+    while node != null () do
+        entry = ptr_to_ref node
+        if map.cmp.(<) key entry.key then
+            node := entry.left
+        else if map.cmp.(<) entry.key key then
+            node := entry.right
         else
-            return (middle, true)
+            return node
 
-    (start, false)
+    node
+
+insert_node (node: Ptr (Node k v)) (cmp: Cmp k c) (key: k) (value: v) {Drop k d}: (Ptr (Node k v), Maybe v) can Panic, d =
+    if node == null () then
+        new_node = malloc (size_of (MkType: Type (Node k v)))
+        if new_node == null () then panic "Ran out of memory while inserting into OrdMap"
+
+        ptr_store new_node (Node key value (null ()) (null ()) 1)
+        return (new_node, None)
+
+    entry = ptr_to_ref node
+    if cmp.(<) key entry.key then
+        left, previous = insert_node entry.left cmp key value
+        ptr_store (ref_to_ptr entry.left) left
+        (balance node, previous)
+    else if cmp.(<) entry.key key then
+        right, previous = insert_node entry.right cmp key value
+        ptr_store (ref_to_ptr entry.right) right
+        (balance node, previous)
+    else
+        previous = deref entry.value
+        ptr_store (ref_to_ptr entry.value) value
+        (node, Some previous)
+
+remove_node (node: Ptr (Node k v)) (cmp: Cmp k c) (key: ref k): (Ptr (Node k v), Ptr (Node k v)) =
+    if node == null () then return (node, node)
+
+    entry = ptr_to_ref node
+    if cmp.(<) key entry.key then
+        left, removed = remove_node entry.left cmp key
+        ptr_store (ref_to_ptr entry.left) left
+        return (balance node, removed)
+
+    if cmp.(<) entry.key key then
+        right, removed = remove_node entry.right cmp key
+        ptr_store (ref_to_ptr entry.right) right
+        return (balance node, removed)
+
+    if entry.left == null () then return (entry.right, node)
+    if entry.right == null () then return (entry.left, node)
+
+    right, successor = detach_min entry.right
+    replacement = ptr_to_ref successor
+    ptr_store (ref_to_ptr replacement.left) entry.left
+    ptr_store (ref_to_ptr replacement.right) right
+    (balance successor, node)
+
+detach_min (node: Ptr (Node k v)): (Ptr (Node k v), Ptr (Node k v)) =
+    entry = ptr_to_ref node
+    if entry.left == null () then return (entry.right, node)
+
+    left, smallest = detach_min entry.left
+    ptr_store (ref_to_ptr entry.left) left
+    (balance node, smallest)
+
+height (node: Ptr (Node k v)): I32 =
+    if node == null () then 0 else (ptr_to_ref node).height
+
+update_height (node: Ptr (Node k v)): Unit =
+    entry = ptr_to_ref node
+    ptr_store (ref_to_ptr entry.height) ((max (height entry.left) (height entry.right)).* + 1)
+
+balance (node: Ptr (Node k v)): Ptr (Node k v) =
+    entry = ptr_to_ref node
+    left_height = height entry.left
+    right_height = height entry.right
+
+    if left_height > right_height + 1 then
+        left = ptr_to_ref entry.left
+        if height left.right > height left.left then
+            ptr_store (ref_to_ptr entry.left) (rotate_left entry.left)
+        return rotate_right node
+
+    if right_height > left_height + 1 then
+        right = ptr_to_ref entry.right
+        if height right.left > height right.right then
+            ptr_store (ref_to_ptr entry.right) (rotate_right entry.right)
+        return rotate_left node
+
+    update_height node
+    node
+
+rotate_left (node: Ptr (Node k v)): Ptr (Node k v) =
+    entry = ptr_to_ref node
+    pivot = entry.right
+    next = ptr_to_ref pivot
+    ptr_store (ref_to_ptr entry.right) next.left
+    ptr_store (ref_to_ptr next.left) node
+    update_height node
+    update_height pivot
+    pivot
+
+rotate_right (node: Ptr (Node k v)): Ptr (Node k v) =
+    entry = ptr_to_ref node
+    pivot = entry.left
+    next = ptr_to_ref pivot
+    ptr_store (ref_to_ptr entry.left) next.right
+    ptr_store (ref_to_ptr next.right) node
+    update_height node
+    update_height pivot
+    pivot
+
+stream_nodes (node: Ptr (Node k v)): Unit can Emit (Ptr (Node k v)) =
+    if node == null () then return ()
+
+    entry = ptr_to_ref node
+    stream_nodes entry.left
+    emit node
+    stream_nodes entry.right
+
+consume_nodes (node: Ptr (Node k v)): Unit can Emit (k, v) =
+    if node == null () then return ()
+
+    entry = deref_ptr node
+    free node
+    consume_nodes entry.left
+    emit (entry.key, entry.value)
+    consume_nodes entry.right
+
+drop_nodes (node: Ptr (Node k v)) {Drop k d} {Drop v d}: Unit can d =
+    if node == null () then return ()
+
+    entry = deref_ptr node
+    free node
+    drop_nodes entry.left
+    drop_nodes entry.right
+    drop entry.key
+    drop entry.value
