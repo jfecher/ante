@@ -1,0 +1,60 @@
+import Std.Collections.OrdMap.module, type, impl
+
+export OrdSet, empty, of, extend, len, is_empty, contains, insert, remove, clear,
+    keys, stream_ordset, stream_ref_ordset, drop_ordset
+
+/// An ordered set of unique elements.
+///
+/// Elements are equivalent when neither compares less than the other under
+/// the stored `Cmp`. Membership checks, insertion, and removal take O(log n) time.
+type OrdSet k (c = _) =
+    inner: OrdMap k Unit c
+
+/// Creates an empty collection with the given comparator without allocating.
+empty () {Cmp k c}: OrdSet k c = OrdSet (OrdMap.empty ())
+
+/// Builds a set from a stream, keeping the first of any equivalent elements.
+of (items: s) {Stream s k e} {Cmp k c} {Drop k d}: OrdSet k c can Panic, e, d =
+    var set = empty ()
+    extend set items
+    set
+
+/// Adds elements from the stream, keeping the stored element on a match.
+extend (set: mut OrdSet k) (items: s) {Stream s k e} {Drop k d}: Unit can Panic, e, d, Mutate 'set =
+    iter items fn key -> ignore (insert set key)
+
+/// Returns the number of distinct elements.
+len (set: ref OrdSet k): Usz = OrdMap.len set.inner
+
+/// Returns true if the collection has no entries.
+is_empty (set: ref OrdSet k): Bool = OrdMap.is_empty set.inner
+
+/// Returns true if the set contains an element equivalent to `key`.
+contains (set: ref OrdSet k) (key: ref k): Bool = OrdMap.contains set.inner key
+
+/// Returns true if the element was inserted. If an equivalent element is
+/// already present, keeps it and returns false.
+insert (set: mut OrdSet k) (key: k) {Drop k d}: Bool can Panic, d, Mutate 'set =
+    OrdMap.insert set.inner key () is None
+
+/// Removes the element equivalent to `key` and returns whether it was present.
+remove (set: mut OrdSet k) (key: ref k) {Drop k d}: Bool can Panic, d, Mutate 'set =
+    OrdMap.remove set.inner key is Some _
+
+/// Drops all elements and empties the set.
+clear (set: mut OrdSet k) {Drop k d}: Unit can d, Mutate 'set =
+    OrdMap.clear set.inner
+
+/// Returns a stream of borrowed elements in comparator order.
+keys (set: ref OrdSet k) = OrdMap.keys set.inner
+
+/// Consumes the set and streams its owned elements in comparator order.
+impl stream_ordset: Stream (OrdSet k) k pure with
+    stream set = iter set.inner fn (key, _) -> emit key
+
+/// Streams borrowed elements in comparator order.
+impl stream_ref_ordset: Stream (ref 's OrdSet k) (ref 's.inner! k) pure with
+    stream set = iter (keys set) emit
+
+impl drop_ordset {Drop k d}: Drop (OrdSet k c) d with
+    drop _ = ()
