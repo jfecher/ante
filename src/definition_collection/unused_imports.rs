@@ -43,6 +43,7 @@ pub fn check_imports_impl(context: &CheckImports, db: &DbHandle) {
             let types = ExportedTypes(context.0).get(db);
             let names = exported.definitions.values().chain(members).chain(types.values());
             used_items.extend(names.map(|name| name.top_level_item));
+            used_modules.extend(exported.imported_modules.keys().cloned());
         }
 
         let visible_modules = &VisibleDefinitions(context.0).get(db).imported_modules;

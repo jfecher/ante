@@ -1,0 +1,6 @@
+import Std.Collections.HashSet.module
+
+// This is imported by examples/nameresolution/module_reexport.an
+export HashSet
+
+// args: --check --no-color
