@@ -82,6 +82,8 @@ pub enum Diagnostic {
     UnknownImportFile {
         crate_name: String,
         module_name: Arc<PathBuf>,
+        /// A corrected import to suggest, e.g. `import Std.Collections.Vec.module, impl`
+        suggestion: Option<String>,
         location: Location,
     },
     AmbiguousModule {
@@ -688,7 +690,7 @@ impl Diagnostic {
             Diagnostic::UnusedImport { name, location: _ } => {
                 format!("Unused import `{name}`")
             },
-            Diagnostic::UnknownImportFile { crate_name, module_name, location: _ } => {
+            Diagnostic::UnknownImportFile { crate_name, module_name, .. } => {
                 if module_name.display().to_string().is_empty() {
                     format!("Could not find crate `{crate_name}`")
                 } else {
@@ -1285,6 +1287,9 @@ impl Diagnostic {
                     },
                 };
                 Some((&suggestions[0].location, message))
+            },
+            Diagnostic::UnknownImportFile { suggestion: Some(suggestion), location, .. } => {
+                Some((location, format!("did you mean `{suggestion}`?")))
             },
             Diagnostic::HandlerDuplicateMethod { name, first_location, .. } => {
                 let message = format!("{} was previously handled here", color_name(name));

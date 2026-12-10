@@ -15,7 +15,9 @@ use crate::{
     parser::{
         ParseResult,
         context::TopLevelContext,
-        cst::{Import, ItemName, Literal, Name, Pattern, TopLevelItemKind, TypeDefinition, TypeDefinitionBody},
+        cst::{
+            Import, ImportItem, ItemName, Literal, Name, Pattern, TopLevelItemKind, TypeDefinition, TypeDefinitionBody,
+        },
         ids::{NameId, PatternId, TopLevelId, TopLevelName},
     },
     type_inference::kinds::Kind,
@@ -190,10 +192,33 @@ fn is_implicit(name: TopLevelName, db: &DbHandle) -> bool {
     IsImplicitItem(name.top_level_item).get(db)
 }
 
-fn push_no_such_file_error(import: &Import, location: Location, db: &DbHandle) {
+fn push_no_such_file_error(import: &Import, location: Location, suggestion: Option<String>, db: &DbHandle) {
     let module_name = import.module_path.clone();
     let crate_name = import.crate_name.clone();
-    db.accumulate(Diagnostic::UnknownImportFile { crate_name, module_name, location })
+    db.accumulate(Diagnostic::UnknownImportFile { crate_name, module_name, suggestion, location })
+}
+
+/// In `import Std.Collections.Vec, push, impl`, `impl` needs a file module to import from but
+/// `Std.Collections` is a directory. If exactly one imported name is a file module, the other items
+/// were most likely meant to be imported from it, so suggest `import Std.Collections.Vec.module, push, impl`.
+fn module_import_suggestion(import: &Import, db: &DbHandle) -> Option<String> {
+    let mut modules = import
+        .names()
+        .map(|(name, _)| name)
+        .filter(|name| get_file_id(&import.crate_name, &import.module_path.join(name.as_str()), db).is_some());
+    let module_name = modules.next()?;
+    if modules.next().is_some() {
+        return None;
+    }
+    // Keep the other items, which would now be imported from the module
+    let rest = import.items.iter().filter(|(item, _)| match item {
+        ImportItem::Name(name) => name != module_name,
+        ImportItem::Module => false,
+        ImportItem::Type | ImportItem::Impl => true,
+    });
+    let items = rest.map(|(item, _)| format!(", {item}")).collect::<String>();
+    let module = crate::paths::dotted_module_path(&import.crate_name, &import.module_path.join(module_name.as_str()));
+    Some(format!("import {module}.module{items}"))
 }
 
 fn push_ambiguous_module_error(
@@ -220,13 +245,13 @@ fn get_file_id(target_crate_name: &str, module_path: &Path, db: &DbHandle) -> Op
 fn resolve_submodule_imports(import: &Import, visible: &mut VisibleDefinitionsResult, db: &DbHandle) {
     let crates = GetCrateGraph.get(db);
     let Some(crate_) = crates.values().find(|c| c.name == import.crate_name) else {
-        push_no_such_file_error(import, import.location.clone(), db);
+        push_no_such_file_error(import, import.location.clone(), None, db);
         return;
     };
 
     // `type` and `impl` both need a file module to import from
     if let Some(location) = import.type_item().or(import.impl_item()) {
-        push_no_such_file_error(import, location.clone(), db);
+        push_no_such_file_error(import, location.clone(), module_import_suggestion(import, db), db);
     }
 
     // `module` may still name a directory
@@ -238,7 +263,7 @@ fn resolve_submodule_imports(import: &Import, visible: &mut VisibleDefinitionsRe
             (Some(ModuleFile::Ambiguous(files)), _) => {
                 push_ambiguous_module_error(import, &import.module_path, files, location.clone(), db)
             },
-            _ => push_no_such_file_error(import, location.clone(), db),
+            _ => push_no_such_file_error(import, location.clone(), None, db),
         }
     }
 
@@ -251,7 +276,7 @@ fn resolve_submodule_imports(import: &Import, visible: &mut VisibleDefinitionsRe
             Some(ModuleFile::Ambiguous(files)) => {
                 push_ambiguous_module_error(import, &child, files, item_location.clone(), db)
             },
-            None => push_no_such_file_error(import, item_location.clone(), db),
+            None => push_no_such_file_error(import, item_location.clone(), None, db),
         }
     }
 }
