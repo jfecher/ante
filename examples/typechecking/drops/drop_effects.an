@@ -53,7 +53,7 @@ main () = ()
 // 
 // examples/typechecking/drops/drop_effects.an:21:15
 // 20 | pass_inferred () =
-//    |     // error: Argument 1 has type fn Unit -> Unit can Print but fn Unit -> Unit is pure was expected
+//    |     // error: Argument 1 can perform Print but no effects are allowed here
 // 21 |     only_pure inferred
 //    |               ^^^^^^^^
 // 

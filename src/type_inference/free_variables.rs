@@ -12,7 +12,6 @@ use crate::{
     shared_arc::Shared,
     type_inference::{
         TypeChecker,
-        errors::TypeErrorKind,
         fresh_expr::ExtendedTopLevelContext,
         types::{PrimitiveType, Type},
     },
@@ -64,7 +63,7 @@ impl TypeChecker<'_, '_> {
         // we leave its environment to [Self::bind_handle_environment]
         if !is_handle_lambda {
             let env_type = self.environment_type(id, &context.free_vars, is_move, &moved);
-            self.unify(&env_type, expected_environment_type, TypeErrorKind::ClosureEnv, id);
+            self.unify_environment(&env_type, expected_environment_type, id);
         }
 
         // Only a closure which owns some of its captures can move them. Whether it does is left
@@ -183,7 +182,7 @@ impl TypeChecker<'_, '_> {
         let is_move = context.is_move_closure(id);
         let Some(Type::Function(function)) = self.expr_types.get(&id).cloned() else { return };
         let env_type = self.environment_type(id, &free_vars, is_move, &BTreeSet::new());
-        self.unify(&env_type, &function.environment, TypeErrorKind::ClosureEnv, id);
+        self.unify_environment(&env_type, &function.environment, id);
     }
 
     /// True if `typ` is the type of a number literal that hasn't been resolved to a number type yet

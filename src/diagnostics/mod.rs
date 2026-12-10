@@ -21,7 +21,10 @@ use crate::{
         token::{Integer, IntegerKind, LexerError, LexerWarning, Token, lookup_keyword},
     },
     parser::cst::Name,
-    type_inference::{errors::TypeErrorKind, kinds::Kind},
+    type_inference::{
+        errors::{FunctionPart, TypeErrorKind, requires_ambient_effect},
+        kinds::Kind,
+    },
 };
 
 mod location;
@@ -182,7 +185,21 @@ pub enum Diagnostic {
         function_environments_differ: bool,
         location: Location,
     },
+    /// A function's `actual` type for one `part` of it differs from the `expected` type of that part.
+    /// `kind` is the kind of type error the function as a whole would otherwise cause.
+    FunctionTypeError {
+        part: FunctionPart,
+        actual: String,
+        expected: String,
+        kind: TypeErrorKind,
+        location: Location,
+    },
     FunctionArgCountMismatch {
+        actual: usize,
+        expected: usize,
+        location: Location,
+    },
+    FunctionParameterCountMismatch {
         actual: usize,
         expected: usize,
         location: Location,
@@ -720,9 +737,16 @@ impl Diagnostic {
             Diagnostic::TypeError { actual, expected, kind, function_environments_differ: _, location: _ } => {
                 kind.message(actual, expected)
             },
+            Diagnostic::FunctionTypeError { part, actual, expected, kind, location: _ } => {
+                part.message(*kind, actual, expected)
+            },
             Diagnostic::FunctionArgCountMismatch { actual, expected, location: _ } => {
                 let s = if *expected == 1 { "" } else { "s" };
                 format!("Expected {expected} argument{s} but found {actual}")
+            },
+            Diagnostic::FunctionParameterCountMismatch { actual, expected, location: _ } => {
+                let s = if *expected == 1 { "" } else { "s" };
+                format!("Expected {expected} parameter{s} but found {actual}")
             },
             Diagnostic::NoSuchFieldForType { name, typ, location: _ } => {
                 format!("{} has no field named `{name}`", color_type(typ))
@@ -1122,7 +1146,9 @@ impl Diagnostic {
             | Diagnostic::LiteralUsedAsName { location }
             | Diagnostic::UnexpectedNameKind { location, .. }
             | Diagnostic::TypeError { location, .. }
+            | Diagnostic::FunctionTypeError { location, .. }
             | Diagnostic::FunctionArgCountMismatch { location, .. }
+            | Diagnostic::FunctionParameterCountMismatch { location, .. }
             | Diagnostic::NoSuchFieldForType { location, .. }
             | Diagnostic::ConstructorMissingFields { location, .. }
             | Diagnostic::ConstructorNotAStruct { location, .. }
@@ -1246,7 +1272,19 @@ impl Diagnostic {
                 Some((body_location, format!("this is where the {kind} body ends")))
             },
             Diagnostic::TypeError { function_environments_differ: true, location, .. } => {
-                Some((location, "Separate closures are not equal because they may capture different data".to_string()))
+                Some((location, SEPARATE_CLOSURES_NOTE.to_string()))
+            },
+            Diagnostic::FunctionTypeError { part, actual, expected, location, .. }
+                if part.is_between_closures(actual, expected) =>
+            {
+                Some((location, SEPARATE_CLOSURES_NOTE.to_string()))
+            },
+            Diagnostic::TypeError { kind: TypeErrorKind::Effects, actual, expected, location, .. }
+            | Diagnostic::FunctionTypeError { part: FunctionPart::Effects, actual, expected, location, .. }
+                if requires_ambient_effect(actual, expected) =>
+            {
+                let message = "Ambient effects come from a function type written without a `can` or `pure` clause";
+                Some((location, message.to_string()))
             },
             Diagnostic::RecursiveType { typ: _, location } => Some((
                 location,
@@ -1399,6 +1437,8 @@ fn span_to_columns(span: Span, line_len: usize) -> (usize, usize) {
     let len = (span.end.byte_index - span.start.byte_index).min(line_len - start);
     (start, start + len)
 }
+
+const SEPARATE_CLOSURES_NOTE: &str = "Separate closures are not equal because they may capture different data";
 
 const KEYWORD_COLOR: Color = Color::Cyan;
 const TYPE_COLOR: Color = Color::Blue;

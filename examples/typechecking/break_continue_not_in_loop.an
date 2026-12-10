@@ -18,7 +18,8 @@ main () = ()
 // expected stderr:
 // examples/typechecking/break_continue_not_in_loop.an:3:25
 // 2 | // unhandled effects like any other
-// 3 | break_at_top (): Unit = break	// error: This can perform Loop but only pure is allowed here
+//   | // error: This can perform Loop but no effects are allowed here
+// 3 | break_at_top (): Unit = break
 //   |                         ^^^^^
 // 
 // examples/typechecking/break_continue_not_in_loop.an:5:38

@@ -1054,21 +1054,20 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     }
 
     fn infer_lambda(&mut self, lambda: &cst::Lambda, expected: &Type, expr: ExprId, self_name: Option<NameId>) -> Type {
-        let function_type = match self.follow_type(expected) {
-            Type::Function(function_type) => function_type.clone(),
+        let (function_type, function_expected) = match self.follow_type(expected) {
+            Type::Function(function_type) => (function_type.clone(), true),
             _ => {
                 let parameters = mapvec(&lambda.parameters, |param| {
                     types::ParameterType::new(self.next_type_variable(), param.is_implicit)
                 });
-                let expected_parameter_count = parameters.len();
                 let environment = self.next_type_variable();
                 let return_type = self.next_type_variable();
                 let effects = self.effects_from_lambda_clause(lambda);
                 let once = self.next_once_variable();
                 let new_type = Shared::new(FunctionType { once, parameters, environment, return_type, effects });
                 let function_type = Type::Function(new_type.clone());
-                self.unify(expected, &function_type, TypeErrorKind::Lambda { expected_parameter_count }, expr);
-                new_type
+                let function_expected = self.unify(expected, &function_type, TypeErrorKind::Lambda, expr);
+                (new_type, function_expected)
             },
         };
 
@@ -1176,7 +1175,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             self.check_for_closure(expr, &function_type.environment, self_name, lambda.is_move, &[]);
         }
 
-        Type::Function(function_type)
+        // A function where none is expected is itself an error so that no further errors are issued for it
+        if function_expected { Type::Function(function_type) } else { Type::ERROR }
     }
 
     /// Check a function's parameter count using the given parameter types as the expected count.
@@ -1185,7 +1185,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         &mut self, parameters: &Vec<types::ParameterType>, actual_count: usize, expr: ExprId,
     ) {
         if actual_count != parameters.len() {
-            self.compiler.accumulate(Diagnostic::FunctionArgCountMismatch {
+            self.compiler.accumulate(Diagnostic::FunctionParameterCountMismatch {
                 actual: actual_count,
                 expected: parameters.len(),
                 location: self.current_context().expr_location(expr).clone(),

@@ -4,7 +4,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     diagnostics::Location,
     parser::ids::{ExprId, NameId, PathId, PatternId, TopLevelId},
-    type_inference::{TypeChecker, types::NO_CLOSURE_ENV_STRING},
+    type_inference::{
+        TypeChecker,
+        types::{FunctionType, NO_CLOSURE_ENV_STRING, ONCE_STRING, PURE_ROW_STRING, Type, UNKNOWN_TYPE_STRING},
+    },
 };
 
 /// Different kinds of type errors.
@@ -23,10 +26,8 @@ pub enum TypeErrorKind {
     MatchBranch,
     /// `if` is used without an `else` so it always returns Unit, but a non-Unit return was expected
     IfStatement,
-    /// `actual` Type of a lambda is not a function like expected
-    Lambda { expected_parameter_count: usize },
-    /// A closure's actual captured variables does not match its expected type
-    ClosureEnv,
+    /// A lambda is used where a type other than a function (actual) is expected
+    Lambda,
     /// A function call argument with the given 0-based index
     CallArgument { index: usize },
     /// The return type of a function call (actual) does not match the
@@ -80,22 +81,8 @@ impl TypeErrorKind {
             TypeErrorKind::IfStatement => {
                 format!("This `if` has no `else` so it always returns {actual}, but {expected} was expected instead")
             },
-            TypeErrorKind::Lambda { expected_parameter_count } => {
-                let s = if expected_parameter_count == 1 { "" } else { "s" };
-                format!("Expected a function with {expected_parameter_count} parameter{s}, but found {actual}")
-            },
-            TypeErrorKind::ClosureEnv => {
-                if expected_type == NO_CLOSURE_ENV_STRING {
-                    format!(
-                        "Expected a free function, but this closure captures variable(s) in the outer scope. The captured environment is of type {actual}"
-                    )
-                } else if actual_type == NO_CLOSURE_ENV_STRING {
-                    format!("Expected the closure environment {expected}, but the actual environment was empty")
-                } else {
-                    format!(
-                        "Expected the closure environment {expected}, but the actual environment was of type {actual}"
-                    )
-                }
+            TypeErrorKind::Lambda => {
+                format!("This is a function but {} {actual} was expected", article(actual_type))
             },
             TypeErrorKind::CallArgument { index } => {
                 format!("Argument {} has type {actual} but {expected} was expected", index + 1)
@@ -116,7 +103,7 @@ impl TypeErrorKind {
                 format!("This pattern has type {actual} but the matched value has type {expected}")
             },
             TypeErrorKind::Callee => {
-                format!("This is called as if it were a {expected} but it has type {actual}")
+                format!("This is called as a function but it has type {actual}")
             },
             TypeErrorKind::FunctionBody => {
                 format!("The body of this function has type {actual} but it is expected to return {expected}")
@@ -131,13 +118,7 @@ impl TypeErrorKind {
                 format!("This handler pattern has type {expected} but the effect operation has type {actual}")
             },
             TypeErrorKind::Effects => {
-                if expected_type.is_empty() {
-                    format!("This can perform {actual} but no effects are allowed here")
-                } else if actual_type.is_empty() {
-                    format!("This performs no effects here, but {expected} is required")
-                } else {
-                    format!("This can perform {actual} but only {expected} is allowed here")
-                }
+                effects_message("This", actual_type, expected_type, format!("only {expected} is allowed here"))
             },
             TypeErrorKind::CompoundOperator => {
                 format!("This operator has type {actual} but its operands require it to have type {expected}")
@@ -152,6 +133,128 @@ impl TypeErrorKind {
                 format!("This array element has type {actual} but {expected} was expected")
             },
         }
+    }
+
+    /// How to refer to a function which caused a type error of this kind
+    fn function_subject(self) -> String {
+        match self {
+            TypeErrorKind::CallArgument { index } => format!("Argument {}", index + 1),
+            TypeErrorKind::CallReturn => "The function returned by this call".to_string(),
+            TypeErrorKind::MainFn => "main".purple().to_string(),
+            TypeErrorKind::Pattern => "This constructor".to_string(),
+            TypeErrorKind::EffectPattern => "This effect operation".to_string(),
+            TypeErrorKind::CompoundOperator => "This operator".to_string(),
+            _ => "This function".to_string(),
+        }
+    }
+
+    /// True if the expected function type of this kind of error is built from the arguments
+    /// written at a call or pattern, leaving the callee's own type to say how many it takes
+    pub(super) fn is_call(self) -> bool {
+        matches!(
+            self,
+            TypeErrorKind::Callee
+                | TypeErrorKind::Pattern
+                | TypeErrorKind::EffectPattern
+                | TypeErrorKind::CompoundOperator
+        )
+    }
+}
+
+/// A part of a function type which can differ from the same part of another
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
+pub enum FunctionPart {
+    /// The parameter with the given 0-based index
+    Parameter(usize),
+    Once,
+    Environment,
+    ReturnType,
+    Effects,
+}
+
+impl FunctionPart {
+    pub(super) fn of(self, function: &FunctionType) -> &Type {
+        match self {
+            FunctionPart::Parameter(index) => &function.parameters[index].typ,
+            FunctionPart::Once => &function.once,
+            FunctionPart::Environment => &function.environment,
+            FunctionPart::ReturnType => &function.return_type,
+            FunctionPart::Effects => &function.effects,
+        }
+    }
+
+    /// Describes a function whose `actual_type` for this part differs from the `expected_type`.
+    /// `kind` is the kind of type error the function as a whole would otherwise cause.
+    pub fn message(self, kind: TypeErrorKind, actual_type: &str, expected_type: &str) -> String {
+        let subject = kind.function_subject();
+        let actual = actual_type.blue();
+        let expected = expected_type.blue();
+        match self {
+            FunctionPart::Parameter(index) => {
+                format!("{subject}'s parameter {} has type {actual} but {expected} was expected", index + 1)
+            },
+            FunctionPart::Once => {
+                let once_fn = "once fn".cyan();
+                let fn_ = "fn".cyan();
+                if expected_type == ONCE_STRING {
+                    format!("{subject} is a {fn_} but a {once_fn} was expected")
+                } else {
+                    format!("{subject} is a {once_fn} but a {fn_}, which may be called more than once, was expected")
+                }
+            },
+            FunctionPart::Environment => {
+                if expected_type == NO_CLOSURE_ENV_STRING {
+                    format!("{subject} is a closure but it is expected to be a free function")
+                } else if actual_type == NO_CLOSURE_ENV_STRING {
+                    format!("{subject} is a free function but it is expected to be a closure")
+                } else {
+                    format!("{subject} is a different closure than the one expected")
+                }
+            },
+            FunctionPart::ReturnType => {
+                format!("{subject} returns {actual} but {} {expected} was expected", article(expected_type))
+            },
+            // Two rows can hold the same effects in different slots, so the expected row isn't described as a limit
+            FunctionPart::Effects => {
+                let expectation = format!("it is expected to perform {expected}");
+                effects_message(&subject, actual_type, expected_type, expectation)
+            },
+        }
+    }
+
+    /// True if this is a mismatch between the environments of two closures
+    pub fn is_between_closures(self, actual_type: &str, expected_type: &str) -> bool {
+        self == FunctionPart::Environment
+            && actual_type != NO_CLOSURE_ENV_STRING
+            && expected_type != NO_CLOSURE_ENV_STRING
+    }
+}
+
+/// Describes `subject` performing the effects `actual` where `expected` is required.
+/// `expectation` describes the expected effects when both rows name some.
+fn effects_message(subject: &str, actual: &str, expected: &str, expectation: String) -> String {
+    let performed = if actual == UNKNOWN_TYPE_STRING { "effects".normal() } else { actual.blue() };
+    match (actual, expected) {
+        (PURE_ROW_STRING, UNKNOWN_TYPE_STRING) => {
+            format!("{subject} performs no effects but an ambient effect is required")
+        },
+        (PURE_ROW_STRING, _) => format!("{subject} performs no effects but {} is required", expected.blue()),
+        (_, PURE_ROW_STRING) => format!("{subject} can perform {performed} but no effects are allowed here"),
+        (_, UNKNOWN_TYPE_STRING) => format!("{subject} can perform {performed} but that is not allowed here"),
+        _ => format!("{subject} can perform {performed} but {expectation}"),
+    }
+}
+
+/// True if a pure `actual` row was found where the `expected` row holds only ambient effects
+pub fn requires_ambient_effect(actual: &str, expected: &str) -> bool {
+    actual == PURE_ROW_STRING && expected == UNKNOWN_TYPE_STRING
+}
+
+/// The indefinite article for a type. A leading U is read as in Unit and U32.
+fn article(typ: &str) -> &'static str {
+    match typ.chars().next() {
+        Some('a' | 'e' | 'i' | 'o' | 'A' | 'E' | 'I' | 'O') => "an",
+        _ => "a",
     }
 }
 

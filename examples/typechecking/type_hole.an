@@ -69,8 +69,7 @@ impl drop_pair: Drop (Pair a b) pure with
 // 
 // examples/typechecking/type_hole.an:16:52
 // 15 | // A `=>` parameter's environment is rigid, so the body can't narrow it
-//    | // error: The body of this function has type fn I32 => I32 is pure but it is expected to return fn I32 -> I32 is pure
-//    | // note: Separate closures are not equal because they may capture different data
+//    | // error: This function is a closure but it is expected to be a free function
 // 16 | narrow (f: fn I32 => I32 is pure): fn I32 -> I32 = f
 //    |                                                    ^
 // 

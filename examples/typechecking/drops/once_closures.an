@@ -81,7 +81,7 @@ main () = ()
 // 15 |     f ()
 // 
 // examples/typechecking/drops/once_closures.an:17:16
-//    | // error: f goes out of scope without being moved, but its type fn Unit => Unit can _ does not implement Drop
+//    | // error: f goes out of scope without being moved, but its type fn Unit => Unit does not implement Drop
 //    | // note: A function is dropped by dropping what it captured. Name its environment and add a `Drop` constraint for it as in `(f: fn a [env] -> b) {Drop env e}`, or make it a `once fn` if it is called exactly once
 // 17 | never_dropped (f: fn Unit => Unit): Unit = f ()
 //    |                ^

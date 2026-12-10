@@ -140,13 +140,13 @@ main () = ()
 // 
 // examples/typechecking/resume_kinds.an:66:1
 // 65 |     handle
-// 66 |         use_both ()	// error: This can perform Other, _ but only pure is allowed here
+// 66 |         use_both ()	// error: This can perform Other but no effects are allowed here
 //    | ^^^^^^^^^^^^^^^^^^^
 // 67 |         Kept.Nothing
 // 
 // examples/typechecking/resume_kinds.an:74:1
 // 73 |         kept = handle
-//    |                 // error: This can perform Other, _ but only pure is allowed here
+//    |                 // error: This can perform Other but no effects are allowed here
 // 74 |                 use_both ()
 //    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 // 75 |                 Kept.Nothing
@@ -159,7 +159,7 @@ main () = ()
 // 
 // examples/typechecking/resume_kinds.an:83:1
 // 82 |         kept = handle
-//    |                 // error: This can perform Other, _ but only pure is allowed here
+//    |                 // error: This can perform Other but no effects are allowed here
 // 83 |                 use_both ()
 //    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 // 84 |                 Kept.Nothing

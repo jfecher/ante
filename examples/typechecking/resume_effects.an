@@ -23,7 +23,7 @@ hidden (): I64 can Fail =
 // expected stderr:
 // examples/typechecking/resume_effects.an:18:12
 // 17 | hidden (): I64 can Fail =
-// 18 |     handle asks ()	// error: This can perform Fail, _ but only _ is allowed here
+// 18 |     handle asks ()	// error: This can perform Fail but that is not allowed here
 //    |            ^^^^^^^
 // 19 |     | ask () -> call_pure fn () -> resume 1
 // 

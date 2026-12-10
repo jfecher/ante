@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use smallbitvec::SmallBitVec;
 
 use crate::{
-    diagnostics::Diagnostic,
+    diagnostics::{Diagnostic, Location},
     incremental::{
         self, AllDefinitions, DbHandle, Definitions, ExportedDefinitions, ExportedTypes, GetItem, Resolve,
         TargetPointerSize, TypeCheck, TypeCheckSCC,
@@ -31,7 +31,7 @@ use crate::{
     },
     shared_arc::Shared,
     type_inference::{
-        errors::{Locateable, TypeErrorKind},
+        errors::{FunctionPart, Locateable, TypeErrorKind},
         fresh_expr::ExtendedTopLevelContext,
         generics::Generic,
         implicits::ImplicitsContext,
@@ -999,9 +999,20 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
     /// Report that `actual` was found where `expected` was expected
     fn report_type_error(&self, actual: &Type, expected: &Type, kind: TypeErrorKind, locator: impl Locateable) {
+        let location = locator.locate(self);
+        if let (Type::Function(actual), Type::Function(expected)) =
+            (self.follow_type(actual), self.follow_type(expected))
+        {
+            if actual.parameters.len() != expected.parameters.len() {
+                return self.compiler.accumulate(parameter_count_mismatch(actual, expected, kind, location));
+            }
+            if let Some(part) = self.mismatched_function_part(actual, expected) {
+                return self.report_function_part(part, part.of(actual), part.of(expected), kind, location);
+            }
+        }
+
         let function_environments_differ = self.only_function_environments_differ(actual, expected);
         let (actual, expected) = self.type_pair_to_error_strings(actual, expected);
-        let location = locator.locate(self);
         self.compiler.accumulate(Diagnostic::TypeError {
             actual,
             expected,
@@ -1009,6 +1020,32 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             function_environments_differ,
             location,
         });
+    }
+
+    /// The first part of `actual` which is not a subtype of the same part of `expected`
+    fn mismatched_function_part(&self, actual: &FunctionType, expected: &FunctionType) -> Option<FunctionPart> {
+        let mut bindings = TypeBindings::default();
+        self.subtype_function_parts(actual, expected, Variance::Covariant, RowMode::Coercible, &mut bindings).err()
+    }
+
+    /// Report that a function's `actual` type for one part of it differs from the `expected` type of that part
+    fn report_function_part(
+        &self, part: FunctionPart, actual: &Type, expected: &Type, kind: TypeErrorKind, locator: impl Locateable,
+    ) {
+        let (actual, expected) = self.type_pair_to_error_strings(actual, expected);
+        let location = locator.locate(self);
+        self.compiler.accumulate(Diagnostic::FunctionTypeError { part, actual, expected, kind, location });
+    }
+
+    /// Unifies the environment a function captures with the one expected of it
+    fn unify_environment(&mut self, actual: &Type, expected: &Type, function: ExprId) {
+        match self.try_unify(actual, expected) {
+            Ok(bindings) => self.bindings.extend(bindings),
+            Err(()) => {
+                let kind = TypeErrorKind::General;
+                self.report_function_part(FunctionPart::Environment, actual, expected, kind, function);
+            },
+        }
     }
 
     /// Unifies `effects_var` with the ambient effect row, then re-canonicalizes it as the new ambient row.
@@ -1102,7 +1139,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 )
                 .hiding_environments();
             match omit {
-                true => printer.omitting_unknown_and_impl_args().to_string(),
+                true => printer.omitting_unknown_and_impl_args().hiding_unknown_effects().to_string(),
                 false => printer.numbering_elided_generics().to_string(),
             }
         };
@@ -1133,6 +1170,25 @@ impl Variance {
             Variance::Contravariant => Variance::Covariant,
             Variance::Invariant => Variance::Invariant,
         }
+    }
+}
+
+/// Describes two function types with different parameter counts. Implicit parameters are only
+/// counted when the explicit ones agree, since they are usually left for the compiler to fill in.
+fn parameter_count_mismatch(
+    actual: &FunctionType, expected: &FunctionType, kind: TypeErrorKind, location: Location,
+) -> Diagnostic {
+    let explicit =
+        |function: &FunctionType| function.parameters.iter().filter(|parameter| !parameter.is_implicit).count();
+    let (mut actual_count, mut expected_count) = (explicit(actual), explicit(expected));
+    if actual_count == expected_count {
+        (actual_count, expected_count) = (actual.parameters.len(), expected.parameters.len());
+    }
+
+    if kind.is_call() {
+        Diagnostic::FunctionArgCountMismatch { actual: expected_count, expected: actual_count, location }
+    } else {
+        Diagnostic::FunctionParameterCountMismatch { actual: actual_count, expected: expected_count, location }
     }
 }
 
@@ -1432,16 +1488,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 // resolves to
                 self.current_extended_context_mut().insert_function_coercion(expr, expected.clone());
             } else {
-                let (actual, expected) = self.type_pair_to_error_strings(actual, expected);
-                let location = expr.locate(self);
-                let function_environments_differ = false;
-                self.compiler.accumulate(Diagnostic::TypeError {
-                    actual,
-                    expected,
-                    kind,
-                    function_environments_differ,
-                    location,
-                });
+                self.report_function_part(FunctionPart::Effects, &actual_fn.effects, &expected_fn.effects, kind, expr);
             }
             return true;
         }
@@ -1663,6 +1710,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         typ.display(&self.bindings, self.current_context(), self.compiler)
             .hiding_environments()
             .omitting_unknown_args()
+            .hiding_unknown_effects()
             .to_string()
     }
 
@@ -1738,16 +1786,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 if a_fn.parameters.len() != b_fn.parameters.len() {
                     return Err(());
                 }
-
-                // Parameters are contravariant, the return type is covariant.
-                for (a_param, b_param) in a_fn.parameters.iter().zip(b_fn.parameters.iter()) {
-                    self.subtype(&a_param.typ, &b_param.typ, variance.flip(), RowMode::Exact, new_bindings)?;
-                }
-
-                self.subtype(&a_fn.once, &b_fn.once, Variance::Invariant, RowMode::Exact, new_bindings)?;
-                self.subtype(&a_fn.environment, &b_fn.environment, Variance::Invariant, RowMode::Exact, new_bindings)?;
-                self.subtype(&a_fn.return_type, &b_fn.return_type, variance, RowMode::Exact, new_bindings)?;
-                self.subtype(&a_fn.effects, &b_fn.effects, variance, row_mode, new_bindings)
+                self.subtype_function_parts(a_fn, b_fn, variance, row_mode, new_bindings).map_err(|_| ())
             },
             (Type::Application(a_constructor, a_args), Type::Application(b_constructor, b_args)) => {
                 if a_args.len() != b_args.len() {
@@ -1840,6 +1879,26 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             (a, b) if a == b => Ok(()),
             _ => Err(()),
         }
+    }
+
+    /// Relates each part of two functions with the same number of parameters, returning the
+    /// first part of `a` which is not a subtype of the same part of `b`.
+    fn subtype_function_parts(
+        &self, a: &FunctionType, b: &FunctionType, variance: Variance, row_mode: RowMode,
+        new_bindings: &mut TypeBindings,
+    ) -> Result<(), FunctionPart> {
+        let mut relate = |part: FunctionPart, variance, row_mode| {
+            self.subtype(part.of(a), part.of(b), variance, row_mode, new_bindings).map_err(|()| part)
+        };
+
+        // Parameters are contravariant, the return type is covariant.
+        for index in 0..a.parameters.len() {
+            relate(FunctionPart::Parameter(index), variance.flip(), RowMode::Exact)?;
+        }
+        relate(FunctionPart::Once, Variance::Invariant, RowMode::Exact)?;
+        relate(FunctionPart::Environment, Variance::Invariant, RowMode::Exact)?;
+        relate(FunctionPart::ReturnType, variance, RowMode::Exact)?;
+        relate(FunctionPart::Effects, variance, row_mode)
     }
 
     /// True if `typ` is a trait applied to at least one effect row, the only dictionaries whose

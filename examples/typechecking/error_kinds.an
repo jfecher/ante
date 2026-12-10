@@ -44,7 +44,7 @@ main () = ()
 // 
 // examples/typechecking/error_kinds.an:14:10
 // 13 | callee (x: I32) : Unit =
-// 14 |     _y = x ()	// error: This is called as if it were a fn _ => _ can _ but it has type I32
+// 14 |     _y = x ()	// error: This is called as a function but it has type I32
 //    |          ^
 // 15 |     ()
 // 

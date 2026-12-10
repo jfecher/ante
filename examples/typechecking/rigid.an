@@ -62,7 +62,7 @@ main () = ()
 //    |                                         ^^^^
 // 
 // examples/typechecking/rigid.an:11:41
-//    | // error: Argument 1 has type fn a -> a can _ but a was expected
+//    | // error: Argument 1 has type fn a -> a but a was expected
 // 11 | self_apply (x: forall a. fn a -> a) = x x
 //    |                                         ^
 // 

@@ -46,6 +46,9 @@ pub(crate) fn kind_from_annotation(kind: KindAnnotation) -> Kind {
 }
 
 pub(crate) const NO_CLOSURE_ENV_STRING: &str = "NoClosureEnv";
+pub(crate) const PURE_ROW_STRING: &str = "pure";
+pub(crate) const UNKNOWN_TYPE_STRING: &str = "_";
+pub(crate) const ONCE_STRING: &str = "once";
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Type {
@@ -313,6 +316,7 @@ impl Type {
             hide_environments: false,
             optional_args: OptionalArgs::Unbound,
             number_elided: false,
+            hide_unknown_effects: false,
             in_effect: std::cell::Cell::new(false),
             names,
             db,
@@ -2100,6 +2104,11 @@ impl Type {
     }
 }
 
+/// True if this entry of a zonked effect row is an effect which isn't known and has no name to show
+fn is_unknown_effect(effect: &Type) -> bool {
+    is_open(effect) || matches!(effect, Type::Generic(Generic::Elided(_)))
+}
+
 pub struct TypePrinter<'a, Db, Names> {
     typ: &'a Type,
     pub(super) bindings: &'a TypeBindings,
@@ -2113,6 +2122,8 @@ pub struct TypePrinter<'a, Db, Names> {
     optional_args: OptionalArgs,
     /// Print each [Generic::Elided] with its id rather than as `_`, to tell them apart
     number_elided: bool,
+    /// In error messages an effect row's unknown entries are left out if it has others to show
+    hide_unknown_effects: bool,
     /// Set while printing an effect, whose places like the `'p` in `Mutate 'p` have no mutability
     pub(super) in_effect: std::cell::Cell<bool>,
     pub(super) names: &'a Names,
@@ -2152,6 +2163,11 @@ impl<'a, Db, Names> TypePrinter<'a, Db, Names> {
         self.number_elided = true;
         self
     }
+
+    pub fn hiding_unknown_effects(mut self) -> Self {
+        self.hide_unknown_effects = true;
+        self
+    }
 }
 
 impl<Db, Names> std::fmt::Display for TypePrinter<'_, Db, Names>
@@ -2180,7 +2196,7 @@ where
             Type::Generic(Generic::Named(origin)) => self.fmt_type_origin(*origin, f),
             Type::Generic(Generic::Inferred(id)) => write!(f, "g{id}"),
             Type::Generic(generic @ Generic::Elided(_)) if self.number_elided => write!(f, "{generic}"),
-            Type::Generic(Generic::Elided(_)) => write!(f, "_"),
+            Type::Generic(Generic::Elided(_)) => write!(f, "{UNKNOWN_TYPE_STRING}"),
             Type::Variable(id) => {
                 if let Some(binding) = self.bindings.get(id) {
                     self.fmt_type(binding, parenthesize, f)
@@ -2189,7 +2205,7 @@ where
                 } else if self.float_literal_vars.contains(id) {
                     self.fmt_type(&Type::F64, parenthesize, f)
                 } else {
-                    write!(f, "_")
+                    write!(f, "{UNKNOWN_TYPE_STRING}")
                 }
             },
             Type::Function(function) => try_parenthesize(parenthesize, f, |f| {
@@ -2350,10 +2366,10 @@ where
     fn fmt_effects(
         &self, effects: &Option<Shared<Vec<Type>>>, parenthesize: bool, f: &mut std::fmt::Formatter,
     ) -> std::fmt::Result {
-        let effects = self.canonicalize(effects);
+        let effects = self.printed_effects(effects);
         let outer = self.in_effect.replace(true);
         let result = match effects.as_slice() {
-            [] => write!(f, "pure"),
+            [] => write!(f, "{PURE_ROW_STRING}"),
             [effect] => self.fmt_type(effect, parenthesize, f),
             _ => try_parenthesize(parenthesize, f, |f| self.fmt_non_empty_effects(&effects, f)),
         };
@@ -2369,6 +2385,20 @@ where
             let open = effects[first_open].clone();
             effects.retain(|effect| !is_open(effect));
             effects.push(open);
+        }
+        effects
+    }
+
+    /// Canonicalize a row for printing. If unknown entries are hidden they are only kept as a
+    /// single entry of a row with nothing else to show.
+    fn printed_effects(&self, effects: &Option<Shared<Vec<Type>>>) -> Vec<Type> {
+        let mut effects = self.canonicalize(effects);
+        if self.hide_unknown_effects {
+            if effects.iter().all(is_unknown_effect) {
+                effects.truncate(1);
+            } else {
+                effects.retain(|effect| !is_unknown_effect(effect));
+            }
         }
         effects
     }
@@ -2390,14 +2420,17 @@ where
         match effects.follow(self.bindings) {
             Type::Variable(_) => Ok(()),
             Type::Effects(effects) => {
-                let effects = self.canonicalize(effects);
-                if effects.is_empty() {
-                    write!(f, " is pure")
-                } else {
-                    write!(f, " can ")?;
-                    self.fmt_non_empty_effects(&effects, f)
+                let effects = self.printed_effects(effects);
+                match effects.as_slice() {
+                    [] => write!(f, " is pure"),
+                    [effect] if self.hide_unknown_effects && is_unknown_effect(effect) => Ok(()),
+                    _ => {
+                        write!(f, " can ")?;
+                        self.fmt_non_empty_effects(&effects, f)
+                    },
                 }
             },
+            other if self.hide_unknown_effects && is_unknown_effect(other) => Ok(()),
             other => {
                 write!(f, " can ")?;
                 self.fmt_type(other, true, f)
@@ -2467,7 +2500,7 @@ impl std::fmt::Display for PrimitiveType {
             PrimitiveType::Array => write!(f, "Array"),
             PrimitiveType::NoClosureEnv => write!(f, "{NO_CLOSURE_ENV_STRING}"),
             PrimitiveType::ResumeEnv => write!(f, "ResumeEnv"),
-            PrimitiveType::Once => write!(f, "once"),
+            PrimitiveType::Once => write!(f, "{ONCE_STRING}"),
             PrimitiveType::Many => write!(f, "many"),
             PrimitiveType::ImplData(_) => write!(f, "(impl)"),
         }

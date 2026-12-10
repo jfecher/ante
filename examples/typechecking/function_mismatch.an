@@ -1,0 +1,173 @@
+// A mismatch between two function types is narrowed to the part of them which differs
+add3 (a: I32) (b: I32) (c: I32): I32 = a + b + c
+
+too_few_arguments (): I32 = add3 1 2
+
+too_many_arguments (): I32 = add3 1 2 3 4
+
+// Implicit parameters are left to the compiler, so they aren't counted
+clone_first {Clone a} (x: a) (_y: a): a = clone x
+
+too_few_explicit_arguments (): I32 = clone_first 1i32
+
+apply (f: fn I32 -> I32) (x: I32): I32 = f x
+
+add (a: I32) (b: I32): I32 = a + b
+
+named_parameter_count (): I32 = apply add 1
+
+lambda_parameter_count (): I32 = apply (fn a b -> a + b) 1
+
+length (_s: String): I32 = 0
+
+parameter_type (): I32 = apply length 1
+
+describe (_x: I32): String = "x"
+
+return_type (): I32 = apply describe 1
+
+loud (x: I32): I32 can Print =
+    println x
+    x
+
+apply_pure (f: fn I32 -> I32 is pure) (x: I32): I32 = f x
+
+effects (): I32 = apply_pure loud 1
+
+double (x: I32): I32 is pure = x + x
+
+same_effects (_f: fn I32 -> I32 can e) (_g: fn I32 -> I32 can e): Unit = ()
+
+ambient_effects (f: fn I32 -> I32): Unit = same_effects f double
+
+lambda_environment (y: I32): I32 = apply (fn x -> x + y) 1
+
+value_environment (f: fn I32 => I32): I32 = apply f 1
+
+once_ness (f: once fn I32 -> I32): I32 = apply f 1
+
+different_closures (x: I32) (y: I32) =
+    if x == 0 then (move fn z -> z + x) else (move fn z -> z + x + y)
+
+not_a_function (): I32 = fn x -> x
+
+not_a_function_either (): String = fn x -> x
+
+type Shape =
+   | Circle I32
+   | Rectangle I32 I32
+
+constructor_arity (shape: Shape): I32 =
+    match shape
+    | Circle r _ -> r
+    | Rectangle w -> w
+
+main (x: I32): I32 = x
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/function_mismatch.an:4:29
+// 4 | too_few_arguments (): I32 = add3 1 2	// error: Expected 3 arguments but found 2
+//   |                             ^^^^
+// 
+// examples/typechecking/function_mismatch.an:6:30
+// 6 | too_many_arguments (): I32 = add3 1 2 3 4	// error: Expected 3 arguments but found 4
+//   |                              ^^^^
+// 
+// examples/typechecking/function_mismatch.an:9:24
+//  8 | // Implicit parameters are left to the compiler, so they aren't counted
+//    | // error: x goes out of scope without being moved, but its type a does not implement Drop
+//    | // note: Move it, implement `Drop` for its type, add a `Drop` constraint, or consume it with `Std.Mem.forget`
+//  9 | clone_first {Clone a} (x: a) (_y: a): a = clone x
+//    |                        ^
+// 
+// examples/typechecking/function_mismatch.an:9:31
+//  8 | // Implicit parameters are left to the compiler, so they aren't counted
+//    | // error: _y goes out of scope without being moved, but its type a does not implement Drop
+//    | // note: Move it, implement `Drop` for its type, add a `Drop` constraint, or consume it with `Std.Mem.forget`
+//  9 | clone_first {Clone a} (x: a) (_y: a): a = clone x
+//    |                               ^^
+// 
+// examples/typechecking/function_mismatch.an:11:38
+//    | // error: Expected 2 arguments but found 1
+// 11 | too_few_explicit_arguments (): I32 = clone_first 1i32
+//    |                                      ^^^^^^^^^^^
+// 
+// examples/typechecking/function_mismatch.an:17:39
+// 17 | named_parameter_count (): I32 = apply add 1	// error: Expected 1 parameter but found 2
+//    |                                       ^^^
+// 
+// examples/typechecking/function_mismatch.an:19:41
+//    | // error: Expected 1 parameter but found 2
+// 19 | lambda_parameter_count (): I32 = apply (fn a b -> a + b) 1
+//    |                                         ^^^^^^^^^^^^^^^
+// 
+// examples/typechecking/function_mismatch.an:23:32
+//    | // error: Argument 1's parameter 1 has type String but I32 was expected
+// 23 | parameter_type (): I32 = apply length 1
+//    |                                ^^^^^^
+// 
+// examples/typechecking/function_mismatch.an:27:29
+//    | // error: Argument 1 returns String but an I32 was expected
+// 27 | return_type (): I32 = apply describe 1
+//    |                             ^^^^^^^^
+// 
+// examples/typechecking/function_mismatch.an:35:30
+//    | // error: Argument 1 can perform Print but no effects are allowed here
+// 35 | effects (): I32 = apply_pure loud 1
+//    |                              ^^^^
+// 
+// examples/typechecking/function_mismatch.an:41:59
+//    | // error: Argument 2 performs no effects but an ambient effect is required
+//    | // note: Ambient effects come from a function type written without a `can` or `pure` clause
+// 41 | ambient_effects (f: fn I32 -> I32): Unit = same_effects f double
+//    |                                                           ^^^^^^
+// 
+// examples/typechecking/function_mismatch.an:43:43
+//    | // error: This function is a closure but it is expected to be a free function
+// 43 | lambda_environment (y: I32): I32 = apply (fn x -> x + y) 1
+//    |                                           ^^^^^^^^^^^^^
+// 
+// examples/typechecking/function_mismatch.an:45:51
+//    | // error: Argument 1 is a closure but it is expected to be a free function
+// 45 | value_environment (f: fn I32 => I32): I32 = apply f 1
+//    |                                                   ^
+// 
+// examples/typechecking/function_mismatch.an:47:48
+//    | // error: Argument 1 is a once fn but a fn, which may be called more than once, was expected
+// 47 | once_ness (f: once fn I32 -> I32): I32 = apply f 1
+//    |                                                ^
+// 
+// examples/typechecking/function_mismatch.an:50:47
+// 49 | different_closures (x: I32) (y: I32) =
+//    |     // error: This function is a different closure than the one expected
+//    |     // note: Separate closures are not equal because they may capture different data
+// 50 |     if x == 0 then (move fn z -> z + x) else (move fn z -> z + x + y)
+//    |                                               ^^^^^^^^^^^^^^^^^^^^^^
+// 
+// examples/typechecking/function_mismatch.an:52:26
+// 52 | not_a_function (): I32 = fn x -> x	// error: This is a function but an I32 was expected
+//    |                          ^^^^^^^^^
+// 
+// examples/typechecking/function_mismatch.an:54:36
+//    | // error: This is a function but a String was expected
+// 54 | not_a_function_either (): String = fn x -> x
+//    |                                    ^^^^^^^^^
+// 
+// examples/typechecking/function_mismatch.an:62:7
+// 61 |     match shape
+// 62 |     | Circle r _ -> r	// error: Expected 1 argument but found 2
+//    |       ^^^^^^
+// 63 |     | Rectangle w -> w
+// 
+// examples/typechecking/function_mismatch.an:63:7
+// 62 |     | Circle r _ -> r
+// 63 |     | Rectangle w -> w	// error: Expected 2 arguments but found 1
+//    |       ^^^^^^^^^
+// 
+// examples/typechecking/function_mismatch.an:65:1
+// 65 | main (x: I32): I32 = x	// error: main's parameter 1 has type I32 but Unit was expected
+//    | ^^^^
+// 
+// Found 20 errors and 0 warnings

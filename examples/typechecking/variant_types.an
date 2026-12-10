@@ -136,8 +136,7 @@ impl drop_term: Drop Term pure with
 // 
 // examples/typechecking/variant_types.an:60:7
 // 59 |     // Missing location field
-//    |     // error: This pattern has type fn String I32 -> Expr is pure but the matched value has type fn _ -> Expr is pure
-// 60 |     | Var _s -> 0
+// 60 |     | Var _s -> 0	// error: Expected 2 arguments but found 1
 //    |       ^^^
 // 
 // examples/typechecking/variant_types.an:68:32
