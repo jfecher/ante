@@ -36,61 +36,61 @@ main () = ()
 // args: --check --no-color
 // expected exit status: 1
 // expected stderr:
-// examples/parser/in_progress.an:3:18
-// 3 | half_signature (x: 	// error: Expected a type but found a newline
+// examples/parser/in_progress.an:1:18
+// 1 | half_signature (x: 	// error: Expected a type but found a newline
 //   |                  ^
 // 
-// examples/parser/in_progress.an:5:21
+// examples/parser/in_progress.an:3:21
 //   | // error: Expected a `)` to close the opening `(` from the parameter but found a newline
-// 5 | typed_parameter (x: I32
+// 3 | typed_parameter (x: I32
 //   |                     ^^^
 // 
-// examples/parser/in_progress.an:9:11
-//  9 | no_equals x	// error: Expected `=` to begin the function body but found a newline
-//    |           ^
+// examples/parser/in_progress.an:7:11
+// 7 | no_equals x	// error: Expected `=` to begin the function body but found a newline
+//   |           ^
 // 
-// examples/parser/in_progress.an:14:16
-// 13 | missing_then (y: I32) : I32 =
-// 14 |     z = if y > 2	// error: This is called as a function but it has type I32
+// examples/parser/in_progress.an:12:16
+// 11 | missing_then (y: I32) : I32 =
+// 12 |     z = if y > 2	// error: This is called as a function but it has type I32
 //    |                ^
-// 15 |         y
+// 13 |         y
 // 
-// examples/parser/in_progress.an:15:9
-// 14 |     z = if y > 2
-// 15 |         y	// error: Expected a `then` to end this if condition but found a newline
+// examples/parser/in_progress.an:13:9
+// 12 |     z = if y > 2
+// 13 |         y	// error: Expected a `then` to end this if condition but found a newline
 //    |         ^
-// 16 |     z
+// 14 |     z
 // 
-// examples/parser/in_progress.an:19:15
-// 18 | missing_do (y: I32) : Unit =
-// 19 |     while y > 0	// error: This is called as a function but it has type I32
+// examples/parser/in_progress.an:17:15
+// 16 | missing_do (y: I32) : Unit =
+// 17 |     while y > 0	// error: This is called as a function but it has type I32
 //    |               ^
-// 20 |         ()
+// 18 |         ()
 // 
-// examples/parser/in_progress.an:20:9
-// 19 |     while y > 0
+// examples/parser/in_progress.an:18:9
+// 17 |     while y > 0
 //    |         // error: Expected `do` to separate the condition from the body of a while loop but found a newline
-// 20 |         ()
+// 18 |         ()
 //    |         ^^
 // 
-// examples/parser/in_progress.an:25:12
-// 24 | open_call (y: I32) : I32 =
-// 25 |     z = inc(	// error: Expected an expression but found a newline
+// examples/parser/in_progress.an:23:12
+// 22 | open_call (y: I32) : I32 =
+// 23 |     z = inc(	// error: Expected an expression but found a newline
 //    |            ^
-// 26 |     y
+// 24 |     y
 // 
-// examples/parser/in_progress.an:29:13
-// 28 | open_bracket () : Unit =
+// examples/parser/in_progress.an:27:13
+// 26 | open_bracket () : Unit =
 //    |     // error: Expected a `]` to close the opening `[` from the array literal but found a newline
-// 29 |     a = [1, 2
+// 27 |     a = [1, 2
 //    |             ^
-// 30 |     ()
+// 28 |     ()
 // 
-// examples/parser/in_progress.an:33:22
-// 32 | open_lambda () : Unit =
-// 33 |     c = map [1] fn a ->	// error: Expected an expression but found a newline
+// examples/parser/in_progress.an:31:22
+// 30 | open_lambda () : Unit =
+// 31 |     c = map [1] fn a ->	// error: Expected an expression but found a newline
 //    |                      ^^
-// 34 |     ()
+// 32 |     ()
 // 
 // Found 10 errors and 0 warnings
 

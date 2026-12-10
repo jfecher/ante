@@ -6,7 +6,8 @@
 import Std.C.exit
 import Std.Fail.type, fail, try, on_fail, fail_if, or_panic, panic_on_fail, abort_on_fail
 import Std.Stream.type, impl, stream, Emit, emit, iter, map, filter, foldl, (for), (while), Loop, (break), (continue)
-import Std.Collections.Vec.type, impl
+import Std.Collections.Vec.module, type, impl
+import Std.Collections.Seq.module, type, impl
 import Std.String.type, append_string, clone_string, drop_string, eq_string, cmp_string
 import Std.Slice.impl
 import Std.Cast.type, impl, cast, TryCast, try_cast
@@ -71,6 +72,7 @@ export String, Maybe, Maybe.None, Maybe.Some, iff, unwrap, unwrap_or_else, Resul
     (for), (while), Loop, (break), (continue), Range, (..),
     stream_range,
     Vec, print_vec, extract_vec, insert_vec, stream_vec, stream_ref_vec, eq_vec, drop_vec, clone_vec, cmp_vec,
+    Seq, clone_seq, drop_seq, print_seq, stream_seq, eq_seq, cmp_seq, extract_seq,
     eq_string, cmp_string, cmp_array,
     copy_slice, extract_slice, extract_ref_slice, insert_slice, stream_slice, print_slice, cmp_slice
 

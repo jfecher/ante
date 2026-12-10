@@ -33,33 +33,33 @@ main () = ()
 // args: --check --no-color
 // expected exit status: 1
 // expected stderr:
-// examples/parser/type_definition_recovery.an:4:6
-// 3 | type Point
-// 4 |     x: I32	// error: Expected `=` to begin the type definition but found `:`
+// examples/parser/type_definition_recovery.an:3:6
+// 2 | type Point
+// 3 |     x: I32	// error: Expected `=` to begin the type definition but found `:`
 //   |      ^
-// 5 |     y: I32
+// 4 |     y: I32
 // 
-// examples/parser/type_definition_recovery.an:9:13
-//  9 | type Pair a B =	// error: Expected `=` to begin the type definition but found `B`
+// examples/parser/type_definition_recovery.an:8:13
+//  8 | type Pair a B =	// error: Expected `=` to begin the type definition but found `B`
 //    |             ^
-// 10 |     first: a
+//  9 |     first: a
 // 
-// examples/parser/type_definition_recovery.an:15:12
+// examples/parser/type_definition_recovery.an:14:12
 //    | // error: Expected a field name or `|` to start this type body but found a newline
-// 15 | type Empty =
+// 14 | type Empty =
 //    |            ^
 // 
-// examples/parser/type_definition_recovery.an:21:7
-// 20 |     | Circle I32
-// 21 |     | square I32	// error: Expected a capitalized type name but found `square`
+// examples/parser/type_definition_recovery.an:20:7
+// 19 |     | Circle I32
+// 20 |     | square I32	// error: Expected a capitalized type name but found `square`
 //    |       ^^^^^^
-// 22 |     | Rect I32 I32
+// 21 |     | Rect I32 I32
 // 
-// examples/parser/type_definition_recovery.an:27:16
-// 26 | type Size =
-// 27 |     width: I32 +	// error: Expected a newline after this field but found `+`
+// examples/parser/type_definition_recovery.an:26:16
+// 25 | type Size =
+// 26 |     width: I32 +	// error: Expected a newline after this field but found `+`
 //    |                ^
-// 28 |     height: I32
+// 27 |     height: I32
 // 
 // Found 5 errors and 0 warnings
 

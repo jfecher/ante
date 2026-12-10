@@ -112,6 +112,11 @@ pub fn visible_definitions_impl(context: &VisibleDefinitions, db: &DbHandle) -> 
 
         // Report errors for any explicitly requested items not found in the module
         for (name, item_location) in import.names() {
+            if let Some(module) = exported.imported_modules.get(name) {
+                visible.imported_modules.insert(name.clone(), *module);
+                continue;
+            }
+
             let found = exported.definitions.contains_key(name)
                 || exported_types.contains_key(name)
                 || exported.type_members.values().any(|m| m.contains_key(name));
@@ -159,6 +164,9 @@ pub fn visible_definitions_impl(context: &VisibleDefinitions, db: &DbHandle) -> 
         }
         for (id, members) in &prelude.type_members {
             visible.type_members.entry(*id).or_default().extend(members.iter().map(|(k, v)| (k.clone(), *v)));
+        }
+        for (name, module) in &prelude.imported_modules {
+            visible.imported_modules.entry(name.clone()).or_insert(*module);
         }
     }
 
@@ -505,8 +513,17 @@ pub fn exported_definitions_impl(context: &ExportedDefinitions, db: &DbHandle) -
     });
     let type_members = members.filter(|(_, members)| !members.is_empty()).collect();
 
+    let imported_modules = export_set
+        .names
+        .iter()
+        .filter_map(|&name| {
+            let module = find_module_in_imports(db, &parse, name, &mut vec![context.0])?;
+            Some((name.clone(), module))
+        })
+        .collect();
+
     incremental::exit_query();
-    Arc::new(VisibleDefinitionsResult { definitions, type_members, imported_modules: BTreeMap::new() })
+    Arc::new(VisibleDefinitionsResult { definitions, type_members, imported_modules })
 }
 
 /// Map each name in `export_set` to its item in `local` or, failing that, the imported item it re-exports.
@@ -592,6 +609,54 @@ fn find_in_imports(
     None
 }
 
+/// Find the module `name` refers to when imported from `file`, following any chain of re-exports.
+/// Modules are only re-exported by an explicit `export` clause naming them.
+fn find_exported_module(
+    db: &DbHandle, file: SourceFileId, name: &Name, visited: &mut Vec<SourceFileId>,
+) -> Option<SourceFileId> {
+    if visited.contains(&file) {
+        return None;
+    }
+    visited.push(file);
+
+    let parse = Parse(file).get(db);
+    let exports = parse.cst.exports.as_ref()?;
+    if !exports.iter().any(|e| e.qualifier.is_none() && e.name == *name) {
+        return None;
+    }
+    find_module_in_imports(db, &parse, name, visited)
+}
+
+/// Search each of this file's imports for the module named `name` that it brings into scope.
+fn find_module_in_imports(
+    db: &DbHandle, parse: &ParseResult, name: &Name, visited: &mut Vec<SourceFileId>,
+) -> Option<SourceFileId> {
+    parse.cst.imports.iter().find_map(|import| imported_module(db, import, name, visited))
+}
+
+/// The module named `name` which `import` brings into scope, if any.
+/// This only looks at the import itself and the crate graph so that modules importing each other
+/// can still ask which modules the other exports.
+fn imported_module(
+    db: &DbHandle, import: &Import, name: &Name, visited: &mut Vec<SourceFileId>,
+) -> Option<SourceFileId> {
+    let crates = GetCrateGraph.get(db);
+    let crate_ = crates.values().find(|crate_| crate_.name == import.crate_name)?;
+
+    if import.module_item().is_some() && import.module_name() == Some(name.as_str()) {
+        return crate_.file_or_directory_module(&import.module_path)?.unique();
+    }
+    if !import.imports_name(name) {
+        return None;
+    }
+    match crate_.module(&import.module_path.with_extension("an")) {
+        Some(ModuleFile::Unique(file)) => find_exported_module(db, file, name, visited)
+            .or_else(|| Submodules(file).get(db).get(name.as_str())?.unique()),
+        Some(ModuleFile::Ambiguous(_)) => None,
+        None => crate_.file_or_directory_module(&import.module_path.join(name.as_str()))?.unique(),
+    }
+}
+
 /// Verify every name listed in this file's `export` statement is actually defined or imported
 /// here, issuing `ExportedItemNotFound` diagnostics if not.
 pub fn validate_exports_impl(context: &ValidateExports, db: &DbHandle) {
@@ -604,8 +669,10 @@ pub fn validate_exports_impl(context: &ValidateExports, db: &DbHandle) {
         let types = AllTypes(context.0).get(db);
         let import_names: HashSet<&Name> = parse.cst.imports.iter().flat_map(|i| i.names().map(|(n, _)| n)).collect();
 
+        let exported_modules = &ExportedDefinitions(context.0).get(db).imported_modules;
         let is_imported = |name: &Name| {
             import_names.contains(name)
+                || exported_modules.contains_key(name)
                 || [Namespace::Definitions, Namespace::Types]
                     .into_iter()
                     .any(|namespace| find_in_imports(db, &parse, name, namespace, &mut vec![context.0]).is_some())

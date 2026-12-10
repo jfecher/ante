@@ -1,11 +1,19 @@
+// Regression test against a case where the lexer ran forever
+greeting () : String = "hello\
+
 // args: --check --no-color
 // expected exit status: 1
 // expected stderr:
-// examples/parser/unterminated_escape.an:13:24
-// 13 | greeting () : String = "hello\	// error: Unterminated string literal
+// examples/parser/unterminated_escape.an:11:24
+// 10 | // Regression test against a case where the lexer ran forever
+// 11 | greeting () : String = "hello\	// error: Unterminated string literal
 //    |                        ^
 // 
-// Found 1 error and 0 warnings
+// examples/parser/unterminated_escape.an:11:30
+// 10 | // Regression test against a case where the lexer ran forever
+// 11 | greeting () : String = "hello\	// error: Invalid character in escape sequence: '
+// ' (U+a)
+//    |                              ^
+// 
+// Found 2 errors and 0 warnings
 
-// Regression test against a case where the lexer ran forever
-greeting () : String = "hello\
