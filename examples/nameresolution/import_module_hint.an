@@ -1,0 +1,96 @@
+// `Vec` is a module, so `impl` here was meant to import from it
+import Std.Collections.Vec, impl
+// Same for `type`
+import Std.Collections.HashMap, type
+// Two modules: it's unclear which one `impl` was meant for, so there is no hint
+import Std.Collections.Deque, Heap, impl
+// `Nope` is not a module, so there is no hint
+import Std.Collections.Nope, impl
+// Other names are kept in the suggestion, since they would now be imported from the module
+import Std.Collections.Seq, push, impl
+
+main () = ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/nameresolution/import_module_hint.an:2:24
+// 1 | // `Vec` is a module, so `impl` here was meant to import from it
+// 2 | import Std.Collections.Vec, impl	// warning: Unused import `Std.Collections.Vec`
+//   |                        ^^^
+// 3 | // Same for `type`
+// 
+// examples/nameresolution/import_module_hint.an:2:29
+// 1 | // `Vec` is a module, so `impl` here was meant to import from it
+//   | // error: Could not find module `Collections` in crate `Std`
+//   | // note: did you mean `import Std.Collections.Vec.module, impl`?
+// 2 | import Std.Collections.Vec, impl
+//   |                             ^^^^
+// 3 | // Same for `type`
+// 
+// examples/nameresolution/import_module_hint.an:4:24
+// 3 | // Same for `type`
+// 4 | import Std.Collections.HashMap, type	// warning: Unused import `Std.Collections.HashMap`
+//   |                        ^^^^^^^
+// 5 | // Two modules: it's unclear which one `impl` was meant for, so there is no hint
+// 
+// examples/nameresolution/import_module_hint.an:4:33
+// 3 | // Same for `type`
+//   | // error: Could not find module `Collections` in crate `Std`
+//   | // note: did you mean `import Std.Collections.HashMap.module, type`?
+// 4 | import Std.Collections.HashMap, type
+//   |                                 ^^^^
+// 5 | // Two modules: it's unclear which one `impl` was meant for, so there is no hint
+// 
+// examples/nameresolution/import_module_hint.an:6:24
+// 5 | // Two modules: it's unclear which one `impl` was meant for, so there is no hint
+// 6 | import Std.Collections.Deque, Heap, impl	// warning: Unused import `Std.Collections.Deque`
+//   |                        ^^^^^
+// 7 | // `Nope` is not a module, so there is no hint
+// 
+// examples/nameresolution/import_module_hint.an:6:31
+// 5 | // Two modules: it's unclear which one `impl` was meant for, so there is no hint
+// 6 | import Std.Collections.Deque, Heap, impl	// warning: Unused import `Std.Collections.Heap`
+//   |                               ^^^^
+// 7 | // `Nope` is not a module, so there is no hint
+// 
+// examples/nameresolution/import_module_hint.an:6:37
+// 5 | // Two modules: it's unclear which one `impl` was meant for, so there is no hint
+//   | // error: Could not find module `Collections` in crate `Std`
+// 6 | import Std.Collections.Deque, Heap, impl
+//   |                                     ^^^^
+// 7 | // `Nope` is not a module, so there is no hint
+// 
+// examples/nameresolution/import_module_hint.an:8:24
+//  7 | // `Nope` is not a module, so there is no hint
+//    | // error: Could not find module `Collections` in crate `Std`
+//  8 | import Std.Collections.Nope, impl
+//    |                        ^^^^
+//  9 | // Other names are kept in the suggestion, since they would now be imported from the module
+// 
+// examples/nameresolution/import_module_hint.an:8:30
+//  7 | // `Nope` is not a module, so there is no hint
+//    | // error: Could not find module `Collections` in crate `Std`
+//  8 | import Std.Collections.Nope, impl
+//    |                              ^^^^
+//  9 | // Other names are kept in the suggestion, since they would now be imported from the module
+// 
+// examples/nameresolution/import_module_hint.an:10:24
+//  9 | // Other names are kept in the suggestion, since they would now be imported from the module
+// 10 | import Std.Collections.Seq, push, impl	// warning: Unused import `Std.Collections.Seq`
+//    |                        ^^^
+// 
+// examples/nameresolution/import_module_hint.an:10:29
+//  9 | // Other names are kept in the suggestion, since they would now be imported from the module
+//    | // error: Could not find module `Collections` in crate `Std`
+// 10 | import Std.Collections.Seq, push, impl
+//    |                             ^^^^
+// 
+// examples/nameresolution/import_module_hint.an:10:35
+//  9 | // Other names are kept in the suggestion, since they would now be imported from the module
+//    | // error: Could not find module `Collections` in crate `Std`
+//    | // note: did you mean `import Std.Collections.Seq.module, push, impl`?
+// 10 | import Std.Collections.Seq, push, impl
+//    |                                   ^^^^
+// 
+// Found 7 errors and 5 warnings
