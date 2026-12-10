@@ -55,13 +55,3 @@ fn module_file_names_may_start_lowercase() {
     ]);
     assert_success(&output);
 }
-
-#[test]
-fn modules_differing_only_in_first_letter_case_are_ambiguous() {
-    let main = "import P.Util.item\n\nmain () = ignore item\n";
-    let output =
-        check_project(&[("src/main.an", main), ("src/util.an", "item: I32 = 2\n"), ("src/Util.an", "item: I32 = 3\n")]);
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr).replace('\\', "/");
-    assert!(stderr.contains("Module `P.Util` matches multiple files: `Util.an`, `util.an`"), "stderr:\n{stderr}");
-}

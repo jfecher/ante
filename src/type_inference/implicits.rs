@@ -587,8 +587,10 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// Report that no value was found for the implicit of `dependent`, unless it is optional
     fn report_missing_implicit(&mut self, dependent: Dependent) {
         let Dependent { implicit, mut error, .. } = dependent;
-        // An error was already issued for whatever gave the target its error type
-        let erroneous = self.expr_types[&implicit.destination].contains_error(&self.bindings);
+        // An error was already issued for whatever gave the target its error type, or for the
+        // arguments of the call which decided the target
+        let erroneous = self.expr_types[&implicit.destination].contains_error(&self.bindings)
+            || self.item.calls_with_type_errors.contains(&implicit.source);
         if !implicit.optional && !erroneous {
             self.try_attach_import_suggestions(&implicit, &mut error);
             self.compiler.accumulate(error);

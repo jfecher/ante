@@ -1,0 +1,52 @@
+trait Foo a =
+    foo: fn a a -> a
+
+impl foo_i32: Foo I32 with
+    foo _a b = b
+
+impl foo_f64: Foo F64 with
+    foo _a b = b
+
+// The first argument decides the implicit's type, so only the second argument is reported
+mismatched_arguments () = foo "one" 2i32
+
+mismatched_operands () = "a" + 1
+
+// No argument failed here, so the missing implicit is the real error
+missing_impl () = foo "one" "two"
+
+undefined_argument () = foo nope 2i32
+
+too_many_arguments () = foo 1i32 2i32 3i32
+
+main () = ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/implicit_after_type_error.an:11:37
+// 10 | // The first argument decides the implicit's type, so only the second argument is reported
+//    | // error: Argument 2 has type I32 but String was expected
+// 11 | mismatched_arguments () = foo "one" 2i32
+//    |                                     ^
+// 
+// examples/typechecking/implicit_after_type_error.an:13:32
+// 13 | mismatched_operands () = "a" + 1	// error: Argument 2 has type I32 but String was expected
+//    |                                ^
+// 
+// examples/typechecking/implicit_after_type_error.an:16:19
+// 15 | // No argument failed here, so the missing implicit is the real error
+//    | // error: No implicit found for type Foo String required by foo
+// 16 | missing_impl () = foo "one" "two"
+//    |                   ^^^
+// 
+// examples/typechecking/implicit_after_type_error.an:18:29
+// 18 | undefined_argument () = foo nope 2i32	// error: `nope` not found in scope
+//    |                             ^^^^
+// 
+// examples/typechecking/implicit_after_type_error.an:20:25
+// 20 | too_many_arguments () = foo 1i32 2i32 3i32	// error: Expected 2 arguments but found 3
+//    |                         ^^^
+// 
+// Found 5 errors and 0 warnings
+

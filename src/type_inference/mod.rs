@@ -199,6 +199,9 @@ struct TypeChecker<'local, 'inner> {
     /// This field starts from 0 to give each a unique ID within the current inference group.
     next_type_variable_id: Cell<u32>,
 
+    /// How many type errors have been reported, used to tell whether a step reported any
+    type_errors_reported: Cell<usize>,
+
     /// Contains the ItemContext for each item in the TypeChecker's type check group.
     /// Most often, this is just a single item. In the case of mutually recursive type
     /// inference however, it will include every item in the recursive SCC to infer.
@@ -363,6 +366,10 @@ struct ItemState {
     /// Failed implicit searches by destination
     failed_implicit_searches: FxHashMap<ExprId, implicits::ImplicitError>,
 
+    /// The callee of each call whose callee or arguments failed to type check. The implicits such a
+    /// call requests take their types from those arguments, so they may be wrong as a result.
+    calls_with_type_errors: FxHashSet<ExprId>,
+
     /// Cache of whether each fully known type is `Copy` with the local implicits in scope. This is
     /// only used when the types of those implicits are fully known as well. See
     /// [TypeChecker::type_is_copy_in].
@@ -462,6 +469,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             compiler,
             bindings: Default::default(),
             next_type_variable_id: Cell::new(0),
+            type_errors_reported: Cell::new(0),
             name_types: Default::default(),
             path_types: Default::default(),
             expr_types: Default::default(),
@@ -1003,6 +1011,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         if actual.contains_error(&self.bindings) || expected.contains_error(&self.bindings) {
             return;
         }
+        self.type_errors_reported.set(self.type_errors_reported.get() + 1);
         let location = locator.locate(self);
         if let (Type::Function(actual), Type::Function(expected)) =
             (self.follow_type(actual), self.follow_type(expected))

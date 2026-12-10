@@ -36,10 +36,6 @@ main () = ()
 // 2 | ex1 (x: a): b = x + 1u32	// error: This function call returns a but b was expected
 //   |                 ^^^^^
 // 
-// examples/typechecking/rigid.an:2:19
-// 2 | ex1 (x: a): b = x + 1u32	// error: No implicit found for type Add a required by +
-//   |                   ^
-// 
 // examples/typechecking/rigid.an:2:21
 // 2 | ex1 (x: a): b = x + 1u32	// error: Argument 2 has type U32 but a was expected
 //   |                     ^
@@ -66,5 +62,5 @@ main () = ()
 // 11 | self_apply (x: forall a. fn a -> a) = x x
 //    |                                         ^
 // 
-// Found 8 errors and 0 warnings
+// Found 7 errors and 0 warnings
 

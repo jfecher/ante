@@ -788,6 +788,10 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         Shared::make_mut(&mut expected_function_type).return_type = actual_return_type.clone();
 
         let first_coerce_variable = self.next_type_variable_id.get();
+        // Errors from inferring the arguments themselves are excluded since they don't decide the
+        // types of this call's implicits
+        let mut errors_before = self.type_errors_reported.get();
+        let mut coercion_errors = 0;
         // This coerce covers inserting any necessary implicit arguments to this function call
         self.coerce(
             &actual_function_type,
@@ -796,6 +800,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             Some(call_expr),
             TypeErrorKind::Callee,
         );
+        coercion_errors += self.type_errors_reported.get() - errors_before;
         self.request_temporary_impls(call.function, false);
         // Matching the callee against the expected function type leaves the call's row open
         // through a fresh end only that row holds. Left open, each call would add an end to the
@@ -837,6 +842,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 },
                 _ => self.infer_expr(arg.expr, &expected_arg_type.typ),
             };
+            errors_before = self.type_errors_reported.get();
             let actual = match index_method {
                 Some(method) if index == 0 => {
                     index_collection = Some(expected_arg_type.typ.clone());
@@ -848,9 +854,13 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 },
                 _ => self.coerce_argument(arg.expr, actual, &expected_arg_type.typ, kind, deref_operands),
             };
+            coercion_errors += self.type_errors_reported.get() - errors_before;
             if arg.is_implicit {
                 explicit_implicits.push((expected_arg_type.typ, actual));
             }
+        }
+        if coercion_errors != 0 {
+            self.item.calls_with_type_errors.insert(call.function);
         }
         self.request_in_flight_impls(call.arguments.iter().map(|argument| argument.expr));
 
