@@ -229,6 +229,15 @@ pub enum Diagnostic {
     ParserOnceOutsideEffect {
         location: Location,
     },
+    /// A keyword written where a name was expected, as in `handle = open path`
+    ParserKeywordAsName {
+        keyword: Token,
+        location: Location,
+    },
+    /// A mutable variable declared with mut instead of var
+    ParserMutDefinition {
+        location: Location,
+    },
     TypeMustBeKnownMemberAccess {
         location: Location,
     },
@@ -537,6 +546,8 @@ impl Display for NameKind {
 pub enum Hint {
     FieldlessTypesNeedConstructors,
     NoMethods,
+    EqualityUsesDoubleEquals,
+    ImplNeedsName,
 }
 
 impl Display for Hint {
@@ -548,6 +559,8 @@ impl Display for Hint {
             Hint::NoMethods => {
                 write!(f, "there are no methods, define a function taking the type as its first argument instead")
             },
+            Hint::EqualityUsesDoubleEquals => write!(f, "use `==` to compare values"),
+            Hint::ImplNeedsName => write!(f, "an impl needs a name, as in `impl name: Trait args with`"),
         }
     }
 }
@@ -650,6 +663,14 @@ impl Diagnostic {
             },
             Diagnostic::ParserOnceOutsideEffect { location: _ } => {
                 format!("Only an operation of an effect can be declared {}", color_keyword("once"))
+            },
+            Diagnostic::ParserKeywordAsName { keyword, location: _ } => {
+                let keyword = color_keyword(&keyword.to_string());
+                format!("{keyword} is a keyword and cannot be used as a name")
+            },
+            Diagnostic::ParserMutDefinition { location: _ } => {
+                let (var, mutable) = (color_keyword("var"), color_keyword("mut"));
+                format!("Mutable variables are declared with {var}, not {mutable}")
             },
             Diagnostic::ExpectedPathForImport { .. } => {
                 "Imports paths should have at least 2 components (e.g. `Foo.Bar`), otherwise nothing gets imported"
@@ -1121,6 +1142,8 @@ impl Diagnostic {
             | Diagnostic::ParserExpected { location, .. }
             | Diagnostic::ParserComplexImplItemName { location, .. }
             | Diagnostic::ParserOnceOutsideEffect { location, .. }
+            | Diagnostic::ParserKeywordAsName { location, .. }
+            | Diagnostic::ParserMutDefinition { location }
             | Diagnostic::ExpectedPathForImport { location }
             | Diagnostic::NameAlreadyInScope { second_location: location, .. }
             | Diagnostic::ImportedNameAlreadyInScope { second_location: location, .. }

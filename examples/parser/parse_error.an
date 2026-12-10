@@ -7,7 +7,8 @@ main () =
 // expected exit status: 1
 // expected stdout:
 // main () =
-//     bar a b = (error)
+//     (error)
+//     bar a b = if (error) then (error) else (error)
 
 // expected stderr:
 // examples/parser/parse_error.an:2:13
@@ -23,13 +24,9 @@ main () =
 // 4 |     bar a b = if then else	// error: Expected an expression but found `else`
 //   |                       ^^^^
 // 
-// examples/parser/parse_error.an:36:1
-// 36 | 	// error: Expected an expression but found an unindent
-//    | 
+// examples/parser/parse_error.an:4:23
+// 4 |     bar a b = if then else	// error: Expected an expression but found an unindent
+//   |                       ^^^^
 // 
-// examples/parser/parse_error.an:36:1
-// 36 | 	// error: Expected the end of this block but found end of input
-//    | 
-// 
-// Found 5 errors and 0 warnings
+// Found 4 errors and 0 warnings
 

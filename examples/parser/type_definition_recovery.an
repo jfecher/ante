@@ -1,0 +1,65 @@
+// Types whose definitions fail are still defined, so their uses dont report more errors
+type Point
+    x: I32
+    y: I32
+
+point_x (p: ref Point) : I32 = p.x
+
+type Pair a B =
+    first: a
+    second: a
+
+first (p: ref (Pair I32 I32)) : I32 = p.first
+
+type Empty =
+
+empty (_e: ref Empty) : Unit = ()
+
+type Shape =
+    | Circle I32
+    | square I32
+    | Rect I32 I32
+
+rect () : Shape = Rect 1 2
+
+type Size =
+    width: I32 +
+    height: I32
+
+height (s: ref Size) : I32 = s.height
+
+main () = ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/parser/type_definition_recovery.an:4:6
+// 3 | type Point
+// 4 |     x: I32	// error: Expected `=` to begin the type definition but found `:`
+//   |      ^
+// 5 |     y: I32
+// 
+// examples/parser/type_definition_recovery.an:9:13
+//  9 | type Pair a B =	// error: Expected `=` to begin the type definition but found `B`
+//    |             ^
+// 10 |     first: a
+// 
+// examples/parser/type_definition_recovery.an:15:12
+//    | // error: Expected a field name or `|` to start this type body but found a newline
+// 15 | type Empty =
+//    |            ^
+// 
+// examples/parser/type_definition_recovery.an:21:7
+// 20 |     | Circle I32
+// 21 |     | square I32	// error: Expected a capitalized type name but found `square`
+//    |       ^^^^^^
+// 22 |     | Rect I32 I32
+// 
+// examples/parser/type_definition_recovery.an:27:16
+// 26 | type Size =
+// 27 |     width: I32 +	// error: Expected a newline after this field but found `+`
+//    |                ^
+// 28 |     height: I32
+// 
+// Found 5 errors and 0 warnings
+

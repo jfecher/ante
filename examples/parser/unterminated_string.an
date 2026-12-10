@@ -1,0 +1,18 @@
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/parser/unterminated_string.an:16:24
+// 16 | farewell () : String = "goodbye	// error: Unterminated string literal
+//    |                        ^
+// 
+// Found 1 error and 0 warnings
+
+// A string left open at the end of the file ends at its line, so the code before it is
+// still checked. This test is written by hand since an overwrite would move this header
+// below the open string, where its quotes would close it.
+
+greeting () : String = "hello"
+
+farewell () : String = "goodbye
+
+id x = x

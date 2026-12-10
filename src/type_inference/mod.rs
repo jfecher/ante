@@ -999,6 +999,10 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
     /// Report that `actual` was found where `expected` was expected
     fn report_type_error(&self, actual: &Type, expected: &Type, kind: TypeErrorKind, locator: impl Locateable) {
+        // A type containing an error comes from an error that was already reported
+        if actual.contains_error(&self.bindings) || expected.contains_error(&self.bindings) {
+            return;
+        }
         let location = locator.locate(self);
         if let (Type::Function(actual), Type::Function(expected)) =
             (self.follow_type(actual), self.follow_type(expected))

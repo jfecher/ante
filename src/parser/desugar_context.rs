@@ -57,6 +57,11 @@ impl DesugarContext {
         self.original.exprs.len() + self.more_exprs.len()
     }
 
+    /// True if the parser had to recover from an error inside this item
+    pub fn has_parse_errors(&self) -> bool {
+        self.original.has_parse_errors
+    }
+
     pub fn patterns_len(&self) -> usize {
         self.original.patterns.len() + self.more_patterns.len()
     }

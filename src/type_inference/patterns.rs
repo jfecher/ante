@@ -96,11 +96,6 @@ enum Pattern {
     /// 1 <= n < 20.
     #[allow(unused)]
     Range(u64, u64),
-
-    /// An error occurred while translating this pattern. This Pattern kind always translates
-    /// to a Fail branch in the decision tree, although the compiler is expected to halt
-    /// with errors before execution.
-    Error,
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -183,10 +178,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
     /// Converts a [cst::Pattern] into an easier form usable by the match compiler.
     ///
-    /// If the given pattern is unable to be converted, an error is issued and None is returned.
+    /// Returns None if the given pattern cannot be converted. Every such pattern has been reported.
     fn convert_pattern(&mut self, pattern: PatternId) -> Option<Pattern> {
         Some(match self.pattern_of(pattern).as_ref() {
-            cst::Pattern::Error => Pattern::Error,
+            // The parser already reported this, and checking exhaustiveness would report the
+            // cases it was meant to cover as missing
+            cst::Pattern::Error => return None,
             cst::Pattern::Variable(name_id) => Pattern::Variable(*name_id),
             cst::Pattern::Literal(Literal::Unit) => Pattern::Constructor(Constructor::Unit, Vec::new()),
             cst::Pattern::Literal(Literal::Bool(value)) => {

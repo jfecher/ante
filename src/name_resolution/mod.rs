@@ -19,6 +19,7 @@ use crate::{
         VisibleDefinitions, VisibleDefinitionsResult,
     },
     iterator_extensions::mapvec,
+    lexer::token::Token,
     name_resolution::{builtin::Builtin, namespace::CrateId},
     parser::{
         cst::{
@@ -405,7 +406,9 @@ impl<'local, 'inner> Resolver<'local, 'inner> {
     }
 
     fn warn_if_unused(&mut self, name: &Name, id: NameId) {
-        if self.checked_locals.contains(&id)
+        // Code lost to parser recovery may have used any local, so unused warnings would be noise
+        if !self.context.has_parse_errors()
+            && self.checked_locals.contains(&id)
             && !self.used_locals.contains(&id)
             && !name.starts_with('_')
             && !self.context.is_synthetic_name(id)
@@ -717,6 +720,11 @@ impl<'local, 'inner> Resolver<'local, 'inner> {
     }
 
     fn emit_diagnostic(&self, diagnostic: Diagnostic) {
+        if let Diagnostic::NameNotInScope { name, .. } = &diagnostic
+            && Token::is_keyword_name(name)
+        {
+            return;
+        }
         self.compiler.accumulate(diagnostic);
     }
 

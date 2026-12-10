@@ -1233,6 +1233,10 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
 
     /// Report that no `Drop` impl was found for `dropped`
     fn report_missing_drop(&mut self, dropped: &Dropped) {
+        // Code lost to parser recovery may have moved the value
+        if self.tc.current_context().has_parse_errors() {
+            return;
+        }
         let target = self.tc.drop_type(dropped.typ.clone());
         let suggestions = self.tc.collect_import_suggestions(&target);
         let error = self.tc.missing_drop(dropped, suggestions);

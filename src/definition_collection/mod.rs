@@ -297,6 +297,10 @@ pub fn visible_types_impl(context: &VisibleTypes, db: &DbHandle) -> Arc<TypeDefi
 
 pub(crate) fn kind_of_type_definition(definition: &TypeDefinition) -> Kind {
     use std::num::NonZeroUsize;
+    // The parser may have stopped partway through the generics, so any arguments are accepted
+    if matches!(definition.body, crate::parser::cst::TypeDefinitionBody::Error) {
+        return Kind::Error;
+    }
     let result = if definition.kind.is_effect() { Kind::Effect } else { Kind::Type };
     let n = definition.generics.len();
     if n == 0 {

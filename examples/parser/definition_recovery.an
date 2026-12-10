@@ -1,0 +1,40 @@
+// A function missing its `=` is still defined so its callers resolve
+double (x: I32) : I32
+    x * 2
+
+// `=` in a condition is reported as a mistyped comparison
+is_three (x: I32) : Bool =
+    if x = 3 then true else false
+
+// A missing else branch keeps the rest of the if expression
+sign (x: I32) : I32 =
+    y = if x > 0 then 1 else
+    y
+
+main () =
+    print (double 2 + sign 1)
+    print (is_three 3)
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/parser/definition_recovery.an:3:7
+// 2 | double (x: I32) : I32
+// 3 |     x * 2	// error: Expected `=` to begin the function body but found `*`
+//   |       ^
+// 
+// examples/parser/definition_recovery.an:7:10
+// 6 | is_three (x: I32) : Bool =
+//   |     // error: Expected a `then` to end this if condition but found `=`
+//   |     // note: use `==` to compare values
+// 7 |     if x = 3 then true else false
+//   |          ^
+// 
+// examples/parser/definition_recovery.an:11:25
+// 10 | sign (x: I32) : I32 =
+// 11 |     y = if x > 0 then 1 else	// error: Expected an expression but found a newline
+//    |                         ^^^^
+// 12 |     y
+// 
+// Found 3 errors and 0 warnings
+

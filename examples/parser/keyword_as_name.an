@@ -1,0 +1,64 @@
+// A keyword used as a name is reported at each use, but the name still binds
+// so its uses don't cascade into more errors
+sum_to (n: I32) : I32 =
+    mut total = 0
+    var loop = n
+    while loop > 0 do
+        total += loop
+        loop -= 1
+    total
+
+read_twice (n: I32) : I32 =
+    handle = n
+    handle |> add_one |> add_one
+
+add_one (x: I32) : I32 = x + 1
+
+main () = print (sum_to 3 + read_twice 1)
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/parser/keyword_as_name.an:4:5
+// 3 | sum_to (n: I32) : I32 =
+// 4 |     mut total = 0	// error: Mutable variables are declared with var, not mut
+//   |     ^^^
+// 5 |     var loop = n
+// 
+// examples/parser/keyword_as_name.an:5:9
+// 4 |     mut total = 0
+// 5 |     var loop = n	// error: loop is a keyword and cannot be used as a name
+//   |         ^^^^
+// 6 |     while loop > 0 do
+// 
+// examples/parser/keyword_as_name.an:6:11
+// 5 |     var loop = n
+// 6 |     while loop > 0 do	// error: loop is a keyword and cannot be used as a name
+//   |           ^^^^
+// 7 |         total += loop
+// 
+// examples/parser/keyword_as_name.an:7:18
+// 6 |     while loop > 0 do
+// 7 |         total += loop	// error: loop is a keyword and cannot be used as a name
+//   |                  ^^^^
+// 8 |         loop -= 1
+// 
+// examples/parser/keyword_as_name.an:8:9
+//  7 |         total += loop
+//  8 |         loop -= 1	// error: loop is a keyword and cannot be used as a name
+//    |         ^^^^
+//  9 |     total
+// 
+// examples/parser/keyword_as_name.an:12:5
+// 11 | read_twice (n: I32) : I32 =
+// 12 |     handle = n	// error: handle is a keyword and cannot be used as a name
+//    |     ^^^^^^
+// 13 |     handle |> add_one |> add_one
+// 
+// examples/parser/keyword_as_name.an:13:5
+// 12 |     handle = n
+// 13 |     handle |> add_one |> add_one	// error: handle is a keyword and cannot be used as a name
+//    |     ^^^^^^
+// 
+// Found 7 errors and 0 warnings
+

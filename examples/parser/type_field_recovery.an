@@ -1,0 +1,21 @@
+// A field missing its colon is reported but keeps its type and fields
+type Point =
+    x I32
+    y: I32
+    z: I32
+
+sum (p: ref Point) : I32 = p.x + p.y + p.z
+
+main () = ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/parser/type_field_recovery.an:3:7
+// 2 | type Point =
+// 3 |     x I32	// error: Expected a colon separating the field name from its type but found `I32`
+//   |       ^^^
+// 4 |     y: I32
+// 
+// Found 1 error and 0 warnings
+

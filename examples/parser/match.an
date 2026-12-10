@@ -37,13 +37,14 @@ main () =
 //         | _ -> y
 //     "after"
 //     match s
+//     | (error) -> (error)
 //     "done"
 
 // expected stderr:
-// examples/parser/match.an:20:5
+// examples/parser/match.an:20:7
 // 19 |     match s
-// 20 |     | "bar" -> 1	// error: Expected an expression but found `|`
-//    |     ^
+// 20 |     | "bar" -> 1	// error: Expected a pattern but found `"bar"`
+//    |       ^^^^^
 // 21 |     "done"
 // 
 // Found 1 error and 0 warnings

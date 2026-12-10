@@ -1,0 +1,47 @@
+type Button = | Number I32 | Replace I32 I32
+
+// A branch without a body is reported without losing the other branches
+press (button: Button) : I32 =
+    match button
+    | Number n ->
+    | Replace n m -> n + m
+
+// A branch missing its `->` keeps the branches after it
+digit (x: I32) : I32 =
+    match x
+    | 1 2
+    | _ -> 3
+
+effect Ask =
+    ask: fn Unit -> I32
+
+answer () : I32 =
+    handle ask ()
+    | ask () ->
+
+main () =
+    print (press (Number 1) + digit 1 + answer ())
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/parser/match_branch_recovery.an:6:16
+// 5 |     match button
+// 6 |     | Number n ->	// error: Expected a branch body after `->` but found a newline
+//   |                ^^
+// 7 |     | Replace n m -> n + m
+// 
+// examples/parser/match_branch_recovery.an:12:9
+// 11 |     match x
+//    |     // error: Expected a `->` to separate the match pattern from the match branch but found `2`
+// 12 |     | 1 2
+//    |         ^
+// 13 |     | _ -> 3
+// 
+// examples/parser/match_branch_recovery.an:20:14
+// 19 |     handle ask ()
+// 20 |     | ask () ->	// error: Expected a branch body after `->` but found an unindent
+//    |              ^^
+// 
+// Found 3 errors and 0 warnings
+

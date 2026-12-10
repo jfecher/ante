@@ -4,6 +4,7 @@ use crate::{
     diagnostics::{Diagnostic, NameKind, UnimplementedItem},
     incremental::{ExportedDefinitions, GetItem, GetItemRaw, GetType, RawItem, Resolve},
     iterator_extensions::mapvec,
+    lexer::token::Token,
     name_resolution::{
         Origin, TraitMember,
         builtin::Builtin,
@@ -687,8 +688,11 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// Issue a NameNotInScope error and return Type::Error
     fn issue_name_not_in_scope_error(&self, path: PathId) -> Type {
         let name = self.current_context()[path].last_name().clone();
-        let location = self.current_context().path_location(path).clone();
-        self.compiler.accumulate(Diagnostic::NameNotInScope { name, location });
+        // A keyword used as a name was already reported by the parser
+        if !Token::is_keyword_name(&name) {
+            let location = self.current_context().path_location(path).clone();
+            self.compiler.accumulate(Diagnostic::NameNotInScope { name, location });
+        }
         Type::ERROR
     }
 
@@ -975,7 +979,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 Type::Variable(_) if self.is_concrete_type_or_numeric_typevar(&first_type) => {
                     Diagnostic::NameNotInScope { name, location }
                 },
-                typ if typ.is_error() => Diagnostic::NameNotInScope { name, location },
+                _ if first_type.contains_error(&self.bindings) => Diagnostic::NameNotInScope { name, location },
                 Type::Variable(_) => Diagnostic::ArgumentTypeMustBeKnown { name, location },
                 _ => {
                     let typ = self.type_to_string(&first_type);
@@ -1263,12 +1267,23 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             let location = expr.locate(self);
             self.compiler.accumulate(Diagnostic::TypeMustBeKnownMemberAccess { location });
             Type::ERROR
+        } else if struct_type.contains_error(&self.bindings) || self.has_unparsed_body(&struct_type) {
+            // The error that made these fields unknown was already reported
+            Type::ERROR
         } else {
             let typ = self.type_to_string(&struct_type);
             let location = expr.locate(self);
             self.compiler.accumulate(Diagnostic::NoSuchFieldForType { typ, location, name: member_name });
             Type::ERROR
         }
+    }
+
+    /// True if the type is a user-defined type whose body failed to parse, so its fields are unknown
+    fn has_unparsed_body(&self, typ: &Type) -> bool {
+        let Some(owner) = self.field_owner(typ) else { return false };
+        let (item, _) = GetItem(owner.top_level_item).get(self.compiler);
+        matches!(&item.kind, cst::TopLevelItemKind::TypeDefinition(definition)
+            if matches!(definition.body, cst::TypeDefinitionBody::Error))
     }
 
     /// The user-defined type whose fields a value of type `typ` has, looking through a reference or pointer

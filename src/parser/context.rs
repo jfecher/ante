@@ -23,6 +23,9 @@ pub struct TopLevelContext {
     pub pattern_locations: VecMap<PatternId, Location>,
     pub path_locations: VecMap<PathId, Location>,
     pub name_locations: VecMap<NameId, Location>,
+
+    /// True if the parser recovered from an error within this item
+    pub has_parse_errors: bool,
 }
 
 impl TopLevelContext {
@@ -37,6 +40,7 @@ impl TopLevelContext {
             names: VecMap::default(),
             path_locations: VecMap::default(),
             name_locations: VecMap::default(),
+            has_parse_errors: false,
         }
     }
 

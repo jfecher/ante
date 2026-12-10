@@ -1,0 +1,84 @@
+// Traits, effects and impls whose definitions fail to parse are kept
+trait Area a =
+    area: fn a -> I32
+    perimeter fn a -> I32
+    name: fn a -> String
+
+describe (x: a) {Area a} : String = name x
+
+effect Log =
+    log: fn String -> Unit
+    warn fn String -> Unit
+    count: fn Unit -> I32
+
+logged () : I32 can Log = count ()
+
+trait Empty a =
+
+effect Quiet
+    hush: fn Unit -> Unit
+
+quiet () : Unit can Quiet = ()
+
+trait Twice a =
+    twice: fn a -> a
+
+impl twice_i32: Twice I32 =
+    twice x = x * 2
+
+impl Twice U8 with
+    twice x = x * 2
+
+use_twice () : I32 = twice 1i32
+
+use_unnamed () : U8 = twice 2u8
+
+main () = ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/parser/trait_effect_recovery.an:5:15
+// 4 |     area: fn a -> I32
+//   |     // error: Expected a `:` to separate this declaration's name from its type but found `fn`
+// 5 |     perimeter fn a -> I32
+//   |               ^^
+// 6 |     name: fn a -> String
+// 
+// examples/parser/trait_effect_recovery.an:12:10
+// 11 |     log: fn String -> Unit
+//    |     // error: Expected a `:` to separate this declaration's name from its type but found `fn`
+// 12 |     warn fn String -> Unit
+//    |          ^^
+// 13 |     count: fn Unit -> I32
+// 
+// examples/parser/trait_effect_recovery.an:17:15
+// 17 | trait Empty a =	// error: Expected a declaration name but found a newline
+//    |               ^
+// 
+// examples/parser/trait_effect_recovery.an:20:9
+// 19 | effect Quiet
+//    |     // error: Expected `=` to separate this effect's signature from its body but found `:`
+// 20 |     hush: fn Unit -> Unit
+//    |         ^
+// 
+// examples/parser/trait_effect_recovery.an:22:21
+//    | // error: Expected a type constructor of kind effect, but found one of kind type -> effect
+// 22 | quiet () : Unit can Quiet = ()
+//    |                     ^^^^^
+// 
+// examples/parser/trait_effect_recovery.an:27:27
+//    | // error: Expected `with` to separate this impl's signature from its body but found `=`
+// 27 | impl twice_i32: Twice I32 =
+//    |                           ^
+// 28 |     twice x = x * 2
+// 
+// examples/parser/trait_effect_recovery.an:30:6
+//    | // error: Expected an identifier but found `Twice`
+//    | // note: an impl needs a name, as in `impl name: Trait args with`
+// 30 | impl Twice U8 with
+//    |      ^^^^^
+// 31 |     twice x = x * 2
+// 
+// Found 7 errors and 0 warnings
+

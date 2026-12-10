@@ -1,0 +1,39 @@
+// A stray token ends only its own statement, not the rest of the block
+clamp (x: I32) : I32 =
+    y = x + 1)
+    if y > 10 then
+        z = y * 2 ]
+        z
+    else
+        y
+
+// The expression inside an unclosed parenthesis is kept
+inc (x: I32) : I32 =
+    y = (x + 1
+    y
+
+main () = print (clamp 3 + inc 2)
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/parser/block_recovery.an:3:14
+// 2 | clamp (x: I32) : I32 =
+// 3 |     y = x + 1)	// error: Expected a newline after this statement but found `)`
+//   |              ^
+// 4 |     if y > 10 then
+// 
+// examples/parser/block_recovery.an:5:19
+// 4 |     if y > 10 then
+// 5 |         z = y * 2 ]	// error: Expected a newline after this statement but found `]`
+//   |                   ^
+// 6 |         z
+// 
+// examples/parser/block_recovery.an:12:14
+// 11 | inc (x: I32) : I32 =
+// 12 |     y = (x + 1	// error: Expected a `)` to close this `(` but found a newline
+//    |              ^
+// 13 |     y
+// 
+// Found 3 errors and 0 warnings
+

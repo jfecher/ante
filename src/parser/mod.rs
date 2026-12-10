@@ -8,7 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    diagnostics::{ConfusingBodyKind, Diagnostic, ErrorDefault, Hint, Location, Span},
+    diagnostics::{ConfusingBodyKind, Diagnostic, DiagnosticKind, ErrorDefault, Hint, Location, Span},
     incremental,
     iterator_extensions::mapvec,
     lexer::{
@@ -44,11 +44,17 @@ pub struct ParseResult {
 type Result<T> = std::result::Result<T, ParseError>;
 
 /// Diagnostics are only built when [Parser::report_errors] is set
-struct ParseError(Option<Box<Diagnostic>>);
+struct ParseError {
+    diagnostic: Option<Box<Diagnostic>>,
+    /// The index of the token where the error was raised. A failed parse is rewound, so this is
+    /// the only record of how far it got.
+    token_index: usize,
+}
 
 impl ParseError {
     fn with_hint(self, hint: Hint) -> Self {
-        ParseError(self.0.map(|diagnostic| Box::new(diagnostic.with_hint(hint))))
+        let diagnostic = self.diagnostic.map(|diagnostic| Box::new(diagnostic.with_hint(hint)));
+        ParseError { diagnostic, ..self }
     }
 }
 
@@ -73,6 +79,12 @@ struct Parser<'tokens> {
 
     /// Failures recorded while `report_errors` was false
     unreported_errors: usize,
+
+    /// The number of diagnostics when the current top level item started
+    item_diagnostics_start: usize,
+
+    /// True if the current top level item contains a token the lexer reported as invalid
+    item_has_invalid_token: bool,
 
     /// Shared names for operators and compiler-inserted identifiers
     operator_names: FxHashMap<Token, Name>,
@@ -120,6 +132,8 @@ impl<'tokens> Parser<'tokens> {
             current_context: TopLevelContext::new(file_id),
             report_errors,
             unreported_errors: 0,
+            item_diagnostics_start: 0,
+            item_has_invalid_token: false,
             operator_names: Default::default(),
             static_names: Default::default(),
         }
@@ -151,7 +165,7 @@ impl<'tokens> Parser<'tokens> {
 
     /// Record a parse failure which was recovered from
     fn report(&mut self, error: ParseError) {
-        match error.0 {
+        match error.diagnostic {
             Some(diagnostic) => self.diagnostics.push(*diagnostic),
             None => self.unreported_errors += 1,
         }
@@ -238,6 +252,84 @@ impl<'tokens> Parser<'tokens> {
         false
     }
 
+    /// True if the current token is a keyword that the next token shows is being used as a name,
+    /// as in `handle = open path`. No keyword is followed by an equals sign or by most binary
+    /// operators. The exceptions are operators that can also begin an expression or end a
+    /// statement. A keyword that is a plausible name is also taken as one when the line or group
+    /// ends right after it, since the construct it would begin is empty.
+    fn at_keyword_used_as_name(&self) -> bool {
+        let current = self.current_token();
+        let next = self.peek_next_token();
+        let ends_expression = matches!(
+            next,
+            Token::Newline | Token::Unindent | Token::EndOfInput | Token::ParenthesisRight | Token::BracketRight
+        );
+        current.is_keyword()
+            && (*next == Token::Equal
+                || (Self::precedence(next, true).is_some()
+                    && !matches!(next, Token::Subtract | Token::Semicolon | Token::Is | Token::As))
+                || (ends_expression && Self::keyword_is_plausible_name(current)))
+    }
+
+    fn keyword_is_plausible_name(token: &Token) -> bool {
+        use Token::*;
+        matches!(
+            token,
+            Effect
+                | Export
+                | Extern
+                | Handle
+                | Imm
+                | Impl
+                | Import
+                | Loop
+                | Match
+                | Module
+                | Move
+                | Mut
+                | Ref
+                | Trait
+                | Type
+                | Var
+        )
+    }
+
+    /// Report the keyword at the current token and treat it as a name so later uses still resolve
+    fn parse_keyword_as_name(&mut self) -> (Name, Location) {
+        let keyword = self.current_token().clone();
+        let location = self.current_token_location();
+        let name = self.operator_name(&keyword);
+        self.diagnostics.push(Diagnostic::ParserKeywordAsName { keyword, location: location.clone() });
+        self.advance();
+        (name, location)
+    }
+
+    /// Expect the bracket closing an expression. A bracket missing at the end of a line is only
+    /// reported, since the expression may still be being written.
+    fn expect_closing(&mut self, token: Token, message: &'static str) -> Result<()> {
+        match self.expect(token, message) {
+            Err(error) if self.at_line_end() => {
+                self.report(error);
+                Ok(())
+            },
+            result => result,
+        }
+    }
+
+    /// True if the current token ends the current line
+    fn at_line_end(&self) -> bool {
+        matches!(self.current_token(), Token::Newline | Token::Unindent | Token::EndOfInput)
+    }
+
+    /// Skip a newline if the next line begins with one of the given tokens
+    fn skip_newline_before(&mut self, tokens: &[Token]) {
+        if *self.current_token() == Token::Newline
+            && self.try_peek_next_token().is_some_and(|next| tokens.contains(next))
+        {
+            self.advance();
+        }
+    }
+
     /// True if we are at (or past) the end of input
     fn at_end_of_input(&self) -> bool {
         // The +1 accounts for the last token being `Token::EndOfInput`
@@ -289,17 +381,29 @@ impl<'tokens> Parser<'tokens> {
     /// Return a `ParserExpected` error.
     /// Uses the current token as the actual token for comparison and for the location for the error.
     fn expected<T>(&self, message: impl Into<String>) -> Result<T> {
+        Err(self.expected_error(message))
+    }
+
+    /// Report what was expected at the current token without failing the parse
+    fn report_expected(&mut self, message: impl Into<String>) {
+        let error = self.expected_error(message);
+        self.report(error);
+    }
+
+    fn expected_error(&self, message: impl Into<String>) -> ParseError {
         if !self.report_errors {
-            return Err(ParseError(None));
+            return ParseError { diagnostic: None, token_index: self.token_index };
         }
         let message = message.into();
         let actual = self.current_token().clone();
         let location = match self.current_token() {
-            // If we were expecting something and got a newline, the error is on the previous line, not the current one.
-            Token::Newline => self.previous_token_location(),
+            // These tokens start where the next line begins, but the missing item belongs at the end of
+            // the previous line.
+            Token::Newline | Token::Indent | Token::Unindent | Token::EndOfInput => self.previous_token_location(),
             _ => self.current_token_location(),
         };
-        Err(ParseError(Some(Box::new(Diagnostic::ParserExpected { message, actual, location, hint: None }))))
+        let diagnostic = Some(Box::new(Diagnostic::ParserExpected { message, actual, location, hint: None }));
+        ParseError { diagnostic, token_index: self.token_index }
     }
 
     /// Reserve a space for an expression.
@@ -393,7 +497,10 @@ impl<'tokens> Parser<'tokens> {
     fn new_top_level_id_helper(&mut self, hash: u64) -> TopLevelId {
         let id = TopLevelId::new(self.file_id, hash);
         let empty_context = TopLevelContext::new(self.file_id);
-        let old_context = std::mem::replace(&mut self.current_context, empty_context);
+        let mut old_context = std::mem::replace(&mut self.current_context, empty_context);
+        let item_diagnostics = &self.diagnostics[self.item_diagnostics_start..];
+        old_context.has_parse_errors =
+            self.item_has_invalid_token || item_diagnostics.iter().any(|d| matches!(d.kind(), DiagnosticKind::Error));
         self.top_level_data.insert(id, Shared::new(old_context));
         id
     }
@@ -420,9 +527,10 @@ impl<'tokens> Parser<'tokens> {
                 Token::Unindent => {
                     // Since we could recover from anywhere in the program, its possible
                     // we recover from, e.g. the middle of a function body and hit an
-                    // unindent before we hit a newline.
+                    // unindent before we hit a newline. That unindent ends the enclosing
+                    // block so it must be left for the block to consume.
                     if indents == 0 {
-                        break;
+                        return;
                     } else {
                         indents -= 1;
                     }
@@ -432,8 +540,20 @@ impl<'tokens> Parser<'tokens> {
             }
             self.advance();
         }
+    }
 
-        while !self.at_end_of_input() && *self.current_token() != Token::Newline {
+    /// Skip to the unindent closing the current block, skipping over any nested blocks.
+    /// Returns false if the end of input was reached first.
+    fn recover_to_matching_unindent(&mut self) -> bool {
+        let mut indents = 0;
+        loop {
+            match self.current_token() {
+                Token::Indent => indents += 1,
+                Token::Unindent if indents == 0 => return true,
+                Token::Unindent => indents -= 1,
+                Token::EndOfInput => return false,
+                _ => (),
+            }
             self.advance();
         }
     }
@@ -464,14 +584,20 @@ impl<'tokens> Parser<'tokens> {
     /// So any newlines within indented blocks will be skipped until an
     /// unbalanced unindent or newline on the same indentation level is found.
     fn try_parse_or_recover_to_newline<T>(&mut self, parser: impl FnOnce(&mut Self) -> Result<T>) -> Option<T> {
-        match parser(self) {
-            Ok(item) => Some(item),
-            Err(error) => {
-                self.report(error);
-                self.recover_to_next_newline_or_unindent();
-                None
-            },
-        }
+        parser(self).map_err(|error| self.report_and_skip_line(error)).ok()
+    }
+
+    /// Report an error and skip the rest of the line it occurred on
+    fn report_and_skip_line(&mut self, error: ParseError) {
+        self.report(error);
+        self.recover_to_next_newline_or_unindent();
+    }
+
+    /// Report an error and skip the rest of its line, returning an error expression at the given
+    /// location in place of what failed to parse
+    fn recover_with_error_expr(&mut self, error: ParseError, location: Location) -> ExprId {
+        self.report_and_skip_line(error);
+        self.push_expr(Expr::Error, location)
     }
 
     /// Run the given parse function and return its result on success.
@@ -584,13 +710,12 @@ impl<'tokens> Parser<'tokens> {
         let items = self.delimited_until_recover(Comma, &[Newline, EndOfInput], |this| {
             let (name, location) = this
                 .parse_ident_or_type_name()
-                .map_err(|_| this.expected::<()>("an identifier, type name, or operator to export").unwrap_err())?;
+                .map_err(|_| this.expected_error("an identifier, type name, or operator to export"))?;
 
             // `Type.method` or `Type.Variant`
             if this.accept(Token::MemberAccess) {
-                let (method, method_location) = this
-                    .parse_ident_or_type_name()
-                    .map_err(|_| this.expected::<()>("a method name to export").unwrap_err())?;
+                let (method, method_location) =
+                    this.parse_ident_or_type_name().map_err(|_| this.expected_error("a method name to export"))?;
                 Ok(ExportEntry { qualifier: Some((name, location)), name: method, location: method_location })
             } else {
                 Ok(ExportEntry { qualifier: None, name, location })
@@ -598,9 +723,8 @@ impl<'tokens> Parser<'tokens> {
         });
 
         if *self.current_token() != Newline {
-            let error = self.expected::<()>("an identifier, type name, or operator to export").unwrap_err();
-            self.report(error);
-            self.recover_to_next_newline_or_unindent();
+            let error = self.expected_error("an identifier, type name, or operator to export");
+            self.report_and_skip_line(error);
         }
 
         self.accept(Newline);
@@ -718,6 +842,8 @@ impl<'tokens> Parser<'tokens> {
                 return items;
             }
 
+            self.item_diagnostics_start = self.diagnostics.len();
+            self.item_has_invalid_token = false;
             if let Some(item) = self.try_parse_or_recover_to_newline(|this| this.parse_top_level_item(comments)) {
                 items.push(Shared::new(item));
             }
@@ -744,7 +870,7 @@ impl<'tokens> Parser<'tokens> {
 
         let kind = match self.current_token() {
             Token::Identifier(_) | Token::TypeName(_) | Token::ParenthesisLeft | Token::Implicit => {
-                let definition = self.parse_definition()?;
+                let definition = self.parse_definition(true)?;
                 // parse_definition can eat the trailing newline
                 if *self.previous_token() == Token::Newline {
                     self.token_index -= 1;
@@ -821,20 +947,20 @@ impl<'tokens> Parser<'tokens> {
     }
 
     /// definition: non_function_definition | function_definition
-    fn parse_definition(&mut self) -> Result<Definition> {
+    ///
+    /// When only definitions may appear here, a function whose signature fails after its
+    /// parameters is still defined and given an error body.
+    fn parse_definition(&mut self, definitions_only: bool) -> Result<Definition> {
         match self.current_token() {
             Token::Var => self.parse_non_function_definition(),
+            Token::Mut if *self.peek_next_token() != Token::Equal => self.parse_non_function_definition(),
             Token::TypeName(_) if self.at_method_definition() => {
                 self.advance();
                 self.expected("a parameter or `=`").map_err(|error| error.with_hint(Hint::NoMethods))
             },
-            _ => {
-                if let Ok(function) = self.try_(Self::parse_function_definition) {
-                    Ok(function)
-                } else {
-                    self.parse_non_function_definition()
-                }
-            },
+            _ => self
+                .try_(|this| this.parse_function_definition(definitions_only))
+                .or_else(|_| self.parse_non_function_definition()),
         }
     }
 
@@ -847,7 +973,7 @@ impl<'tokens> Parser<'tokens> {
     /// non_function_definition: 'implicit'? 'mut'? pattern '=' expression
     fn parse_non_function_definition(&mut self) -> Result<Definition> {
         let implicit = self.accept(Token::Implicit);
-        let mutable = self.accept(Token::Var);
+        let mutable = self.accept(Token::Var) || self.accept_mut_as_var();
         let pattern = self.parse_pattern()?;
         self.expect(Token::Equal, "`=` to begin the function body")?;
 
@@ -858,18 +984,46 @@ impl<'tokens> Parser<'tokens> {
         Ok(Definition::new(implicit, mutable, pattern, rhs))
     }
 
+    /// Accept and report a mut written in place of var
+    fn accept_mut_as_var(&mut self) -> bool {
+        if *self.current_token() != Token::Mut {
+            return false;
+        }
+        let location = self.current_token_location();
+        self.diagnostics.push(Diagnostic::ParserMutDefinition { location });
+        self.advance();
+        true
+    }
+
     /// function_definition: function_name_pattern parameter+ (':' typ)? effects_clause '=' expression
-    fn parse_function_definition(&mut self) -> Result<Definition> {
+    fn parse_function_definition(&mut self, definitions_only: bool) -> Result<Definition> {
         let start_location = self.current_token_location();
         let implicit = self.accept(Token::Implicit);
         let name = self.parse_function_name_pattern()?;
-        let parameters = self.parse_function_parameters()?;
-        let (return_type, effects) = self.parse_function_signature_tail()?;
-
+        let parameters_start = self.token_index;
+        let parameters = match self.parse_function_parameters() {
+            Ok(parameters) => parameters,
+            // Parameters that fail partway through still show this is a function the user is writing
+            Err(error) if definitions_only && error.token_index > parameters_start => {
+                let rhs = self.recover_with_error_expr(error, self.current_token_location());
+                return Ok(Definition::new(implicit, false, name, rhs));
+            },
+            Err(error) => return Err(error),
+        };
         let lambda_id = self.reserve_expr();
-        let body = self
-            .try_parse_or_recover_to_newline(|this| this.parse_block_or_expression())
-            .unwrap_or_else(|| self.push_expr(Expr::Error, self.current_token_location()));
+
+        let (return_type, effects, body) = match self.parse_function_signature_tail() {
+            Ok((return_type, effects)) => {
+                let body = self
+                    .try_parse_or_recover_to_newline(|this| this.parse_block_or_expression())
+                    .unwrap_or_else(|| self.push_expr(Expr::Error, self.current_token_location()));
+                (return_type, effects, body)
+            },
+            Err(error) if definitions_only => {
+                (None, None, self.recover_with_error_expr(error, self.current_token_location()))
+            },
+            Err(error) => return Err(error),
+        };
 
         let lambda = Expr::Lambda(Lambda { return_type, effects, ..Lambda::new(parameters, body) });
         self.insert_expr(lambda_id, lambda, start_location);
@@ -878,7 +1032,8 @@ impl<'tokens> Parser<'tokens> {
 
     /// function_signature_tail: (':' typ)? effects_clause '='
     fn parse_function_signature_tail(&mut self) -> Result<(Option<Type>, Option<Vec<Type>>)> {
-        self.accept(Token::Newline);
+        // The signature may continue on the next line, but only if that line continues it
+        self.skip_newline_before(&[Token::Colon, Token::Can, Token::Is, Token::Equal]);
 
         let return_type = self.accept(Token::Colon).then_some(()).and_then(|_| {
             self.parse_with_recovery(Self::parse_pair_type, Token::Equal, &[Token::Newline, Token::Indent]).ok()
@@ -893,6 +1048,7 @@ impl<'tokens> Parser<'tokens> {
         self.with_pattern_id_and_location(|this| match this.current_token() {
             Token::Identifier(_) | Token::ParenthesisLeft => this.parse_ident_id().map(Pattern::Variable),
             Token::TypeName(_) => this.parse_type_name_id().map(Pattern::Variable),
+            _ if this.at_keyword_used_as_name() => this.parse_ident_id().map(Pattern::Variable),
             _ => this.expected("a definition name"),
         })
     }
@@ -904,12 +1060,17 @@ impl<'tokens> Parser<'tokens> {
         self.expect(Token::Type, "`type`")?;
         let name = self.parse_type_name_id()?;
         let generics = self.parse_generics(true);
-        self.expect(Token::Equal, "`=` to begin the type definition").map_err(|e| match self.current_token() {
-            Token::Newline | Token::EndOfInput => e.with_hint(Hint::FieldlessTypesNeedConstructors),
-            _ => e,
-        })?;
+        let equal = self.expect(Token::Equal, "`=` to begin the type definition");
 
-        let body = self.parse_type_body()?;
+        let body = self
+            .try_parse_or_recover_to_newline(|this| {
+                equal.map_err(|e| match this.current_token() {
+                    Token::Newline | Token::EndOfInput => e.with_hint(Hint::FieldlessTypesNeedConstructors),
+                    _ => e,
+                })?;
+                this.parse_type_body()
+            })
+            .unwrap_or(TypeDefinitionBody::Error);
 
         Ok(TypeDefinition { shared, mutable, name, generics, body, kind: TypeDefinitionKind::Type })
     }
@@ -976,32 +1137,30 @@ impl<'tokens> Parser<'tokens> {
 
     fn parse_indented_type_body(&mut self) -> Result<TypeDefinitionBody> {
         match self.current_token() {
-            Token::Identifier(_) if *self.peek_next_token() == Token::Colon => {
-                let fields = self.delimited(
+            Token::Identifier(_) if self.at_indented_struct_body() => {
+                let fields = self.parse_lines(
+                    "field",
+                    |_| false,
                     |this| {
-                        let field_name = this.parse_ident_id()?;
-                        this.expect(Token::Colon, "a colon separating the field name from its type")?;
-                        let field_type = this.parse_type()?;
+                        let field = this.parse_struct_field(true)?;
                         this.accept(Token::Comma);
-                        Ok((field_name, field_type))
+                        Ok(field)
                     },
-                    Token::Newline,
-                    false,
                 );
                 Ok(TypeDefinitionBody::Struct(fields))
             },
             // enum
             Token::Pipe => {
-                let mut variants = self.delimited(
+                // Variants end at a with clause instead of reporting it as a missing pipe
+                let mut variants = self.parse_lines(
+                    "variant",
+                    |this| *this.current_token() == Token::With,
                     |this| {
                         this.expect(Token::Pipe, "`|`")?;
                         let variant_name = this.parse_type_name_id()?;
                         let parameters = this.parse_variant_fields();
                         Ok((variant_name, parameters))
                     },
-                    Token::Newline,
-                    // Trailing here so a following `with` clause doesn't give a "expected `|`" error
-                    true,
                 );
                 let common_fields = self.parse_with_clause_fields();
                 Self::append_common_fields(&mut variants, &common_fields);
@@ -1014,21 +1173,51 @@ impl<'tokens> Parser<'tokens> {
         }
     }
 
+    /// True if any line of this indented type body starts with a name and a colon, so a field
+    /// missing its colon is still parsed as part of a struct
+    fn at_indented_struct_body(&self) -> bool {
+        let mut depth = 0;
+        let mut line_start = true;
+        for (index, (token, _)) in self.tokens.iter().enumerate().skip(self.token_index) {
+            match token {
+                Token::Identifier(_) if line_start && depth == 0 => {
+                    if matches!(self.tokens.get(index + 1), Some((Token::Colon, _))) {
+                        return true;
+                    }
+                },
+                Token::Indent => depth += 1,
+                Token::Unindent if depth == 0 => return false,
+                Token::Unindent => depth -= 1,
+                Token::EndOfInput => return false,
+                _ => (),
+            }
+            line_start = *token == Token::Newline;
+        }
+        false
+    }
+
+    /// field: ident ':' type
+    ///
+    /// A missing colon is reported but the field is kept if a type follows it
+    fn parse_struct_field(&mut self, allow_pair: bool) -> Result<(NameId, Type)> {
+        let field_name = self.parse_ident_id()?;
+        let colon = self.expect(Token::Colon, "a colon separating the field name from its type");
+        let field_type = if allow_pair { self.parse_type() } else { self.parse_type_no_pair() };
+        match colon {
+            Ok(()) => Ok((field_name, field_type?)),
+            Err(error) => {
+                self.report(error);
+                Ok((field_name, field_type.unwrap_or_else(|_| Type::error_default(self.current_token_location()))))
+            },
+        }
+    }
+
     fn parse_non_indented_type_body(&mut self) -> Result<TypeDefinitionBody> {
         match self.current_token() {
             // struct
             Token::Identifier(_) if *self.peek_next_token() == Token::Colon => {
-                let fields = self.delimited(
-                    |this| {
-                        let field_name = this.parse_ident_id()?;
-                        this.expect(Token::Colon, "a colon separating the field name from its type")?;
-                        // Can't allow a pair type if we're using `,` as a field separator
-                        let field_type = this.parse_type_no_pair()?;
-                        Ok((field_name, field_type))
-                    },
-                    Token::Comma,
-                    true,
-                );
+                // Can't allow a pair type if we're using `,` as a field separator
+                let fields = self.delimited(|this| this.parse_struct_field(false), Token::Comma, true);
                 Ok(TypeDefinitionBody::Struct(fields))
             },
             // enum
@@ -1092,6 +1281,30 @@ impl<'tokens> Parser<'tokens> {
         })
     }
 
+    /// Parse one item per line until the block ends or at_end holds at the start of a line.
+    /// A line that fails to parse is reported and skipped so the lines after it are still parsed.
+    fn parse_lines<T>(
+        &mut self, what: &'static str, at_end: impl Fn(&Self) -> bool, mut item: impl FnMut(&mut Self) -> Result<T>,
+    ) -> Vec<T> {
+        let mut items = Vec::new();
+        while !matches!(self.current_token(), Token::Unindent | Token::EndOfInput) && !at_end(self) {
+            match item(self) {
+                Ok(parsed) => {
+                    items.push(parsed);
+                    if !self.at_line_end() {
+                        let error = self.expected_error(format!("a newline after this {what}"));
+                        self.report_and_skip_line(error);
+                    }
+                },
+                Err(error) => self.report_and_skip_line(error),
+            }
+            if !self.accept(Token::Newline) {
+                break;
+            }
+        }
+        items
+    }
+
     /// Parse an indented block using the given failable parser.
     /// On failure recovers to the unindent token and returns T::error_default.
     /// This only fails if there was no indent to begin with.
@@ -1107,7 +1320,7 @@ impl<'tokens> Parser<'tokens> {
 
         let expect_unindent = if result.is_err() {
             // If this returns false we reached the end of input without finding an unindent
-            self.recover_to(Token::Unindent, &[])
+            self.recover_to_matching_unindent()
         } else {
             true
         };
@@ -1115,7 +1328,7 @@ impl<'tokens> Parser<'tokens> {
         if expect_unindent && let Err(error) = self.expect(Token::Unindent, "the end of this block") {
             // If we stopped short of the unindent, skip everything until the unindent
             self.report(error);
-            if self.recover_to(Token::Unindent, &[]) {
+            if self.recover_to_matching_unindent() {
                 self.advance();
             }
         }
@@ -1567,27 +1780,19 @@ impl<'tokens> Parser<'tokens> {
         }
     }
 
-    /// Parse 0 or more of `parser` items
+    /// Parse 0 or more of `parser` items. A failed item is rolled back entirely.
     fn many0<T>(&mut self, mut parser: impl FnMut(&mut Self) -> Result<T>) -> Vec<T> {
         let mut items = Vec::new();
-        let mut last_success_position = self.token_index;
-        while let Ok(item) = parser(self) {
+        while let Ok(item) = self.try_(&mut parser) {
             items.push(item);
-            last_success_position = self.token_index;
         }
-        self.token_index = last_success_position;
         items
     }
 
-    /// Parse 1 or more of `parser` items
+    /// Parse 1 or more of `parser` items. A failed item is rolled back entirely.
     fn many1<T>(&mut self, mut parser: impl FnMut(&mut Self) -> Result<T>) -> Result<Vec<T>> {
-        let mut items = vec![parser(self)?];
-        let mut last_success_position = self.token_index;
-        while let Ok(item) = parser(self) {
-            items.push(item);
-            last_success_position = self.token_index;
-        }
-        self.token_index = last_success_position;
+        let mut items = vec![self.try_(&mut parser)?];
+        items.extend(self.many0(parser));
         Ok(items)
     }
 
@@ -1691,9 +1896,7 @@ impl<'tokens> Parser<'tokens> {
             if is_terminator(self) {
                 break;
             }
-            let message = format!("`{separator}` to separate items");
-            let error = self.expected::<()>(message).unwrap_err();
-            self.report(error);
+            self.report_expected(format!("`{separator}` to separate items"));
         }
         items
     }
@@ -1809,10 +2012,10 @@ impl<'tokens> Parser<'tokens> {
     }
 
     fn parse_function_parameter_pattern(&mut self) -> Result<PatternId> {
-        self.with_pattern_id_and_location(Self::parse_function_parameter_pattern_inner)
+        self.with_pattern_id_and_location(|this| this.parse_function_parameter_pattern_inner("a parameter"))
     }
 
-    fn parse_function_parameter_pattern_inner(&mut self) -> Result<Pattern> {
+    fn parse_function_parameter_pattern_inner(&mut self, expected: &'static str) -> Result<Pattern> {
         match self.current_token() {
             Token::UnitLiteral => {
                 self.advance();
@@ -1842,11 +2045,12 @@ impl<'tokens> Parser<'tokens> {
                 Ok(pattern)
             },
             Token::Identifier(_) => self.parse_ident_id().map(Pattern::Variable),
+            _ if self.at_keyword_used_as_name() => self.parse_ident_id().map(Pattern::Variable),
             Token::TypeName(_) => {
                 let path = self.parse_type_path_id()?;
                 Ok(Pattern::Constructor(path, Vec::new()))
             },
-            _ => self.expected("a parameter"),
+            _ => self.expected(expected),
         }
     }
 
@@ -1950,7 +2154,7 @@ impl<'tokens> Parser<'tokens> {
                 }
                 Ok(Pattern::Constructor(path, args))
             },
-            _ => self.parse_function_parameter_pattern_inner(),
+            _ => self.parse_function_parameter_pattern_inner("a pattern"),
         }
     }
 
@@ -2031,19 +2235,22 @@ impl<'tokens> Parser<'tokens> {
             return;
         }
 
-        let lhs = Argument::explicit(lhs);
-        let rhs = Argument::explicit(rhs);
+        let call = self.push_binary_call(operator, function_location, lhs, rhs);
+        results.push(call);
+    }
 
+    fn push_binary_call(&mut self, operator: &Token, operator_location: Location, lhs: ExprId, rhs: ExprId) -> ExprId {
+        let location = self.expr_location(lhs).to(&self.expr_location(rhs));
         let call = self.reserve_expr();
         let function = self.reserve_expr();
 
-        let components = vec![(self.operator_name(operator), function_location.clone())];
-        let path_id = self.push_path(Path { components }, function_location.clone());
-        self.insert_expr(function, Expr::Variable(path_id), function_location);
+        let components = vec![(self.operator_name(operator), operator_location.clone())];
+        let path_id = self.push_path(Path { components }, operator_location.clone());
+        self.insert_expr(function, Expr::Variable(path_id), operator_location);
 
-        let call_expr = Expr::Call(Call { function, arguments: vec![lhs, rhs] });
-        self.insert_expr(call, call_expr, location);
-        results.push(call);
+        let arguments = vec![Argument::explicit(lhs), Argument::explicit(rhs)];
+        self.insert_expr(call, Expr::Call(Call { function, arguments }), location);
+        call
     }
 
     fn parse_expression(&mut self) -> Result<ExprId> {
@@ -2052,6 +2259,7 @@ impl<'tokens> Parser<'tokens> {
 
     fn parse_expression_trailing(&mut self, min_prec: i8, ban_do: bool) -> Result<ExprId> {
         match self.current_token() {
+            _ if self.at_keyword_used_as_name() => self.parse_shunting_yard(min_prec, ban_do, false),
             Token::If => self.parse_if_expr(),
             Token::Match => self.parse_match(),
             Token::Handle => self.parse_handle(),
@@ -2148,7 +2356,7 @@ impl<'tokens> Parser<'tokens> {
     /// temporary: `ban_do` - if true, don't use the `do` keyword
     fn parse_term(&mut self, min_prec: i8, ban_do: bool) -> Result<ExprId> {
         let start = self.current_token_span();
-        let mut lhs = self.parse_term_inner(min_prec, ban_do)?;
+        let mut lhs = self.parse_left_unary(min_prec, ban_do)?;
 
         while self.accept(Token::Colon) {
             let typ = self.parse_type()?;
@@ -2161,18 +2369,9 @@ impl<'tokens> Parser<'tokens> {
         Ok(lhs)
     }
 
-    fn parse_term_inner(&mut self, min_prec: i8, ban_do: bool) -> Result<ExprId> {
-        match self.current_token() {
-            Token::Subtract | Token::Ref | Token::Mut | Token::Imm | Token::Not => {
-                self.parse_left_unary(min_prec, ban_do)
-            },
-            _ => self.parse_function_call_or_atom(min_prec, ban_do),
-        }
-    }
-
     fn parse_left_unary(&mut self, min_prec: i8, ban_do: bool) -> Result<ExprId> {
         match self.current_token() {
-            operator @ (Token::Ref | Token::Mut | Token::Imm) => {
+            operator @ (Token::Ref | Token::Mut | Token::Imm) if !self.at_keyword_used_as_name() => {
                 let kind = ReferenceKind::from_token(operator);
                 let id = self.reserve_expr();
 
@@ -2185,7 +2384,7 @@ impl<'tokens> Parser<'tokens> {
                 self.insert_expr(id, reference, location);
                 Ok(id)
             },
-            operator @ (Token::Subtract | Token::Not) => {
+            operator @ (Token::Subtract | Token::Not) if !self.at_keyword_used_as_name() => {
                 let call_id = self.reserve_expr();
                 let function_id = self.reserve_expr();
 
@@ -2214,7 +2413,7 @@ impl<'tokens> Parser<'tokens> {
             Token::BraceLeft => {
                 self.advance();
                 let expr = self.parse_expression()?;
-                self.expect(Token::BraceRight, "a `}` to close the opening `{` of this implicit argument")?;
+                self.expect_closing(Token::BraceRight, "a `}` to close the opening `{` of this implicit argument")?;
                 return Ok(Argument::implicit(expr));
             },
             _ => self.parse_atom(min_prec, ban_do),
@@ -2263,7 +2462,7 @@ impl<'tokens> Parser<'tokens> {
                         let location = this.current_token_location();
                         this.advance();
                         let index = Argument::explicit(this.parse_expression()?);
-                        this.expect(Token::BracketRight, "a `]` to terminate the index expression")?;
+                        this.expect_closing(Token::BracketRight, "a `]` to terminate the index expression")?;
                         let path = Path::ident(this.static_name(INDEX_OPERATOR_FUNCTION_NAME), location.clone());
                         let path = this.push_path(path, location.clone());
                         let function = this.push_expr(Expr::Variable(path), location);
@@ -2278,6 +2477,11 @@ impl<'tokens> Parser<'tokens> {
     /// Parse an indivisible expression which is valid anywhere a value is expected
     fn parse_quark(&mut self, min_prec: i8, ban_do: bool) -> Result<ExprId> {
         match self.current_token() {
+            _ if self.at_keyword_used_as_name() => {
+                let (name, location) = self.parse_keyword_as_name();
+                let path = self.push_path(Path::ident(name, location.clone()), location.clone());
+                Ok(self.push_expr(Expr::Variable(path), location))
+            },
             Token::IntegerLiteral(value, kind) => {
                 let (value, kind) = (*value, *kind);
                 let location = self.current_token_location();
@@ -2325,8 +2529,24 @@ impl<'tokens> Parser<'tokens> {
                 // `]`, `)` or unindent is found we halt the recovery. `recover_to_next_newline` is
                 // almost this.
                 let too_far = &[Token::Newline, Token::Indent, Token::Unindent];
-                let expr = self.parse_expr_with_recovery(Self::parse_expression, Token::ParenthesisRight, too_far)?;
-                self.expect(Token::ParenthesisRight, "a `)` to close the opening `(` from the parameter")?;
+                let expr = match self.parse_expr_with_recovery(Self::parse_expression, Token::ParenthesisRight, too_far)
+                {
+                    Ok(expr) => expr,
+                    // Nothing follows the parenthesis on this line, which happens while a call is being written
+                    Err(error) if self.at_line_end() => {
+                        let location = self.previous_token_location();
+                        self.report(error);
+                        return Ok(self.push_expr(Expr::Error, location));
+                    },
+                    Err(error) => return Err(error),
+                };
+                // A closing parenthesis missing at the end of a line is reported but the expression is kept
+                if let Err(error) = self.expect(Token::ParenthesisRight, "a `)` to close this `(`") {
+                    if !too_far.contains(self.current_token()) && !self.at_end_of_input() {
+                        return Err(error);
+                    }
+                    self.report(error);
+                }
                 Ok(expr)
             },
             Token::UnitLiteral => {
@@ -2338,16 +2558,9 @@ impl<'tokens> Parser<'tokens> {
             Token::Move | Token::Fn => self.parse_lambda(min_prec, ban_do),
             Token::Do if !ban_do => self.parse_do(),
             Token::Invalid(_) => {
-                // Report the lexer error and return Error to treat this as an expression value
+                // The lexer already reported this token, so treat it as an error value
                 let location = self.current_token_location();
-                let actual = self.current_token().clone();
-                let error = Diagnostic::ParserExpected {
-                    message: "an expression".to_string(),
-                    actual,
-                    location: location.clone(),
-                    hint: None,
-                };
-                self.diagnostics.push(error);
+                self.item_has_invalid_token = true;
                 self.advance();
                 Ok(self.push_expr(Expr::Error, location))
             },
@@ -2424,7 +2637,9 @@ impl<'tokens> Parser<'tokens> {
 
             this.expect(Token::RightArrow, "a `->` to separate this lambda's parameters from its body")?;
             let body_was_block = matches!(this.current_token(), Token::Indent);
-            let body = this.parse_block_or_expression_trailing(min_prec, ban_do)?;
+            let body = this.parse_body_or_missing("an expression", |this| {
+                this.parse_block_or_expression_trailing(min_prec, ban_do)
+            })?;
             if !body_was_block {
                 this.warn_if_operator_outside_body(body, min_prec, ConfusingBodyKind::Lambda);
             }
@@ -2534,7 +2749,7 @@ impl<'tokens> Parser<'tokens> {
         let start = self.current_token_span();
 
         if self.may_be_definition()
-            && let Ok(definition) = self.try_(Self::parse_definition)
+            && let Ok(definition) = self.try_(|this| this.parse_definition(false))
         {
             let end = self.previous_token_span();
             let location = start.to(&end).in_file(self.file_id);
@@ -2631,14 +2846,15 @@ impl<'tokens> Parser<'tokens> {
     fn parse_while(&mut self) -> Result<ExprId> {
         self.with_expr_id_and_location(|this| {
             this.expect(Token::While, "`while` to begin a while loop")?;
+            let do_message = "`do` to separate the condition from the body of a while loop";
             let condition = this.parse_expr_with_recovery(
-                |this| this.parse_block_or_expression_trailing(0, true),
+                |this| this.parse_condition(true, do_message),
                 Token::Do,
                 &[Token::Newline],
             )?;
-            this.accept(Token::Newline);
-            this.expect(Token::Do, "`do` to separate the condition from the body of a while loop")?;
-            let body = this.parse_block_or_expression()?;
+            let (body, _) = this.parse_separated_body(Token::Do, do_message, |this| {
+                this.parse_body_or_missing("an expression", Self::parse_block_or_expression)
+            })?;
             Ok(Expr::While(cst::While { condition, body }))
         })
     }
@@ -2653,32 +2869,98 @@ impl<'tokens> Parser<'tokens> {
                 Token::Do,
                 &[Token::Newline],
             )?;
-            this.accept(Token::Newline);
-            this.expect(Token::Do, "`do` to separate the iterated expression from the body of a for loop")?;
-            let body = this.parse_block_or_expression()?;
+            let do_message = "`do` to separate the iterated expression from the body of a for loop";
+            let (body, _) = this.parse_separated_body(Token::Do, do_message, |this| {
+                this.parse_body_or_missing("an expression", Self::parse_block_or_expression)
+            })?;
             Ok(Expr::For(cst::For { pattern, iterable, body }))
         })
     }
 
-    fn parse_if(&mut self, mut body: impl Copy + FnMut(&mut Self) -> Result<ExprId>) -> Result<ExprId> {
+    /// Expect the separator after the head of an if, while or for expression, which may also begin
+    /// the next line, then parse the body after it. Returns the body and whether the separator was
+    /// found. A separator missing at the end of a line is reported and an error stands in for the
+    /// body so the expression is kept.
+    fn parse_separated_body(
+        &mut self, separator: Token, message: &'static str, parse_body: impl FnOnce(&mut Self) -> Result<ExprId>,
+    ) -> Result<(ExprId, bool)> {
+        self.skip_newline_before(std::slice::from_ref(&separator));
+        if self.accept(separator) {
+            return Ok((parse_body(self)?, true));
+        }
+        if !self.at_line_end() {
+            return self.expected(message);
+        }
+        let location = self.previous_token_location();
+        self.report_expected(message);
+        Ok((self.push_expr(Expr::Error, location), false))
+    }
+
+    /// Parse the condition of an if or while expression.
+    ///
+    /// Definitions are only allowed inside an indented block here. On one line, `x = 3` is a
+    /// mistyped comparison so it is reported and treated as `x == 3` to keep checking the rest.
+    fn parse_condition(&mut self, ban_do: bool, end_message: &'static str) -> Result<ExprId> {
+        let condition = match self.current_token() {
+            Token::Indent => self.parse_block()?,
+            _ => self.parse_expression_trailing(0, ban_do)?,
+        };
+        if *self.current_token() != Token::Equal {
+            return Ok(condition);
+        }
+
+        let error = self.expected_error(end_message).with_hint(Hint::EqualityUsesDoubleEquals);
+        self.report(error);
+        let operator_location = self.current_token_location();
+        self.advance();
+        let rhs = self.parse_expression_trailing(0, ban_do)?;
+        Ok(self.push_binary_call(&Token::EqualEqual, operator_location, condition, rhs))
+    }
+
+    /// Parse a body, reporting it as missing if the line ends first. A missing body becomes an
+    /// error expression so the expression containing it is kept.
+    fn parse_body_or_missing(
+        &mut self, message: &'static str, parse_body: impl FnOnce(&mut Self) -> Result<ExprId>,
+    ) -> Result<ExprId> {
+        if !self.at_line_end() {
+            return parse_body(self);
+        }
+        let location = self.previous_token_location();
+        self.report_expected(message);
+        Ok(self.push_expr(Expr::Error, location))
+    }
+
+    fn parse_if(&mut self, body: impl Copy + FnMut(&mut Self) -> Result<ExprId>) -> Result<ExprId> {
         self.with_expr_id_and_location(|this| {
             this.expect(Token::If, "a `if` to begin an if expression")?;
 
-            let condition =
-                this.parse_expr_with_recovery(Self::parse_block_or_expression, Token::Then, &[Token::Newline])?;
+            let then_message = "a `then` to end this if condition";
+            let condition = this.parse_expr_with_recovery(
+                |this| this.parse_condition(false, then_message),
+                Token::Then,
+                &[Token::Newline],
+            )?;
 
-            this.accept(Token::Newline);
-            this.expect(Token::Then, "a `then` to end this if condition")?;
-
-            let then = this.parse_expr_with_recovery(body, Token::Else, &[Token::Newline])?;
+            let (then, has_then) = this.parse_separated_body(Token::Then, then_message, |this| {
+                this.parse_expr_with_recovery(
+                    |this| this.parse_body_or_missing("an expression", body),
+                    Token::Else,
+                    &[Token::Newline],
+                )
+            })?;
 
             // If we allow an optional newline without an else, a lone `if a then b` could
             // eat the newline meant to separate two statements.
-            if this.try_peek_next_token() == Some(&Token::Else) {
-                this.accept(Token::Newline);
-            }
+            this.skip_newline_before(&[Token::Else]);
 
-            let else_ = if this.accept(Token::Else) { Some(body(this)?) } else { None };
+            let else_ = if this.accept(Token::Else) {
+                Some(this.parse_body_or_missing("an expression", body)?)
+            } else if !has_then {
+                // Without this the if would be typed as one with no else
+                Some(this.push_expr(Expr::Error, this.previous_token_location()))
+            } else {
+                None
+            };
             Ok(Expr::If(cst::If { condition, then, else_ }))
         })
     }
@@ -2693,20 +2975,49 @@ impl<'tokens> Parser<'tokens> {
 
             let expression = this.parse_expression()?;
 
-            let cases = this.many0(|this| {
-                if *this.peek_next_token() == Token::Pipe {
-                    this.accept(Token::Newline);
-                }
-
-                this.expect(Token::Pipe, "a `|` to start a new pattern")?;
-                let pattern = this.parse_pattern()?;
-                this.expect(Token::RightArrow, "a `->` to separate the match pattern from the match branch")?;
-                let branch = this.parse_block_or_expression()?;
-                Ok((pattern, branch))
-            });
-
+            let cases = this.parse_branches(
+                Self::parse_pattern,
+                |this, location| Some(this.push_pattern(Pattern::Error, location)),
+                "a `->` to separate the match pattern from the match branch",
+            );
             Ok(Expr::Match(cst::Match { expression, cases }))
         })
+    }
+
+    /// Parse the branches of a match or handle expression.
+    ///
+    /// A branch that fails is kept with an error body so later passes don't report it as a
+    /// missing case. A branch whose pattern failed is only kept if error_pattern gives a pattern
+    /// to stand in for it. Parsing then resumes at the next branch.
+    fn parse_branches<P>(
+        &mut self, mut parse_pattern: impl FnMut(&mut Self) -> Result<P>,
+        error_pattern: impl Fn(&mut Self, Location) -> Option<P>, arrow_message: &'static str,
+    ) -> Vec<(P, ExprId)> {
+        let mut branches = Vec::new();
+        while self.at_pipe() {
+            self.accept(Token::Newline);
+            self.advance();
+
+            let pattern = match parse_pattern(self) {
+                Ok(pattern) => pattern,
+                Err(error) => {
+                    let location = self.current_token_location();
+                    self.report_and_skip_line(error);
+                    if let Some(pattern) = error_pattern(self, location.clone()) {
+                        branches.push((pattern, self.push_expr(Expr::Error, location)));
+                    }
+                    continue;
+                },
+            };
+
+            let body = self
+                .expect(Token::RightArrow, arrow_message)
+                .and_then(|()| self.parse_body_or_missing("a branch body after `->`", Self::parse_block_or_expression));
+
+            let body = body.unwrap_or_else(|error| self.recover_with_error_expr(error, self.previous_token_location()));
+            branches.push((pattern, body));
+        }
+        branches
     }
 
     /// True if the current tokens are `move handle`
@@ -2727,24 +3038,24 @@ impl<'tokens> Parser<'tokens> {
             let unit_pattern = this.push_pattern(Pattern::Literal(Literal::Unit), body_location);
             let expression = this.wrap_in_handle_lambda(vec![cst::Parameter::new(unit_pattern)], body, is_move);
 
-            let cases = this.many1(|this| {
-                if *this.peek_next_token() == Token::Pipe {
-                    this.accept(Token::Newline);
-                }
+            if !this.at_pipe() {
+                return this.expected("a `|` to start a new handle pattern");
+            }
+            let branches = this.parse_branches(
+                Self::parse_handle_pattern,
+                |_, _| None,
+                "a `->` to separate the handle pattern from the branch body",
+            );
 
-                this.expect(Token::Pipe, "a `|` to start a new handle pattern")?;
-                let pattern = this.parse_handle_pattern()?;
-                this.expect(Token::RightArrow, "a `->` to separate the handle pattern from the branch body")?;
-                let branch = this.parse_block_or_expression()?;
-
+            let cases = mapvec(branches, |(pattern, branch)| {
                 // Wrap the branch in a lambda whose parameters are each of the pattern args followed by `resume`.
                 let resume_location = this.current_context.name_locations[pattern.resume_name].clone();
                 let resume_pattern = this.push_pattern(Pattern::Variable(pattern.resume_name), resume_location);
                 let mut params = mapvec(&pattern.args, |arg| cst::Parameter::new(*arg));
                 params.push(cst::Parameter::new(resume_pattern));
-
-                Ok((pattern, this.wrap_in_handle_lambda(params, branch, false)))
-            })?;
+                let branch = this.wrap_in_handle_lambda(params, branch, false);
+                (pattern, branch)
+            });
 
             // This is a holdover from when handler exprs defined named handlers. Now it is just
             // kept to make the migration to `handle` exprs easier since type checking still sets
@@ -2792,8 +3103,21 @@ impl<'tokens> Parser<'tokens> {
     }
 
     fn parse_block(&mut self) -> Result<ExprId> {
-        let (expr, location) =
-            self.with_location(|this| this.parse_indented(|this| Ok(Expr::Sequence(this.parse_sequence_items()))))?;
+        let (expr, location) = self.with_location(|this| {
+            this.parse_indented(|this| {
+                let mut items = this.parse_sequence_items();
+                // A statement followed by stray tokens shouldn't end the block early
+                // or every statement after it would be lost.
+                while !matches!(this.current_token(), Token::Unindent | Token::EndOfInput) {
+                    let error = this.expected_error("a newline after this statement");
+                    this.report_and_skip_line(error);
+                    if this.accept(Token::Newline) {
+                        items.extend(this.parse_sequence_items());
+                    }
+                }
+                Ok(Expr::Sequence(items))
+            })
+        })?;
         Ok(self.push_expr(expr, location))
     }
 
@@ -2806,9 +3130,14 @@ impl<'tokens> Parser<'tokens> {
             if *self.current_token() == Token::Unindent || self.at_end_of_input() {
                 break;
             }
-            if let Some(item) = self.try_parse_or_recover_to_newline(Self::parse_sequence_item) {
-                statements.push(item);
-            }
+            let location = self.current_token_location();
+            // A statement the parser gave up on still produces a value of unknown type, so a block
+            // ending in one isn't checked as if it ended in the statement before it
+            let item = self.try_parse_or_recover_to_newline(Self::parse_sequence_item).unwrap_or_else(|| {
+                let expr = self.push_expr(Expr::Error, location);
+                SequenceItem { comments: Vec::new(), expr }
+            });
+            statements.push(item);
             if !self.accept(Token::Newline) {
                 break;
             }
@@ -2850,7 +3179,7 @@ impl<'tokens> Parser<'tokens> {
         // - Type annotations take a `function_call_or_atom` as their lhs, and we want to allow
         //   externs to be the lhs of a type annotation.
         // - Function call arguments are atoms, and we want to disallow externs from being call args.
-        if let Token::Extern = self.current_token() {
+        if *self.current_token() == Token::Extern && !self.at_keyword_used_as_name() {
             return self.parse_extern();
         }
 
@@ -2953,9 +3282,17 @@ impl<'tokens> Parser<'tokens> {
     fn parse_array_literal(&mut self) -> Result<ExprId> {
         let start = self.current_token_location();
         self.expect(Token::BracketLeft, "'[' to start this array literal")?;
-        let elements =
-            self.delimited_until(Token::Comma, Token::BracketRight, |this| this.parse_shunting_yard(0, false, true))?;
-        self.expect(Token::BracketRight, "a `]` to close the opening `[` from the array literal")?;
+        let elements = match self
+            .delimited_until(Token::Comma, Token::BracketRight, |this| this.parse_shunting_yard(0, false, true))
+        {
+            Ok(elements) => elements,
+            Err(error) if self.at_line_end() => {
+                self.report(error);
+                return Ok(self.push_expr(Expr::Error, start.to(&self.previous_token_location())));
+            },
+            Err(error) => return Err(error),
+        };
+        self.expect_closing(Token::BracketRight, "a `]` to close the opening `[` from the array literal")?;
         let location = start.to(&self.previous_token_location());
         Ok(self.push_expr(Expr::ArrayLiteral(elements), location))
     }
@@ -3022,6 +3359,10 @@ impl<'tokens> Parser<'tokens> {
                 let name = self.parse_operator_reference()?;
                 Ok(self.push_name(name, location))
             },
+            _ if self.at_keyword_used_as_name() => {
+                let (name, location) = self.parse_keyword_as_name();
+                Ok(self.push_name(name, location))
+            },
             _ => self.expected("an identifier"),
         }
     }
@@ -3040,7 +3381,7 @@ impl<'tokens> Parser<'tokens> {
             },
             None => cst::ResumeKind::Scoped,
         };
-        let name = self.parse_ident_id()?;
+        let name = self.parse_ident_id().map_err(|_| self.expected_error("a declaration name"))?;
         self.expect(Token::Colon, "a `:` to separate this declaration's name from its type")?;
         let typ = self.parse_type()?;
         Ok(Declaration { name, typ, resume })
@@ -3069,7 +3410,7 @@ impl<'tokens> Parser<'tokens> {
 
     fn parse_declaration_block(&mut self) -> Result<Vec<Declaration>> {
         if *self.current_token() == Token::Indent {
-            self.parse_indented(|this| Ok(this.delimited(Self::parse_declaration, Token::Newline, true)))
+            self.parse_indented(|this| Ok(this.parse_lines("declaration", |_| false, Self::parse_declaration)))
         } else {
             Ok(vec![self.parse_declaration()?])
         }
@@ -3079,8 +3420,13 @@ impl<'tokens> Parser<'tokens> {
         self.expect(Token::Trait, "`trait` to start this trait definition")?;
         let name = self.parse_type_name_id()?;
         let generics = self.parse_generics(true);
-        self.expect(Token::Equal, "`=` to separate this trait's signature from its body")?;
-        let mut body = self.parse_declaration_block()?;
+        let equal = self.expect(Token::Equal, "`=` to separate this trait's signature from its body");
+        let mut body = self
+            .try_parse_or_recover_to_newline(|this| {
+                equal?;
+                this.parse_declaration_block()
+            })
+            .unwrap_or_default();
         // The marker says how handlers may use resume, and a trait member has no handlers
         for declaration in &mut body {
             if std::mem::replace(&mut declaration.resume, cst::ResumeKind::Scoped) == cst::ResumeKind::Once {
@@ -3116,41 +3462,61 @@ impl<'tokens> Parser<'tokens> {
         self.expect(Token::Effect, "`effect` to start this effect definition")?;
         let name = self.parse_type_name_id()?;
         let generics = self.parse_generics(true);
-        self.expect(Token::Equal, "`=` to separate this effect's signature from its body")?;
+        let equal = self.expect(Token::Equal, "`=` to separate this effect's signature from its body");
+        let body = match equal {
+            Err(error) => {
+                self.report_and_skip_line(error);
+                Vec::new()
+            },
+            Ok(()) if self.at_declaration_block() => {
+                self.try_parse_or_recover_to_newline(Self::parse_declaration_block).unwrap_or_default()
+            },
+            Ok(()) => {
+                let effects = self.parse_effect_list();
 
-        let item = if self.at_declaration_block() {
-            let body = self.parse_declaration_block()?;
-            TopLevelItemKind::EffectDefinition(cst::TraitOrEffectDefinition { name, generics, body })
-        } else {
-            let effects = self.parse_effect_list();
-
-            // TODO: We can't distinguish between an alias to 0 effects and a new effect of 0 operations.
-            // The later is assumed here since it is more useful.
-            if effects.is_empty() {
-                TopLevelItemKind::EffectDefinition(cst::TraitOrEffectDefinition { name, generics, body: Vec::new() })
-            } else {
-                let kind = cst::TypeDefinitionKind::Effect;
-                let body = cst::TypeDefinitionBody::EffectAlias(effects);
-                let shared = false;
-                let mutable = false;
-                TopLevelItemKind::TypeDefinition(cst::TypeDefinition { shared, mutable, kind, name, generics, body })
-            }
+                // TODO: We can't distinguish between an alias to 0 effects and a new effect of 0 operations.
+                // The later is assumed here since it is more useful.
+                if !effects.is_empty() {
+                    let kind = cst::TypeDefinitionKind::Effect;
+                    let body = cst::TypeDefinitionBody::EffectAlias(effects);
+                    let shared = false;
+                    let mutable = false;
+                    let definition = cst::TypeDefinition { shared, mutable, kind, name, generics, body };
+                    return Ok((name, TopLevelItemKind::TypeDefinition(definition)));
+                }
+                Vec::new()
+            },
         };
-        Ok((name, item))
+        Ok((name, TopLevelItemKind::EffectDefinition(cst::TraitOrEffectDefinition { name, generics, body })))
     }
 
     fn parse_trait_impl(&mut self) -> Result<cst::TraitImpl> {
         self.expect(Token::Impl, "`impl` to start this trait implementation")?;
 
-        let name = self.parse_ident_id()?;
-        let parameters = self.parse_impl_parameters();
-
-        self.accept(Token::Newline);
-        self.expect(Token::Colon, "a `:` to separate this impl's name from its type")?;
+        // An impl missing its name is still checked under a name nothing can refer to
+        let (name, parameters) = if matches!(self.current_token(), Token::TypeName(_)) {
+            let error = self.expected_error("an identifier").with_hint(Hint::ImplNeedsName);
+            self.report(error);
+            let name = self.static_name("(unnamed impl)");
+            (self.push_name(name, self.current_token_location()), Vec::new())
+        } else {
+            let name = self.parse_ident_id()?;
+            let parameters = self.parse_impl_parameters();
+            self.skip_newline_before(&[Token::Colon]);
+            self.expect(Token::Colon, "a `:` to separate this impl's name from its type")?;
+            (name, parameters)
+        };
 
         let trait_path = self.parse_type_path_id()?;
         let trait_arguments = self.many0(Self::parse_type_arg);
-        self.expect(Token::With, "`with` to separate this impl's signature from its body")?;
+        // Traits use an equals sign, so it is easily written in place of the with of an impl
+        if let Err(error) = self.expect(Token::With, "`with` to separate this impl's signature from its body") {
+            if *self.current_token() != Token::Equal {
+                return Err(error);
+            }
+            self.report(error);
+            self.advance();
+        }
 
         let body =
             mapvec(self.parse_impl_body()?, |definition| match &self.current_context.patterns[definition.pattern] {
@@ -3173,10 +3539,10 @@ impl<'tokens> Parser<'tokens> {
 
     fn parse_impl_body(&mut self) -> Result<Vec<Definition>> {
         match self.current_token() {
-            Token::Indent => {
-                self.parse_indented(|this| Ok(this.delimited(Self::parse_definition, Token::Newline, true)))
-            },
-            _ => self.parse_definition().map(|definition| vec![definition]),
+            Token::Indent => self.parse_indented(|this| {
+                Ok(this.parse_lines("definition", |_| false, |this| this.parse_definition(true)))
+            }),
+            _ => self.parse_definition(true).map(|definition| vec![definition]),
         }
     }
 }

@@ -1,0 +1,11 @@
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/parser/unterminated_escape.an:13:24
+// 13 | greeting () : String = "hello\	// error: Unterminated string literal
+//    |                        ^
+// 
+// Found 1 error and 0 warnings
+
+// Regression test against a case where the lexer ran forever
+greeting () : String = "hello\

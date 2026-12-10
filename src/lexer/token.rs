@@ -45,6 +45,7 @@ pub enum LexerError {
     UnindentToNewLevel,   // Unindented to a new indent level rather than returning to a previous one
     InconsistentIndentation { found: char, expected: char },
     Expected(char),
+    UnterminatedString,
     UnknownChar(char),
     MismatchedBracketInQuote { expected: ClosingBracket },
     QuoteWithEndBracketAndNoStart { unexpected: ClosingBracket },
@@ -352,6 +353,60 @@ pub enum Token {
 }
 
 impl Token {
+    pub fn is_keyword_name(name: &str) -> bool {
+        lookup_keyword(name).is_some_and(|token| token.is_keyword())
+    }
+
+    pub fn is_keyword(&self) -> bool {
+        use Token::*;
+        matches!(
+            self,
+            Mut | And
+                | As
+                | Block
+                | Break
+                | Can
+                | Continue
+                | Do
+                | Effect
+                | Else
+                | Exists
+                | Export
+                | Extern
+                | Fn
+                | For
+                | Forall
+                | Freeze
+                | Given
+                | Handle
+                | If
+                | Impl
+                | Implicit
+                | Import
+                | In
+                | Is
+                | Loop
+                | Match
+                | Module
+                | Move
+                | Not
+                | Once
+                | Or
+                | Owned
+                | Pure
+                | Imm
+                | Ref
+                | Return
+                | Shared
+                | Then
+                | Trait
+                | Type
+                | Var
+                | While
+                | With
+        )
+    }
+
     pub fn is_overloadable_operator(&self) -> bool {
         use Token::*;
         matches!(
@@ -423,6 +478,7 @@ impl Display for LexerError {
                 write!(f, "{} found in a file using {}s in its significant indentation", name(*found), name(*expected))
             },
             Expected(c) => write!(f, "Expected {} (U+{:x}) while lexing", *c, *c as u32),
+            UnterminatedString => write!(f, "Unterminated string literal"),
             UnknownChar(c) => write!(f, "Unknown character '{}' (U+{:x}) in file", *c, *c as u32),
             MismatchedBracketInQuote { expected } => {
                 write!(f, "Mismatched bracket in quoted expression, expected `{expected}`")

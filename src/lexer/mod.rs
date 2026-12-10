@@ -71,6 +71,7 @@ pub struct Lexer<'contents> {
     pending_interpolations: Vec<usize>,
     errors: Vec<(LexerError, Span)>,
     warnings: Vec<(LexerWarning, Span)>,
+    returned_end_of_input: bool,
 
     /// Each name found in a file is deduplicated to save allocations.
     /// TODO: Consider refactoring to a single global string interner
@@ -100,6 +101,15 @@ impl IndentLevel {
 
 type IterElem<'a> = Option<(Token, Span)>;
 
+/// A position in the input the lexer can return to
+#[derive(Clone)]
+struct Checkpoint<'contents> {
+    chars: Chars<'contents>,
+    current: char,
+    next: char,
+    current_position: Position,
+}
+
 impl<'contents> Lexer<'contents> {
     pub fn new(file_contents: &'contents str) -> Lexer<'contents> {
         let mut chars = file_contents.chars();
@@ -121,6 +131,7 @@ impl<'contents> Lexer<'contents> {
             pending_interpolations: Vec::new(),
             errors: Vec::new(),
             warnings: Vec::new(),
+            returned_end_of_input: false,
             names: Default::default(),
         }
     }
@@ -182,6 +193,24 @@ impl<'contents> Lexer<'contents> {
         }
 
         ret
+    }
+
+    fn checkpoint(&self) -> Checkpoint<'contents> {
+        Checkpoint {
+            chars: self.chars.clone(),
+            current: self.current,
+            next: self.next,
+            current_position: self.current_position,
+        }
+    }
+
+    fn restore(&mut self, checkpoint: Checkpoint<'contents>) {
+        Checkpoint {
+            chars: self.chars,
+            current: self.current,
+            next: self.next,
+            current_position: self.current_position,
+        } = checkpoint;
     }
 
     fn locate(&self) -> Span {
@@ -391,8 +420,14 @@ impl<'contents> Lexer<'contents> {
 
     fn lex_string(&mut self) -> IterElem {
         self.advance();
+        let opening_quote = self.locate();
         let mut contents = String::new();
+        // Where to resume if the string is never closed, so the rest of the file isn't lost
+        let mut first_newline = None;
         while !(self.current == '"' || self.at_end_of_input()) {
+            if self.current == '\n' && first_newline.is_none() {
+                first_newline = Some((self.checkpoint(), contents.len()));
+            }
             match (self.current, self.next) {
                 ('$', '{') => {
                     return Some((Token::StringLiteral(contents), self.locate()));
@@ -408,7 +443,16 @@ impl<'contents> Lexer<'contents> {
                 },
             }
         }
-        self.expect('"', Token::StringLiteral(contents))
+
+        if self.at_end_of_input() {
+            self.errors.push((LexerError::UnterminatedString, opening_quote));
+            if let Some((checkpoint, length)) = first_newline {
+                self.restore(checkpoint);
+                contents.truncate(length);
+            }
+            return Some((Token::StringLiteral(contents), self.locate()));
+        }
+        self.advance_with(Token::StringLiteral(contents))
     }
 
     /// Lex a `\...` escape inside a string, e.g. `\n` or `\x41`. Expects `self.current`
@@ -416,6 +460,10 @@ impl<'contents> Lexer<'contents> {
     fn lex_string_escape(&mut self) -> Option<char> {
         let escape_start = self.current_position;
         self.advance(); // consume '\'
+        if self.at_end_of_input() {
+            return None;
+        }
+
         let selector = self.current;
         self.advance(); // consume the selector
 
@@ -751,10 +799,7 @@ impl<'contents> Lexer<'contents> {
     /// return true (caller continues consuming). Otherwise leave state untouched and return
     /// false.
     fn advance_to_consecutive_line_comment(&mut self) -> bool {
-        let saved_current = self.current;
-        let saved_next = self.next;
-        let saved_position = self.current_position;
-        let saved_chars = self.chars.clone();
+        let checkpoint = self.checkpoint();
 
         while !self.at_end_of_input() && (self.current == '\n' || self.current == '\r' || self.current == ' ') {
             self.advance();
@@ -763,10 +808,7 @@ impl<'contents> Lexer<'contents> {
         if self.current == '/' && self.next == '/' {
             true
         } else {
-            self.current = saved_current;
-            self.next = saved_next;
-            self.current_position = saved_position;
-            self.chars = saved_chars;
+            self.restore(checkpoint);
             false
         }
     }
@@ -836,9 +878,10 @@ impl<'contents> Iterator for Lexer<'contents> {
         if self.at_end_of_input() {
             return if self.current_indent_level != 0 {
                 self.lex_unindent(0)
-            } else if self.current_position.byte_index > self.file_contents.len() {
+            } else if self.returned_end_of_input {
                 None
             } else {
+                self.returned_end_of_input = true;
                 self.advance_with(Token::EndOfInput)
             };
         }

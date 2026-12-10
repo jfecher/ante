@@ -71,11 +71,10 @@ main () =
 //     else 
 //         true
 
-
 // expected stderr:
 // examples/parser/parser_recovery.an:20:17
 // 19 |             Cons val 
-// 20 |                 (append 	// error: Expected the end of this block but found `(`
+// 20 |                 (append 	// error: Expected a newline after this statement but found `(`
 //    |                 ^
 // 21 |                     ||
 // 

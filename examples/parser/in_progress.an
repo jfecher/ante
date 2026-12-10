@@ -1,0 +1,96 @@
+half_signature (x: 
+
+typed_parameter (x: I32
+
+caller () = half_signature 1 + typed_parameter 2
+
+no_equals x
+
+after_no_equals () : I32 = 3
+
+missing_then (y: I32) : I32 =
+    z = if y > 2
+        y
+    z
+
+missing_do (y: I32) : Unit =
+    while y > 0
+        ()
+
+inc (x: I32) : I32 = x + 1
+
+open_call (y: I32) : I32 =
+    z = inc(
+    y
+
+open_bracket () : Unit =
+    a = [1, 2
+    ()
+
+open_lambda () : Unit =
+    c = map [1] fn a ->
+    ()
+
+main () = ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/parser/in_progress.an:3:18
+// 3 | half_signature (x: 	// error: Expected a type but found a newline
+//   |                  ^
+// 
+// examples/parser/in_progress.an:5:21
+//   | // error: Expected a `)` to close the opening `(` from the parameter but found a newline
+// 5 | typed_parameter (x: I32
+//   |                     ^^^
+// 
+// examples/parser/in_progress.an:9:11
+//  9 | no_equals x	// error: Expected `=` to begin the function body but found a newline
+//    |           ^
+// 
+// examples/parser/in_progress.an:14:16
+// 13 | missing_then (y: I32) : I32 =
+// 14 |     z = if y > 2	// error: This is called as a function but it has type I32
+//    |                ^
+// 15 |         y
+// 
+// examples/parser/in_progress.an:15:9
+// 14 |     z = if y > 2
+// 15 |         y	// error: Expected a `then` to end this if condition but found a newline
+//    |         ^
+// 16 |     z
+// 
+// examples/parser/in_progress.an:19:15
+// 18 | missing_do (y: I32) : Unit =
+// 19 |     while y > 0	// error: This is called as a function but it has type I32
+//    |               ^
+// 20 |         ()
+// 
+// examples/parser/in_progress.an:20:9
+// 19 |     while y > 0
+//    |         // error: Expected `do` to separate the condition from the body of a while loop but found a newline
+// 20 |         ()
+//    |         ^^
+// 
+// examples/parser/in_progress.an:25:12
+// 24 | open_call (y: I32) : I32 =
+// 25 |     z = inc(	// error: Expected an expression but found a newline
+//    |            ^
+// 26 |     y
+// 
+// examples/parser/in_progress.an:29:13
+// 28 | open_bracket () : Unit =
+//    |     // error: Expected a `]` to close the opening `[` from the array literal but found a newline
+// 29 |     a = [1, 2
+//    |             ^
+// 30 |     ()
+// 
+// examples/parser/in_progress.an:33:22
+// 32 | open_lambda () : Unit =
+// 33 |     c = map [1] fn a ->	// error: Expected an expression but found a newline
+//    |                      ^^
+// 34 |     ()
+// 
+// Found 10 errors and 0 warnings
+
