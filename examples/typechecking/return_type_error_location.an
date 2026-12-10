@@ -1,0 +1,90 @@
+multi_statement (x: I32): String =
+    y = x + 1
+    z = y * 2
+    z
+
+if_before_result (x: I32): String =
+    y = x + 1
+    if y > 2 then
+        "big"
+    else
+        "small"
+    y
+
+one_expression (x: I32): String = x
+
+effect Count =
+    count: fn Unit -> Unit
+
+effects_differ (h: fn Unit -> Unit): fn Unit -> Unit can Count =
+    _y = 1
+    h
+
+handled (): String =
+    handle
+        count ()
+        3
+    | count () -> resume ()
+
+get (): I32 = 3
+
+ends_in_call (): String =
+    _y = 1
+    get ()
+
+while_condition (x: I32): Unit =
+    while
+        y = x + 1
+        y
+    do ()
+
+main () = ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/return_type_error_location.an:4:5
+// 3 |     z = y * 2
+// 4 |     z	// error: The body of this function has type I32 but it is expected to return String
+//   |     ^
+// 
+// examples/typechecking/return_type_error_location.an:12:5
+// 11 |         "small"
+// 12 |     y	// error: The body of this function has type I32 but it is expected to return String
+//    |     ^
+// 
+// examples/typechecking/return_type_error_location.an:14:35
+//    | // error: The body of this function has type I32 but it is expected to return String
+// 14 | one_expression (x: I32): String = x
+//    |                                   ^
+// 
+// examples/typechecking/return_type_error_location.an:21:5
+// 20 |     _y = 1
+// 21 |     h	// error: This function can perform effects but it is expected to perform Count
+//    |     ^
+// 
+// examples/typechecking/return_type_error_location.an:26:9
+// 25 |         count ()
+//    |         // error: The body of this function has type I32 but it is expected to return String
+// 26 |         3
+//    |         ^
+// 27 |     | count () -> resume ()
+// 
+// examples/typechecking/return_type_error_location.an:33:5
+// 32 |     _y = 1
+//    |     // error: The body of this function has type I32 but it is expected to return String
+// 33 |     get ()
+//    |     ^^^^^^
+// 
+// examples/typechecking/return_type_error_location.an:33:5
+// 32 |     _y = 1
+// 33 |     get ()	// error: This function call returns I32 but String was expected
+//    |     ^^^^^^
+// 
+// examples/typechecking/return_type_error_location.an:38:9
+// 37 |         y = x + 1
+// 38 |         y	// error: Conditions must have type Bool but this condition has type I32
+//    |         ^
+// 39 |     do ()
+// 
+// Found 8 errors and 0 warnings
