@@ -1,13 +1,17 @@
 
+#pub
 library_int = 5
 
+#pub
 library_fn _ = 2
 
 // args: -e ast-r --no-color
 // expected stdout:
+// #pub
 // // id = c1m753_7873
 // library_int_c1m753_7873_0 = 5
 // 
+// #pub
 // // id = c1m753_5383
 // library_fn_c1m753_5383_0 __1 = 2
 

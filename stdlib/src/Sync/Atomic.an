@@ -1,7 +1,3 @@
-export Atomic, of, load, store, swap, compare_and_swap, fetch_add, fetch_sub, fetch_and, fetch_or, fetch_xor, drop_atomic,
-    load_acquire, load_relaxed, store_release, store_relaxed, fetch_add_relaxed, fetch_sub_release, fetch_sub_acq_rel,
-    compare_and_swap_acquire, compare_and_swap_acq_rel, compare_and_swap_relaxed
-
 // Atomics use SeqCst unless the name of their intrinsic ends in another ordering
 atomic_ptr_load (p: ref t): t = intrinsic "AtomicLoad" p
 atomic_ptr_store (p: ref t) (value: t): Unit = intrinsic "AtomicStore" p value
@@ -13,54 +9,76 @@ atomic_ptr_fetch_and (p: ref t) (mask: t): t = intrinsic "AtomicFetchAnd" p mask
 atomic_ptr_fetch_or (p: ref t) (mask: t): t = intrinsic "AtomicFetchOr" p mask
 atomic_ptr_fetch_xor (p: ref t) (mask: t): t = intrinsic "AtomicFetchXor" p mask
 
+#pub
 type Atomic t = value: t
 
+#pub
 of (value: t): Atomic t =
     Atomic value
 
+#pub
 impl drop_atomic {Drop t e}: Drop (Atomic t) e with
     drop _ = ()
 
+#pub
 load (a: ref Atomic t): t =
     atomic_ptr_load a.value
 
+#pub
 store (a: ref Atomic t) (value: t): Unit =
     atomic_ptr_store a.value value
 
 /// Replace the value, returning the previous one.
+#pub
 swap (a: ref Atomic t) (value: t): t =
     atomic_ptr_swap a.value value
 
 /// If the current value equals `current`, replace it with `desired`.
 /// Returns the previous value.
+#pub
 compare_and_swap (a: ref Atomic t) (current: t) (desired: t): t =
     atomic_ptr_cas a.value current desired
 
+#pub
 fetch_add (a: ref Atomic t) (delta: t): t = atomic_ptr_fetch_add a.value delta
+#pub
 fetch_sub (a: ref Atomic t) (delta: t): t = atomic_ptr_fetch_sub a.value delta
+#pub
 fetch_and (a: ref Atomic t) (mask: t): t = atomic_ptr_fetch_and a.value mask
+#pub
 fetch_or (a: ref Atomic t) (mask: t): t = atomic_ptr_fetch_or a.value mask
+#pub
 fetch_xor (a: ref Atomic t) (mask: t): t = atomic_ptr_fetch_xor a.value mask
 
+#pub
 load_acquire (a: ref Atomic t): t = intrinsic "AtomicLoadAcquire" a.value
 
+#pub
 load_relaxed (a: ref Atomic t): t = intrinsic "AtomicLoadRelaxed" a.value
 
+#pub
 store_release (a: ref Atomic t) (value: t): Unit = intrinsic "AtomicStoreRelease" a.value value
 
+#pub
 store_relaxed (a: ref Atomic t) (value: t): Unit = intrinsic "AtomicStoreRelaxed" a.value value
 
+#pub
 fetch_add_relaxed (a: ref Atomic t) (delta: t): t = intrinsic "AtomicFetchAddRelaxed" a.value delta
 
+#pub
 fetch_sub_release (a: ref Atomic t) (delta: t): t = intrinsic "AtomicFetchSubRelease" a.value delta
 
+#pub
 fetch_sub_acq_rel (a: ref Atomic t) (delta: t): t = intrinsic "AtomicFetchSubAcqRel" a.value delta
 
+#pub
 compare_and_swap_acquire (a: ref Atomic t) (current: t) (desired: t): t =
     intrinsic "AtomicCompareAndSwapAcquire" a.value current desired
 
+#pub
 compare_and_swap_acq_rel (a: ref Atomic t) (current: t) (desired: t): t =
     intrinsic "AtomicCompareAndSwapAcqRel" a.value current desired
 
+#pub
 compare_and_swap_relaxed (a: ref Atomic t) (current: t) (desired: t): t =
     intrinsic "AtomicCompareAndSwapRelaxed" a.value current desired

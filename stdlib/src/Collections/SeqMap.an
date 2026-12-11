@@ -6,9 +6,6 @@ import Std.Num.wrapping_mul, wrapping_u64
 import Std.Stream.enumerate, all
 import Std.Sync.MaybeAtomic.type, Local, Shared, is_shared, load_acquire, store_release, fetch_add_relaxed, fetch_sub_acq_rel, compare_and_swap_acq_rel
 
-export SeqMap, ArcSeqMap, empty, arc_empty, of, arc_of, insert, insert_with, remove, get, contains, len, is_empty, keys, values,
-    key_copies, value_copies, clone_seqmap, drop_seqmap, stream_seqmap, stream_seqmap_copy, eq_seqmap, print_seqmap, extract_seqmap
-
 /// A persistent hash map based on Seq.
 /// Performance is meant to be comparable to a mutable HashMap.
 ///
@@ -43,12 +40,14 @@ export SeqMap, ArcSeqMap, empty, arc_empty, of, arc_of, insert, insert_with, rem
 /// benchmark if performance is important.
 ///
 /// Note that SeqMap is not thread-safe
+#pub
 type SeqMap k v (h = _) (mode = Local) =
     hasher: Hash k h
     log_len: U32
     count: U32
     data: Ptr (Data mode k v)
 
+#pub
 type ArcSeqMap k v (h = _) = SeqMap k v h Shared
 
 type Data mode k v =
@@ -195,21 +194,27 @@ new_data (cap: U32): Ptr (Data mode k v) =
     data
 
 /// The number of entries in the map
+#pub
 len (map: ref SeqMap k v h mode): Usz = Usz (entry_count map)
 
 /// True if there are no entries in this map
+#pub
 is_empty (map: ref SeqMap k v h mode): Bool = entry_count map == 0
 
 /// Return a fresh, empty map
+#pub
 empty () {hasher: Hash k h}: SeqMap k v h = SeqMap hasher 0 0 (null ())
 
+#pub
 arc_empty () {hasher: Hash k h}: ArcSeqMap k v h = SeqMap hasher 0 0 (null ())
 
 /// Create a map with the elements of the given stream.
 /// Any repeated keys in the stream will overwrite their previous values.
+#pub
 of (stream: s) {Stream s (k, v) e} {Hash k h} {Eq k e} {Drop k d} {Drop v d}: SeqMap k v h can e, d =
     foldl stream (empty ()) fn acc (key, value) -> insert acc key value
 
+#pub
 arc_of (stream: s) {Stream s (k, v) e} {Hash k h} {Eq k e} {Drop k d} {Drop v d}: ArcSeqMap k v h can e, d =
     foldl stream (arc_empty ()) fn acc (key, value) -> insert acc key value
 
@@ -451,6 +456,7 @@ advance (var map: SeqMap k v h mode) (pos: U32) (exclusive: Bool): SeqMap k v h 
 ///
 /// Runs in roughly O(1) amortized time, though can be O(N) over the shared chain with
 /// worst-case sharing patterns.
+#pub
 insert (map: SeqMap k v h mode) (key: k) (value: v) {Eq k e} {Drop k d} {Drop v d}: SeqMap k v h mode can e, d =
     var map, exclusive = prepare map
     var claimed = exclusive
@@ -516,6 +522,7 @@ insert (map: SeqMap k v h mode) (key: k) (value: v) {Eq k e} {Drop k d} {Drop v 
 ///
 /// Runs in roughly O(1) amortized time, though can be O(N) over the shared chain with
 /// worst-case sharing patterns.
+#pub
 insert_with (map: SeqMap k v h mode) (key: k) (value: v) (update: once fn v -> v can e) {Eq k e} {Clone v} {Drop k d} {Drop v d}: SeqMap k v h mode can e, d =
     map, exclusive = prepare map
     if not exclusive and must_claim_first map then
@@ -551,6 +558,7 @@ insert_with (map: SeqMap k v h mode) (key: k) (value: v) (update: once fn v -> v
 ///
 /// Runs in roughly O(1) amortized time, though can be O(N) over the shared chain with
 /// worst-case sharing patterns.
+#pub
 remove (map: SeqMap k v h mode) (key: ref k) {Eq k e} {Drop k d} {Drop v d}: SeqMap k v h mode can e, d =
     if not contains map key then
         return map
@@ -642,6 +650,7 @@ find_visible (map: ref SeqMap k v h mode) (key: ref k) {Eq k e}: U32 can e =
 ///
 /// Runs in roughly O(1) time, though can be O(N) over the shared chain with
 /// worst-case sharing patterns.
+#pub
 get (map: imm SeqMap k v h mode) (key: ref k) {Eq k e}: Maybe (imm 'map! v) can e =
     if map.data == null () then
         return None
@@ -657,6 +666,7 @@ get (map: imm SeqMap k v h mode) (key: ref k) {Eq k e}: Maybe (imm 'map! v) can 
     entry = entry_at d.entries i
     if is_tombstone entry then None else Some entry.value
 
+#pub
 impl extract_seqmap {Eq k e}: Extract (ref 'm SeqMap k v h mode) (ref k) (ref (imm 'm!) v) (Panic & e) with
     (.[]) map key =
         match get map key
@@ -664,6 +674,7 @@ impl extract_seqmap {Eq k e}: Extract (ref 'm SeqMap k v h mode) (ref k) (ref (i
         | None -> panic "SeqMap key not found"
 
 /// True if the map contains the given key
+#pub
 contains (map: ref SeqMap k v h mode) (key: ref k) {Eq k e}: Bool can e =
     get map key is Some _
 
@@ -675,21 +686,26 @@ live_entries (m: ref 'm SeqMap k v h mode) =
         |> filter (move fn entry -> is_live entry.* m.log_len)
 
 /// Stream references to the keys of this map
+#pub
 keys (m: ref 'm SeqMap k v h mode) =
     live_entries m |> map (fn entry -> entry.key)
 
 /// Stream copies to each key in this map
+#pub
 key_copies (m: ref SeqMap k v h mode) {Copy k} =
     keys m |> map copy
 
 /// Stream references to the values of this map
+#pub
 values (m: ref 'm SeqMap k v h mode) =
     live_entries m |> map (fn entry -> entry.value)
 
 /// Stream copies to each value in this map
+#pub
 value_copies (m: ref SeqMap k v h mode) {Copy v} =
     values m |> map copy
 
+#pub
 impl stream_seqmap: Stream (ref 'm SeqMap k v h mode) (ref 'm! k, ref 'm! v) pure with
     stream map =
         for entry in live_entries map do
@@ -697,11 +713,13 @@ impl stream_seqmap: Stream (ref 'm SeqMap k v h mode) (ref 'm! k, ref 'm! v) pur
             value: ref 'm! v = entry.value
             emit (key, value)
 
+#pub
 impl stream_seqmap_copy {Copy k} {Copy v}: Stream (SeqMap k v h mode) (k, v) pure with
     stream map =
         for k, v in ref map do
             emit (copy k, copy v)
 
+#pub
 impl print_seqmap {Display k e} {Display v e}: Display (SeqMap k v h mode) e with
     print map =
         write "["
@@ -712,6 +730,7 @@ impl print_seqmap {Display k e} {Display v e}: Display (SeqMap k v h mode) e wit
             print entry.value
         write "]"
 
+#pub
 impl eq_seqmap {Eq k e} {Eq v e}: Eq (SeqMap k v h mode) e with
     (==) map1 map2 =
         entry_count map1 == entry_count map2 and all (live_entries map1) fn entry ->
@@ -724,6 +743,7 @@ pin (pinned: ref MaybeAtomic U32 mode) (len: U32): Unit =
             if seen != current then recur seen else ()
         else ()
 
+#pub
 impl clone_seqmap: Clone (SeqMap k v h mode) with
     clone map =
         if map.data != null () then
@@ -732,6 +752,7 @@ impl clone_seqmap: Clone (SeqMap k v h mode) with
             pin d.pinned map.log_len
         SeqMap map.hasher map.log_len (entry_count map) map.data
 
+#pub
 impl drop_seqmap {Drop k e} {Drop v e}: Drop (SeqMap k v h mode) e with
     drop map =
         if map.data != null () then

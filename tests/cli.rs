@@ -47,8 +47,8 @@ fn module_file_names_may_start_lowercase() {
     let main = "import P.Util.item\nimport P.Dir.Thing.thing\n\nmain () = ignore (item + thing)\n";
     let output = check_project(&[
         ("src/main.an", main),
-        ("src/util.an", "item: I32 = 2\n"),
-        ("src/dir/thing.an", "thing: I32 = 3\n"),
+        ("src/util.an", "#pub\nitem: I32 = 2\n"),
+        ("src/dir/thing.an", "#pub\nthing: I32 = 3\n"),
         // Ambiguous modules are only an error when used
         ("src/unused.an", ""),
         ("src/Unused.an", ""),

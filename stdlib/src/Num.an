@@ -1,102 +1,184 @@
 // // Huge block of intrinsic numeric operators incoming
+#pub
 trait Add n = (+): fn n n -> n
+#pub
 impl add_i8: Add I8 with (+) x y = intrinsic "AddInt" x y
+#pub
 impl add_i16: Add I16 with (+) x y = intrinsic "AddInt" x y
+#pub
 impl add_i32: Add I32 with (+) x y = intrinsic "AddInt" x y
+#pub
 impl add_i64: Add I64 with (+) x y = intrinsic "AddInt" x y
+#pub
 impl add_isz: Add Isz with (+) x y = intrinsic "AddInt" x y
+#pub
 impl add_u8: Add U8 with (+) x y = intrinsic "AddInt" x y
+#pub
 impl add_u16: Add U16 with (+) x y = intrinsic "AddInt" x y
+#pub
 impl add_u32: Add U32 with (+) x y = intrinsic "AddInt" x y
+#pub
 impl add_u64: Add U64 with (+) x y = intrinsic "AddInt" x y
+#pub
 impl add_usz: Add Usz with (+) x y = intrinsic "AddInt" x y
+#pub
 impl add_f32: Add F32 with (+) x y = intrinsic "AddFloat" x y
+#pub
 impl add_f64: Add F64 with (+) x y = intrinsic "AddFloat" x y
 
+#pub
 trait Sub n = (-): fn n n -> n
+#pub
 impl sub_i8: Sub I8 with (-) x y = intrinsic "SubInt" x y
+#pub
 impl sub_i16: Sub I16 with (-) x y = intrinsic "SubInt" x y
+#pub
 impl sub_i32: Sub I32 with (-) x y = intrinsic "SubInt" x y
+#pub
 impl sub_i64: Sub I64 with (-) x y = intrinsic "SubInt" x y
+#pub
 impl sub_isz: Sub Isz with (-) x y = intrinsic "SubInt" x y
+#pub
 impl sub_u8: Sub U8 with (-) x y = intrinsic "SubInt" x y
+#pub
 impl sub_u16: Sub U16 with (-) x y = intrinsic "SubInt" x y
+#pub
 impl sub_u32: Sub U32 with (-) x y = intrinsic "SubInt" x y
+#pub
 impl sub_u64: Sub U64 with (-) x y = intrinsic "SubInt" x y
+#pub
 impl sub_usz: Sub Usz with (-) x y = intrinsic "SubInt" x y
+#pub
 impl sub_f32: Sub F32 with (-) x y = intrinsic "SubFloat" x y
+#pub
 impl sub_f64: Sub F64 with (-) x y = intrinsic "SubFloat" x y
 
+#pub
 trait Mul n = (*): fn n n -> n
+#pub
 impl mul_i8: Mul I8 with (*) x y = intrinsic "MulInt" x y
+#pub
 impl mul_i16: Mul I16 with (*) x y = intrinsic "MulInt" x y
+#pub
 impl mul_i32: Mul I32 with (*) x y = intrinsic "MulInt" x y
+#pub
 impl mul_i64: Mul I64 with (*) x y = intrinsic "MulInt" x y
+#pub
 impl mul_isz: Mul Isz with (*) x y = intrinsic "MulInt" x y
+#pub
 impl mul_u8: Mul U8 with (*) x y = intrinsic "MulInt" x y
+#pub
 impl mul_u16: Mul U16 with (*) x y = intrinsic "MulInt" x y
+#pub
 impl mul_u32: Mul U32 with (*) x y = intrinsic "MulInt" x y
+#pub
 impl mul_u64: Mul U64 with (*) x y = intrinsic "MulInt" x y
+#pub
 impl mul_usz: Mul Usz with (*) x y = intrinsic "MulInt" x y
+#pub
 impl mul_f32: Mul F32 with (*) x y = intrinsic "MulFloat" x y
+#pub
 impl mul_f64: Mul F64 with (*) x y = intrinsic "MulFloat" x y
 
+#pub
 trait Div n = (/): fn n n -> n
+#pub
 impl div_i8: Div I8 with (/) x y = intrinsic "DivSigned" x y
+#pub
 impl div_i16: Div I16 with (/) x y = intrinsic "DivSigned" x y
+#pub
 impl div_i32: Div I32 with (/) x y = intrinsic "DivSigned" x y
+#pub
 impl div_i64: Div I64 with (/) x y = intrinsic "DivSigned" x y
+#pub
 impl div_isz: Div Isz with (/) x y = intrinsic "DivSigned" x y
+#pub
 impl div_u8: Div U8 with (/) x y = intrinsic "DivUnsigned" x y
+#pub
 impl div_u16: Div U16 with (/) x y = intrinsic "DivUnsigned" x y
+#pub
 impl div_u32: Div U32 with (/) x y = intrinsic "DivUnsigned" x y
+#pub
 impl div_u64: Div U64 with (/) x y = intrinsic "DivUnsigned" x y
+#pub
 impl div_usz: Div Usz with (/) x y = intrinsic "DivUnsigned" x y
+#pub
 impl div_f32: Div F32 with (/) x y = intrinsic "DivFloat" x y
+#pub
 impl div_f64: Div F64 with (/) x y = intrinsic "DivFloat" x y
 
+#pub
 trait Mod n = (%): fn n n -> n
+#pub
 impl mod_i8: Mod I8 with (%) x y = intrinsic "ModSigned" x y
+#pub
 impl mod_i16: Mod I16 with (%) x y = intrinsic "ModSigned" x y
+#pub
 impl mod_i32: Mod I32 with (%) x y = intrinsic "ModSigned" x y
+#pub
 impl mod_i64: Mod I64 with (%) x y = intrinsic "ModSigned" x y
+#pub
 impl mod_isz: Mod Isz with (%) x y = intrinsic "ModSigned" x y
+#pub
 impl mod_u8: Mod U8 with (%) x y = intrinsic "ModUnsigned" x y
+#pub
 impl mod_u16: Mod U16 with (%) x y = intrinsic "ModUnsigned" x y
+#pub
 impl mod_u32: Mod U32 with (%) x y = intrinsic "ModUnsigned" x y
+#pub
 impl mod_u64: Mod U64 with (%) x y = intrinsic "ModUnsigned" x y
+#pub
 impl mod_usz: Mod Usz with (%) x y = intrinsic "ModUnsigned" x y
 // Cranelift backend does not support floating-point remainder or modulus
 
 // TODO: We do not have an integer-generic 0 value to use here
+#pub
 (%%) (a: t) (b: t) {Mod t} {Eq t e} {Cast U8 t e} {Copy t}: Bool can e =
     a % b == cast 0u8 : t
 
+#pub
 trait Eq t (e: effect) = (==): fn (ref t) (ref t) -> Bool can e
+#pub
 impl eq_i8: Eq I8 pure with (==) x y = intrinsic "EqInt" x.* y.*
+#pub
 impl eq_i16: Eq I16 pure with (==) x y = intrinsic "EqInt" x.* y.*
+#pub
 impl eq_i32: Eq I32 pure with (==) x y = intrinsic "EqInt" x.* y.*
+#pub
 impl eq_i64: Eq I64 pure with (==) x y = intrinsic "EqInt" x.* y.*
+#pub
 impl eq_isz: Eq Isz pure with (==) x y = intrinsic "EqInt" x.* y.*
+#pub
 impl eq_u8: Eq U8 pure with (==) x y = intrinsic "EqInt" x.* y.*
+#pub
 impl eq_u16: Eq U16 pure with (==) x y = intrinsic "EqInt" x.* y.*
+#pub
 impl eq_u32: Eq U32 pure with (==) x y = intrinsic "EqInt" x.* y.*
+#pub
 impl eq_u64: Eq U64 pure with (==) x y = intrinsic "EqInt" x.* y.*
+#pub
 impl eq_usz: Eq Usz pure with (==) x y = intrinsic "EqInt" x.* y.*
+#pub
 impl eq_f32: Eq F32 pure with (==) x y = intrinsic "EqFloat" x.* y.*
+#pub
 impl eq_f64: Eq F64 pure with (==) x y = intrinsic "EqFloat" x.* y.*
 
+#pub
 impl eq_char: Eq Char pure with (==) x y = intrinsic "EqInt" x.* y.*
+#pub
 impl eq_bool: Eq Bool pure with (==) x y = intrinsic "EqInt" x.* y.*
 
 /// References are equal if their elements are equal
+#pub
 impl eq_ref {Eq t e}: Eq (ref t) e with
     (==) l r = deref l == deref r
 
 /// Pointers are equal if their addresses are equal
+#pub
 impl eq_ptr: Eq (Ptr t) pure with
     (==) l r = (transmute l.* : Usz) == (transmute r.* : Usz)
 
+#pub
 impl eq_maybe {Eq e2 e}: Eq (Maybe e2) e with
     (==) l r =
         match l, r
@@ -104,45 +186,68 @@ impl eq_maybe {Eq e2 e}: Eq (Maybe e2) e with
         | None, None -> true
         | _ -> false
 
+#pub
 impl eq_pair {Eq a e} {Eq b e}: Eq (a, b) e with
     (==) l r = l.first == r.first and l.second == r.second
 
+#pub
 (!=) (l: ref t) (r: ref t) {Eq t e} = not (l == r)
 
+#pub
 trait Not t =
     (not): fn t -> t
 
+#pub
 impl not_bool: Not Bool with
     (not) b = if b then false else true
 
+#pub
 impl not_i32: Not I32 with
     (not) x = intrinsic "BitwiseNot" x
 
+#pub
 trait Cmp a =
     (<): fn (ref a) (ref a) -> Bool
 
 // TODO: Partial ordering screws everything up
+#pub
 (>) (a: ref t) (b: ref t) {cmp: Cmp t} = Cmp.(<) b a {cmp}
+#pub
 (<=) (a: ref t) (b: ref t) {cmp: Cmp t} = not (Cmp.(<) b a {cmp})
+#pub
 (>=) (a: ref t) (b: ref t) {cmp: Cmp t} = not (Cmp.(<) a b {cmp})
 
+#pub
 impl cmp_i8: Cmp I8 with (<) x y = intrinsic "LessSigned" x.* y.*
+#pub
 impl cmp_i16: Cmp I16 with (<) x y = intrinsic "LessSigned" x.* y.*
+#pub
 impl cmp_i32: Cmp I32 with (<) x y = intrinsic "LessSigned" x.* y.*
+#pub
 impl cmp_i64: Cmp I64 with (<) x y = intrinsic "LessSigned" x.* y.*
+#pub
 impl cmp_isz: Cmp Isz with (<) x y = intrinsic "LessSigned" x.* y.*
 
+#pub
 impl cmp_u8: Cmp U8 with (<) x y = intrinsic "LessUnsigned" x.* y.*
+#pub
 impl cmp_u16: Cmp U16 with (<) x y = intrinsic "LessUnsigned" x.* y.*
+#pub
 impl cmp_u32: Cmp U32 with (<) x y = intrinsic "LessUnsigned" x.* y.*
+#pub
 impl cmp_u64: Cmp U64 with (<) x y = intrinsic "LessUnsigned" x.* y.*
+#pub
 impl cmp_usz: Cmp Usz with (<) x y = intrinsic "LessUnsigned" x.* y.*
 
+#pub
 impl cmp_f32: Cmp F32 with (<) x y = intrinsic "LessFloat" x.* y.*
+#pub
 impl cmp_f64: Cmp F64 with (<) x y = intrinsic "LessFloat" x.* y.*
 
+#pub
 impl cmp_char: Cmp Char with (<) x y = intrinsic "LessUnsigned" x.* y.*
 
+#pub
 impl cmp_pair {ca: Cmp a} {cb: Cmp b}: Cmp (a, b) with
     (<) l r =
         Cmp.(<) l.first r.first {ca}
@@ -150,12 +255,16 @@ impl cmp_pair {ca: Cmp a} {cb: Cmp b}: Cmp (a, b) with
 
 /// Reverses the ordering of another `Cmp` impl. For example, `cmp_reverse cmp_i8` will
 /// order integers from greatest to least instead of least to greatest.
+#pub
 impl cmp_reverse {cmp: Cmp t}: Cmp t with
     (<) l r = Cmp.(<) r l {cmp}
 
+#pub
 max (l: ref 'a t) (r: ref 'a t) {cmp: Cmp t}: ref 'a t = if Cmp.(<) r l {cmp} then l else r
+#pub
 min (l: ref 'a t) (r: ref 'a t) {cmp: Cmp t}: ref 'a t = if Cmp.(<) l r {cmp} then l else r
 
+#pub
 trait Num a (ai = _) (si = _) (mi = _) (di = _) (ei = _) (ci = _) =
     add: Add a ai
     sub: Sub a si
@@ -166,6 +275,7 @@ trait Num a (ai = _) (si = _) (mi = _) (di = _) (ei = _) (ci = _) =
     zero: a
     one: a
 
+#pub
 impl num_i8: Num I8 add_i8 sub_i8 mul_i8 div_i8 eq_i8 cmp_i8 with
     add = add_i8
     sub = sub_i8
@@ -176,6 +286,7 @@ impl num_i8: Num I8 add_i8 sub_i8 mul_i8 div_i8 eq_i8 cmp_i8 with
     zero = 0
     one = 1
 
+#pub
 impl num_i16: Num I16 add_i16 sub_i16 mul_i16 div_i16 eq_i16 cmp_i16 with
     add = add_i16
     sub = sub_i16
@@ -186,6 +297,7 @@ impl num_i16: Num I16 add_i16 sub_i16 mul_i16 div_i16 eq_i16 cmp_i16 with
     zero = 0
     one = 1
 
+#pub
 impl num_i32: Num I32 add_i32 sub_i32 mul_i32 div_i32 eq_i32 cmp_i32 with
     add = add_i32
     sub = sub_i32
@@ -196,6 +308,7 @@ impl num_i32: Num I32 add_i32 sub_i32 mul_i32 div_i32 eq_i32 cmp_i32 with
     zero = 0
     one = 1
 
+#pub
 impl num_i64: Num I64 add_i64 sub_i64 mul_i64 div_i64 eq_i64 cmp_i64 with
     add = add_i64
     sub = sub_i64
@@ -206,6 +319,7 @@ impl num_i64: Num I64 add_i64 sub_i64 mul_i64 div_i64 eq_i64 cmp_i64 with
     zero = 0
     one = 1
 
+#pub
 impl num_isz: Num Isz add_isz sub_isz mul_isz div_isz eq_isz cmp_isz with
     add = add_isz
     sub = sub_isz
@@ -216,6 +330,7 @@ impl num_isz: Num Isz add_isz sub_isz mul_isz div_isz eq_isz cmp_isz with
     zero = 0
     one = 1
 
+#pub
 impl num_u8: Num U8 add_u8 sub_u8 mul_u8 div_u8 eq_u8 cmp_u8 with
     add = add_u8
     sub = sub_u8
@@ -226,6 +341,7 @@ impl num_u8: Num U8 add_u8 sub_u8 mul_u8 div_u8 eq_u8 cmp_u8 with
     zero = 0
     one = 1
 
+#pub
 impl num_u16: Num U16 add_u16 sub_u16 mul_u16 div_u16 eq_u16 cmp_u16 with
     add = add_u16
     sub = sub_u16
@@ -236,6 +352,7 @@ impl num_u16: Num U16 add_u16 sub_u16 mul_u16 div_u16 eq_u16 cmp_u16 with
     zero = 0
     one = 1
 
+#pub
 impl num_u32: Num U32 add_u32 sub_u32 mul_u32 div_u32 eq_u32 cmp_u32 with
     add = add_u32
     sub = sub_u32
@@ -246,6 +363,7 @@ impl num_u32: Num U32 add_u32 sub_u32 mul_u32 div_u32 eq_u32 cmp_u32 with
     zero = 0
     one = 1
 
+#pub
 impl num_u64: Num U64 add_u64 sub_u64 mul_u64 div_u64 eq_u64 cmp_u64 with
     add = add_u64
     sub = sub_u64
@@ -256,6 +374,7 @@ impl num_u64: Num U64 add_u64 sub_u64 mul_u64 div_u64 eq_u64 cmp_u64 with
     zero = 0
     one = 1
 
+#pub
 impl num_usz: Num Usz add_usz sub_usz mul_usz div_usz eq_usz cmp_usz with
     add = add_usz
     sub = sub_usz
@@ -266,6 +385,7 @@ impl num_usz: Num Usz add_usz sub_usz mul_usz div_usz eq_usz cmp_usz with
     zero = 0
     one = 1
 
+#pub
 impl num_f32: Num F32 add_f32 sub_f32 mul_f32 div_f32 eq_f32 cmp_f32 with
     add = add_f32
     sub = sub_f32
@@ -276,6 +396,7 @@ impl num_f32: Num F32 add_f32 sub_f32 mul_f32 div_f32 eq_f32 cmp_f32 with
     zero = 0.0
     one = 1.0
 
+#pub
 impl num_f64: Num F64 add_f64 sub_f64 mul_f64 div_f64 eq_f64 cmp_f64 with
     add = add_f64
     sub = sub_f64
@@ -286,56 +407,67 @@ impl num_f64: Num F64 add_f64 sub_f64 mul_f64 div_f64 eq_f64 cmp_f64 with
     zero = 0.0
     one = 1.0
 
+#pub
 trait Wrapping n =
     wrapping_add: fn n n -> n
     wrapping_sub: fn n n -> n
     wrapping_mul: fn n n -> n
 
+#pub
 impl wrapping_i8: Wrapping I8 with
     wrapping_add x y = intrinsic "WrappingAddInt" x y
     wrapping_sub x y = intrinsic "WrappingSubInt" x y
     wrapping_mul x y = intrinsic "WrappingMulInt" x y
 
+#pub
 impl wrapping_i16: Wrapping I16 with
     wrapping_add x y = intrinsic "WrappingAddInt" x y
     wrapping_sub x y = intrinsic "WrappingSubInt" x y
     wrapping_mul x y = intrinsic "WrappingMulInt" x y
 
+#pub
 impl wrapping_i32: Wrapping I32 with
     wrapping_add x y = intrinsic "WrappingAddInt" x y
     wrapping_sub x y = intrinsic "WrappingSubInt" x y
     wrapping_mul x y = intrinsic "WrappingMulInt" x y
 
+#pub
 impl wrapping_i64: Wrapping I64 with
     wrapping_add x y = intrinsic "WrappingAddInt" x y
     wrapping_sub x y = intrinsic "WrappingSubInt" x y
     wrapping_mul x y = intrinsic "WrappingMulInt" x y
 
+#pub
 impl wrapping_isz: Wrapping Isz with
     wrapping_add x y = intrinsic "WrappingAddInt" x y
     wrapping_sub x y = intrinsic "WrappingSubInt" x y
     wrapping_mul x y = intrinsic "WrappingMulInt" x y
 
+#pub
 impl wrapping_u8: Wrapping U8 with
     wrapping_add x y = intrinsic "WrappingAddInt" x y
     wrapping_sub x y = intrinsic "WrappingSubInt" x y
     wrapping_mul x y = intrinsic "WrappingMulInt" x y
 
+#pub
 impl wrapping_u16: Wrapping U16 with
     wrapping_add x y = intrinsic "WrappingAddInt" x y
     wrapping_sub x y = intrinsic "WrappingSubInt" x y
     wrapping_mul x y = intrinsic "WrappingMulInt" x y
 
+#pub
 impl wrapping_u32: Wrapping U32 with
     wrapping_add x y = intrinsic "WrappingAddInt" x y
     wrapping_sub x y = intrinsic "WrappingSubInt" x y
     wrapping_mul x y = intrinsic "WrappingMulInt" x y
 
+#pub
 impl wrapping_u64: Wrapping U64 with
     wrapping_add x y = intrinsic "WrappingAddInt" x y
     wrapping_sub x y = intrinsic "WrappingSubInt" x y
     wrapping_mul x y = intrinsic "WrappingMulInt" x y
 
+#pub
 impl wrapping_usz: Wrapping Usz with
     wrapping_add x y = intrinsic "WrappingAddInt" x y
     wrapping_sub x y = intrinsic "WrappingSubInt" x y

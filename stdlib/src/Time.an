@@ -3,6 +3,7 @@ import Std.Mem.transmute, null
 import Std.Time.Duration.type
 
 /// Block the current thread for the specified duration.
+#pub
 sleep (d: Duration): Unit can Fs =
     secs = d.nanos / 1_000_000_000
     nsecs = d.nanos % 1_000_000_000

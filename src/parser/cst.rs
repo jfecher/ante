@@ -18,8 +18,8 @@ use super::ids::{ExprId, IdStore, NameId, PathId, PatternId, TopLevelId, TopLeve
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct Cst {
     pub imports: Vec<Import>,
-    /// `None` when the file has no `export` statement (all items are exported by default).
-    /// `Some(list)` when an explicit `export` statement restricts visibility to those items.
+    /// The names in the file's `export` statement, if it has one. These are exported in
+    /// addition to any item marked `#pub`, and are the only way to re-export an import.
     pub exports: Option<Vec<ExportEntry>>,
     pub top_level_items: Vec<Shared<TopLevelItem>>,
 
@@ -43,6 +43,15 @@ pub struct TopLevelItem {
     pub kind: TopLevelItemKind,
     pub id: TopLevelId,
 }
+
+impl TopLevelItem {
+    /// True if this item is marked `#pub`, exporting it from its file
+    pub fn is_pub(&self) -> bool {
+        self.attributes.iter().any(|attribute| attribute.name.as_str() == PUB_ATTRIBUTE)
+    }
+}
+
+pub const PUB_ATTRIBUTE: &str = "pub";
 
 /// A `#name arg0 arg1 .. argN` annotation on a top-level item
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Hash, Clone)]

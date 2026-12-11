@@ -2,31 +2,34 @@ import Std.C.malloc, free
 import Std.Mem.Type
 import Std.Sync.Atomic.module, type
 
-export Arc, of, as_ref, clone_arc, drop_arc
-
 type ArcInner t =
     count: Atomic U32
     value: t
 
 /// A thread-safe version of the `Rc` reference counted pointer. 
+#pub
 type Arc t = ptr: Ptr (ArcInner t)
 
+#pub
 of (value: t): Arc t =
     ptr = malloc (size_of (MkType: Type (ArcInner t)))
     count = Atomic.of 1
     ptr_store ptr (ArcInner count value)
     Arc ptr
 
+#pub
 as_ref (a: ref 'a Arc t): ref 'a t =
     inner = ptr_to_ref a.ptr
     inner.value
 
+#pub
 impl clone_arc: Clone (Arc t) with
     clone (a: ref Arc t) =
         inner = ptr_to_ref a.ptr
         fetch_add_relaxed inner.count 1
         deref a
 
+#pub
 impl drop_arc {Drop t e}: Drop (Arc t) e with
     drop (a: Arc t) =
         inner = ptr_to_ref a.ptr

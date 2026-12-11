@@ -1,0 +1,55 @@
+#pub
+foo x = x
+
+#pub
+type Shape =
+    | Circle
+    | Square
+
+#pub bar x = x
+
+#pub type Inline = x: I32
+
+#pub baz
+baz = 3
+
+main () = ()
+
+// args: -e ast --no-color
+// expected exit status: 1
+// expected stdout:
+// #pub
+// foo x = x
+// 
+// #pub
+// type Shape =
+//     | Circle
+//     | Square
+// 
+// #pub baz
+// baz = 3
+// 
+// main () = ()
+
+// expected stderr:
+// examples/parser/pub.an:9:12
+//    | // error: Expected an expression but found `=`
+//    | // note: `#pub` goes on its own line before the item it exports
+//  9 | #pub bar x = x
+//    |            ^
+// 
+// examples/parser/pub.an:11:6
+//    | // error: Expected an expression but found `type`
+//    | // note: `#pub` goes on its own line before the item it exports
+// 11 | #pub type Inline = x: I32
+//    |      ^^^^
+// 
+// examples/parser/pub.an:13:1
+//    | // error: `#pub` takes no arguments
+//    | // note: `#pub` goes on its own line before the item it exports
+// 13 | #pub baz
+//    | ^^^^^^^^
+// 14 | baz = 3
+// 
+// Found 3 errors and 0 warnings
+

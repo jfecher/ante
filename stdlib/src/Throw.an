@@ -1,30 +1,37 @@
+#pub
 effect Throw t =
     throw: fn t -> Never
 
+#pub
 catch (f: a can Throw e): Result a e =
     handle Ok (f ())
     | throw e -> Error e
 
+#pub
 catch_or (f: a can Throw e) (default: a) {Drop a d} {Drop e d}: a can d =
     handle f ()
     | throw _ -> default
 
+#pub
 catch_or_else (f: a can Throw e) (default: once fn e [env] -> a) {Drop env d}: a can d =
     handle f ()
     | throw e -> default e
 
+#pub
 on_err (f: a can Throw e) (on_err: once fn e [env] -> Unit) {Drop a d} {Drop env d}: Unit can d =
     handle
         ignore (f ())
     | throw e -> on_err e
 
 /// Apply the given function to the thrown value and re-throw it
+#pub
 map_err (f: t can Throw e1) (f2: once fn e1 [env] -> e2) {Drop env d}: t can Throw e2, d =
     handle f ()
     | throw e ->
         throw (f2 e)
 
 /// Returns the error when thrown or fails if the operation finishes without throwing.
+#pub
 unwrap_err (f: t can Throw e) {Drop t d}: e can Fail, d =
     handle
         ignore (f ())
@@ -32,6 +39,7 @@ unwrap_err (f: t can Throw e) {Drop t d}: e can Fail, d =
     | throw e -> e
 
 /// If an error is thrown when running `f`, print it to stderr and exit 1
+#pub
 exit_on_throw (f: a can Throw t, e) {Display t e2}: a can Fs, e, e2 =
     handle f ()
     | throw error ->

@@ -6,9 +6,11 @@ library_fn _ = 3
 
 // args: -e ast-r examples/nameresolution/Library.an --no-color
 // expected stdout:
+// #pub
 // // id = c1m753_7873
 // library_int_c1m753_7873_0 = 5
 // 
+// #pub
 // // id = c1m753_5383
 // library_fn_c1m753_5383_0 __1 = 2
 // 

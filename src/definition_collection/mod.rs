@@ -8,8 +8,8 @@ use crate::{
     diagnostics::{Diagnostic, Location},
     incremental::{
         self, AllDefinitions, AllTypes, DbHandle, Definitions, ExportedDefinitions, ExportedTypes, GetCrateGraph,
-        GetImports, IsImplicitItem, ModuleFile, Parse, Submodules, TypeDefinitions, TypeMembers, ValidateExports,
-        VisibleDefinitions, VisibleDefinitionsResult, VisibleTypes,
+        GetImports, IsImplicitItem, LocalExportedDefinitions, LocalExportedTypes, ModuleFile, Parse, Submodules,
+        TypeDefinitions, TypeMembers, ValidateExports, VisibleDefinitions, VisibleDefinitionsResult, VisibleTypes,
     },
     name_resolution::namespace::SourceFileId,
     parser::{
@@ -375,35 +375,48 @@ pub fn all_types_impl(context: &AllTypes, db: &DbHandle) -> Arc<TypeDefinitions>
     Arc::new(definitions)
 }
 
-/// The names listed in a file's `export` clause.
+/// What a file exports itself, through its `export` clause and `#pub`.
 /// Any qualified names refer to union variants or trait members.
 struct ExportSet<'a> {
     names: HashSet<&'a Name>,
     /// `(type name, member name)` pairs.
     qualified: HashSet<(&'a Name, &'a Name)>,
+    pub_items: HashSet<TopLevelId>,
 }
 
-/// Build the set of names listed in this file's `export` clause, or `None` if there's no
-/// clause (in which case the file exports everything).
-fn build_export_set(parse: &ParseResult) -> Option<ExportSet> {
-    parse.cst.exports.as_ref().map(|exports| {
-        let mut set = ExportSet { names: HashSet::new(), qualified: HashSet::new() };
-        for entry in exports {
-            match &entry.qualifier {
-                Some((qualifier, _)) => {
-                    set.qualified.insert((qualifier, &entry.name));
-                },
-                None => {
-                    set.names.insert(&entry.name);
-                },
-            }
+/// Build the set of items this file exports through its `export` clause and `#pub`
+fn build_export_set(parse: &ParseResult) -> ExportSet {
+    let mut set = ExportSet { names: HashSet::new(), qualified: HashSet::new(), pub_items: pub_items(parse) };
+    for entry in parse.cst.exports.iter().flatten() {
+        match &entry.qualifier {
+            Some((qualifier, _)) => {
+                set.qualified.insert((qualifier, &entry.name));
+            },
+            None => {
+                set.names.insert(&entry.name);
+            },
         }
-        set
-    })
+    }
+    set
 }
 
-/// Collect exported type definitions, filtered by the file's export list.
-pub fn exported_types_impl(context: &ExportedTypes, db: &DbHandle) -> Arc<TypeDefinitions> {
+fn pub_items(parse: &ParseResult) -> HashSet<TopLevelId> {
+    let items = parse.cst.top_level_items.iter();
+    items.filter(|item| item.is_pub()).map(|item| item.id).collect()
+}
+
+impl ExportSet<'_> {
+    /// The items of `local` which are marked `#pub` or named in the `export` clause
+    fn filter(&self, local: &BTreeMap<Name, TopLevelName>) -> BTreeMap<Name, TopLevelName> {
+        let exported = |(name, item): &(&Name, &TopLevelName)| {
+            self.names.contains(name) || self.pub_items.contains(&item.top_level_item)
+        };
+        local.iter().filter(exported).map(|(name, item)| (name.clone(), *item)).collect()
+    }
+}
+
+/// Collect the type definitions this file defines and exports
+pub fn local_exported_types_impl(context: &LocalExportedTypes, db: &DbHandle) -> Arc<TypeDefinitions> {
     incremental::enter_query();
     let types = AllTypes(context.0).get(db);
     let parse = Parse(context.0).get(db);
@@ -411,9 +424,24 @@ pub fn exported_types_impl(context: &ExportedTypes, db: &DbHandle) -> Arc<TypeDe
     // If we knew on the export itself whether each item was a type or not we could skip
     // the AllTypes query and only require the export itself. Union variants & type constructors
     // make this impossible with Ante' current syntax however.
-    let result = match build_export_set(&parse) {
-        None => types,
-        Some(export_set) => Arc::new(filter_exports(db, context.0, &parse, &export_set, &types, Namespace::Types)),
+    let result = build_export_set(&parse).filter(&types);
+
+    incremental::exit_query();
+    Arc::new(result)
+}
+
+/// Collect the type definitions this file exports, which are those marked `#pub` and those in its export list.
+pub fn exported_types_impl(context: &ExportedTypes, db: &DbHandle) -> Arc<TypeDefinitions> {
+    incremental::enter_query();
+    let local = LocalExportedTypes(context.0).get(db);
+    let parse = Parse(context.0).get(db);
+
+    let result = if reexported_names(&parse).next().is_none() {
+        local
+    } else {
+        let mut types = local.as_ref().clone();
+        add_reexports(db, context.0, &parse, &mut types, Namespace::Types);
+        Arc::new(types)
     };
 
     incremental::exit_query();
@@ -480,19 +508,17 @@ pub fn all_definitions_impl(context: &AllDefinitions, db: &DbHandle) -> Arc<Visi
     })
 }
 
-/// Collect exported definitions, filtered by the file's export list.
-/// If the file has no `export` statement, all definitions are exported.
-pub fn exported_definitions_impl(context: &ExportedDefinitions, db: &DbHandle) -> Arc<VisibleDefinitionsResult> {
+/// Collect the definitions this file defines and exports.
+/// A `#pub` type exports each of its members as well.
+pub fn local_exported_definitions_impl(
+    context: &LocalExportedDefinitions, db: &DbHandle,
+) -> Arc<VisibleDefinitionsResult> {
     incremental::enter_query();
     let all = AllDefinitions(context.0).get(db);
     let parse = Parse(context.0).get(db);
+    let export_set = build_export_set(&parse);
 
-    let Some(export_set) = build_export_set(&parse) else {
-        incremental::exit_query();
-        return all;
-    };
-
-    let definitions = filter_exports(db, context.0, &parse, &export_set, &all.definitions, Namespace::Definitions);
+    let definitions = export_set.filter(&all.definitions);
 
     let qualified: HashSet<(TopLevelId, &Name)> = export_set
         .qualified
@@ -506,39 +532,60 @@ pub fn exported_definitions_impl(context: &ExportedDefinitions, db: &DbHandle) -
     let members = all.type_members.iter().map(|(type_id, members)| {
         let filtered = members
             .iter()
-            .filter(|(name, _)| qualified.contains(&(*type_id, *name)))
+            .filter(|(name, _)| export_set.pub_items.contains(type_id) || qualified.contains(&(*type_id, *name)))
             .map(|(k, v)| (k.clone(), *v))
             .collect::<BTreeMap<_, _>>();
         (*type_id, filtered)
     });
     let type_members = members.filter(|(_, members)| !members.is_empty()).collect();
 
-    let imported_modules = export_set
-        .names
-        .iter()
-        .filter_map(|&name| {
-            let module = find_module_in_imports(db, &parse, name, &mut vec![context.0])?;
-            Some((name.clone(), module))
-        })
-        .collect();
-
     incremental::exit_query();
-    Arc::new(VisibleDefinitionsResult { definitions, type_members, imported_modules })
+    Arc::new(VisibleDefinitionsResult { definitions, type_members, imported_modules: BTreeMap::new() })
 }
 
-/// Map each name in `export_set` to its item in `local` or, failing that, the imported item it re-exports.
-fn filter_exports(
-    db: &DbHandle, file: SourceFileId, parse: &ParseResult, export_set: &ExportSet,
-    local: &BTreeMap<Name, TopLevelName>, namespace: Namespace,
-) -> BTreeMap<Name, TopLevelName> {
-    let names = export_set.names.iter();
-    names
-        .filter_map(|name| {
-            let found =
-                local.get(*name).copied().or_else(|| find_in_imports(db, parse, name, namespace, &mut vec![file]))?;
-            Some(((*name).clone(), found))
-        })
-        .collect()
+/// Collect the definitions this file exports, which are those it defines and exports
+/// along with any imports named in its export list.
+pub fn exported_definitions_impl(context: &ExportedDefinitions, db: &DbHandle) -> Arc<VisibleDefinitionsResult> {
+    incremental::enter_query();
+    let local = LocalExportedDefinitions(context.0).get(db);
+    let parse = Parse(context.0).get(db);
+
+    let result = if reexported_names(&parse).next().is_none() {
+        local
+    } else {
+        let mut exported = local.as_ref().clone();
+        add_reexports(db, context.0, &parse, &mut exported.definitions, Namespace::Definitions);
+        exported.imported_modules = reexported_names(&parse)
+            .filter_map(|name| {
+                let module = find_module_in_imports(db, &parse, name, &mut vec![context.0])?;
+                Some((name.clone(), module))
+            })
+            .collect();
+        Arc::new(exported)
+    };
+
+    incremental::exit_query();
+    result
+}
+
+/// The unqualified names in this file's `export` clause. These are the only ones able to re-export an import.
+fn reexported_names(parse: &ParseResult) -> impl Iterator<Item = &Name> {
+    let exports = parse.cst.exports.iter().flatten();
+    exports.filter(|entry| entry.qualifier.is_none()).map(|entry| &entry.name)
+}
+
+/// Add the imported item each name in this file's `export` clause refers to, unless the file defines it itself
+fn add_reexports(
+    db: &DbHandle, file: SourceFileId, parse: &ParseResult, exports: &mut BTreeMap<Name, TopLevelName>,
+    namespace: Namespace,
+) {
+    for name in reexported_names(parse) {
+        if !exports.contains_key(name)
+            && let Some(found) = find_in_imports(db, parse, name, namespace, &mut vec![file])
+        {
+            exports.insert(name.clone(), found);
+        }
+    }
 }
 
 #[derive(Copy, Clone)]
@@ -556,38 +603,25 @@ fn find_exported(
     }
     visited.push(file);
 
-    let parse = Parse(file).get(db);
-    let exports = parse.cst.exports.as_ref();
-    let exports_name = exports.is_none_or(|exports| exports.iter().any(|e| e.qualifier.is_none() && e.name == *name));
-
-    match namespace {
-        Namespace::Types => {
-            if exports_name && let Some(found) = AllTypes(file).get(db).get(name) {
-                return Some(*found);
-            }
-        },
+    let local = match namespace {
+        Namespace::Types => LocalExportedTypes(file).get(db).get(name).copied(),
         Namespace::Definitions => {
-            let all = AllDefinitions(file).get(db);
-            if exports_name && let Some(found) = all.definitions.get(name) {
-                return Some(*found);
-            }
-
+            let local = LocalExportedDefinitions(file).get(db);
             // Variants are importable by name if they're exported
-            let member = match exports {
-                None => all.type_members.values().find_map(|members| members.get(name)),
-                Some(exports) => exports.iter().filter(|e| e.name == *name).find_map(|e| {
-                    let type_id = all.definitions.get(&e.qualifier.as_ref()?.0)?;
-                    all.type_members.get(&type_id.top_level_item)?.get(name)
-                }),
-            };
-            if let Some(found) = member {
-                return Some(*found);
-            }
+            let mut members = local.type_members.values();
+            local.definitions.get(name).copied().or_else(|| members.find_map(|members| members.get(name).copied()))
         },
+    };
+    if local.is_some() {
+        return local;
     }
 
-    // Only files with an explicit `export` clause re-export imported items
-    if exports.is_some() && exports_name { find_in_imports(db, &parse, name, namespace, visited) } else { None }
+    let parse = Parse(file).get(db);
+    if reexported_names(&parse).any(|listed| listed == name) {
+        find_in_imports(db, &parse, name, namespace, visited)
+    } else {
+        None
+    }
 }
 
 /// Search each of this file's imports which import `name` for the item it refers to.
@@ -620,8 +654,7 @@ fn find_exported_module(
     visited.push(file);
 
     let parse = Parse(file).get(db);
-    let exports = parse.cst.exports.as_ref()?;
-    if !exports.iter().any(|e| e.qualifier.is_none() && e.name == *name) {
+    if !reexported_names(&parse).any(|listed| listed == name) {
         return None;
     }
     find_module_in_imports(db, &parse, name, visited)
@@ -678,6 +711,8 @@ pub fn validate_exports_impl(context: &ValidateExports, db: &DbHandle) {
                     .any(|namespace| find_in_imports(db, &parse, name, namespace, &mut vec![context.0]).is_some())
         };
 
+        let pub_items = pub_items(&parse);
+
         for entry in exports {
             match &entry.qualifier {
                 Some((qualifier, qualifier_location)) => match defs.definitions.get(qualifier) {
@@ -688,6 +723,10 @@ pub fn validate_exports_impl(context: &ValidateExports, db: &DbHandle) {
                             let name = entry.name.clone();
                             let location = entry.location.clone();
                             db.accumulate(Diagnostic::ExportedItemNotFound { name, location });
+                        } else if pub_items.contains(&type_id.top_level_item) {
+                            let name = entry.name.clone();
+                            let location = entry.location.clone();
+                            db.accumulate(Diagnostic::RedundantExport { name, location });
                         }
                     },
                     None => {
@@ -696,23 +735,25 @@ pub fn validate_exports_impl(context: &ValidateExports, db: &DbHandle) {
                         db.accumulate(Diagnostic::ExportedItemNotFound { name, location });
                     },
                 },
-                None => {
-                    let exists = defs.definitions.contains_key(&entry.name)
-                        || types.contains_key(&entry.name)
-                        || is_imported(&entry.name);
-                    if exists {
-                        continue;
-                    }
-
-                    let owner = defs.type_members.iter().find(|(_, m)| m.contains_key(&entry.name));
-                    let name = entry.name.clone();
-                    let location = entry.location.clone();
-                    match owner.and_then(|(type_id, _)| type_name_of(&parse, *type_id)) {
-                        Some(type_name) => {
-                            db.accumulate(Diagnostic::VariantExportRequiresType { name, type_name, location });
-                        },
-                        None => db.accumulate(Diagnostic::ExportedItemNotFound { name, location }),
-                    }
+                None => match defs.definitions.get(&entry.name).or_else(|| types.get(&entry.name)) {
+                    Some(local) if pub_items.contains(&local.top_level_item) => {
+                        let name = entry.name.clone();
+                        let location = entry.location.clone();
+                        db.accumulate(Diagnostic::RedundantExport { name, location });
+                    },
+                    Some(_) => (),
+                    None if is_imported(&entry.name) => (),
+                    None => {
+                        let name = entry.name.clone();
+                        let location = entry.location.clone();
+                        let owner = defs.type_members.iter().find(|(_, m)| m.contains_key(&name));
+                        match owner.and_then(|(type_id, _)| type_name_of(&parse, *type_id)) {
+                            Some(type_name) => {
+                                db.accumulate(Diagnostic::VariantExportRequiresType { name, type_name, location });
+                            },
+                            None => db.accumulate(Diagnostic::ExportedItemNotFound { name, location }),
+                        }
+                    },
                 },
             }
         }

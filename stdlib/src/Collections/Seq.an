@@ -3,9 +3,6 @@ import Std.Mem.Type, null
 import Std.Bitwise.type, band, shr, bitwise_u64
 import Std.Sync.MaybeAtomic.type, Local, Shared, is_shared, load_acquire, store_release, fetch_add_relaxed, fetch_sub_acq_rel, compare_and_swap_acq_rel
 
-export Seq, ArcSeq, empty, arc_empty, of, arc_of, with_capacity, arc_with_capacity, push, pop, remove_last, get, get_copied,
-    clone_seq, drop_seq, print_seq, stream_seq, eq_seq, cmp_seq, extract_seq
-
 /// A persistent, contiguous, and growable sequence of elements.
 /// Performance is meant to be comparable to a mutable Vec.
 /// 
@@ -63,11 +60,13 @@ export Seq, ArcSeq, empty, arc_empty, of, arc_of, with_capacity, arc_with_capaci
 /// sequence would still be O(1) amortized when pushed to.
 ///
 /// Note that Seq is not thread-safe
+#pub
 type Seq t (mode = Local) =
     len: U32
     claim_start: U32
     data: Ptr (Data mode t)
 
+#pub
 type ArcSeq t = Seq t Shared
 
 /// The data shared by possibly many Seq or ArcSeq containers.
@@ -89,21 +88,27 @@ type Data mode t =
     // element3...
 
 /// Return an empty sequence
+#pub
 empty (): Seq t = Seq 0 no_claim (null ())
 
+#pub
 arc_empty (): ArcSeq t = Seq 0 no_claim (null ())
 
 /// Create a sequence holding each item from the given stream
+#pub
 of (stream: s) {Stream s t e} {Drop t e}: Seq t can e =
     foldl stream (empty ()) push
 
+#pub
 arc_of (stream: s) {Stream s t e} {Drop t e}: ArcSeq t can e =
     foldl stream (arc_empty ()) push
 
 /// Create a sequence with the given initial capacity
+#pub
 with_capacity (capacity: Usz): Seq t =
     with_capacity_in capacity
 
+#pub
 arc_with_capacity (capacity: Usz): ArcSeq t =
     with_capacity_in capacity
 
@@ -142,9 +147,11 @@ new_data (cap: U32): Ptr (Data mode t) =
     d.parent := null ()
     data
 
+#pub
 len (seq: ref Seq a): U32 = seq.len
 
 /// Push an element to this sequence, returning a new sequence.
+#pub
 push (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
     if seq.data == null () then
         seq.data := new_data 1
@@ -258,6 +265,7 @@ push_fork (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
 
 /// Return a new `Seq t mode` without the last element.
 /// Returns the popped element if this seq was non-empty.
+#pub
 pop (var seq: Seq t mode) {Copy t}: Seq t mode, Maybe t =
     if seq.len != 0 then
         elem = get_copied seq (seq.len - 1)
@@ -268,6 +276,7 @@ pop (var seq: Seq t mode) {Copy t}: Seq t mode, Maybe t =
 
 /// Same as `pop` but does not return the last element, and thus
 /// does not require a `Copy` constraint
+#pub
 remove_last (var seq: Seq t mode): Seq t mode =
     if seq.len != 0 then
         seq.len -= 1
@@ -275,24 +284,28 @@ remove_last (var seq: Seq t mode): Seq t mode =
 
 /// Retrieve the element at the given index and copy it.
 // TODO: This can probably be removed since ante changed its shared-ref semantics
+#pub
 get_copied (seq: ref Seq t mode) (index: U32) {Copy t}: Maybe t =
     match get seq index
     | Some x -> Some x.*
     | None -> None
 
 /// Retrieve the element at the given index
+#pub
 get (seq: imm Seq t mode) (index: U32): Maybe (imm! t) =
     if index < seq.len then
         elem = offset seq.data.elements (Usz index)
         Some (ptr_to_ref elem)
     else None
 
+#pub
 impl extract_seq: Extract (ref 's Seq t mode) U32 (ref (imm 's!) t) Panic with
     (.[]) seq index =
         match get seq index
         | Some elem -> elem
         | None -> panic "Seq index out of bounds"
 
+#pub
 impl print_seq {p: Display t e}: Display (Seq t mode) e with
     print (seq: ref Seq t mode): Unit =
         print "["
@@ -313,6 +326,7 @@ retain (seq: ref Seq t mode): Unit =
         if seq.len > d.pinned.value then
             d.pinned.value := seq.len
 
+#pub
 impl clone_seq: Clone (Seq t mode) with
     // bug: multiple matching implicits if we just return `seq`
     clone (seq: ref (Seq t mode)) =
@@ -323,6 +337,7 @@ impl clone_seq: Clone (Seq t mode) with
             copy.claim_start := no_claim
         copy
 
+#pub
 impl drop_seq {Drop t e}: Drop (Seq t mode) e with
     drop (seq: Seq t mode) =
         if seq.data != null () then
@@ -390,12 +405,14 @@ return_claim (data: Ptr (Data mode t)) (claim_start: U32) (len: U32) {Drop t e}:
         drop (deref_ptr (offset data.elements (Usz i)))
     store_release (ptr_to_ref data).len claim_start
 
+#pub
 impl stream_seq: Stream (ref Seq a mode) (ref a) e with
     stream seq =
         for i in 0 .. seq.len do
             elem = offset seq.data.elements (Usz i)
             emit (ptr_to_ref elem)
 
+#pub
 impl eq_seq {Eq t e}: Eq (Seq t mode) e with
     (==) l r =
         if l.len != r.len then
@@ -408,6 +425,7 @@ impl eq_seq {Eq t e}: Eq (Seq t mode) e with
                 return false
         true
 
+#pub
 impl cmp_seq {Cmp t}: Cmp (Seq t mode) with
     (<) l r =
         n = if l.len < r.len then l.len else r.len

@@ -1,43 +1,49 @@
 import Std.Collections.Vec.module, type
 
-export MaxHeap, MinHeap, empty_maxheap, empty_minheap, maxheap_of, minheap_of,
-    maxheap_with_capacity, minheap_with_capacity, is_empty, len, push, pop, peek, clear, extend,
-    into_vec, into_sorted_vec, print_heap, stream_heap, stream_ref_heap,
-    clone_heap, drop_heap
-
 /// A priority queue where elements are popped from largest to smallest.
+#pub
 type MaxHeap t (cmp = _) =
     cmp: Cmp t cmp
     data: Vec t
 
 /// A priority queue where elements are popped from smallest to largest.
+#pub
 type MinHeap t (cmp = _) = MaxHeap t (Std.Num.cmp_reverse (Cmp t cmp))
 
+#pub
 empty_maxheap {cmp: Cmp t c}: MaxHeap t c = MaxHeap cmp (Vec.empty ())
 
+#pub
 empty_minheap: fn {_} -> MinHeap _ _ = empty_maxheap
 
+#pub
 maxheap_with_capacity (capacity: Usz) {cmp: Cmp t c}: MaxHeap t c can Panic =
     var data = Vec.empty ()
     Vec.reserve data capacity
     MaxHeap cmp data
 
+#pub
 minheap_with_capacity: fn _ {_} -> MinHeap _ _ = maxheap_with_capacity
 
 /// Create a new MaxHeap with the elements from the given stream
+#pub
 maxheap_of (stream: s) {cmp: Cmp t c} {Stream s t e}: MaxHeap t c can Panic, e =
     var heap = empty_maxheap {cmp}
     extend heap stream
     heap
 
 /// Create a new MinHeap with the elements from the given stream
+#pub
 minheap_of: fn _ {_} {_} -> MinHeap t c = maxheap_of
 
+#pub
 extend (heap: mut MaxHeap t) (stream: s) {Stream s t e}: Unit can Panic, e, Mutate 'heap =
     iter stream (push heap _)
 
+#pub
 is_empty (heap: ref MaxHeap t): Bool = heap.data.len == 0
 
+#pub
 len (heap: ref MaxHeap t): Usz = heap.data.len
 
 element (heap: ref MaxHeap t) (i: Usz): ref t =
@@ -78,12 +84,14 @@ sift_down (heap: mut MaxHeap t) (start: Usz): Unit can Mutate 'heap =
             return ()
 
 /// Push an element onto the heap in O(log n) time
+#pub
 push (heap: mut MaxHeap t) (elem: t): Unit can Panic, Mutate 'heap =
     Vec.push heap.data elem
     sift_up heap (heap.data.len - 1)
 
 /// Remove and return the greatest element in O(log n) time.
 /// Returns None if the heap is empty.
+#pub
 pop (heap: mut MaxHeap t): Maybe t can Mutate 'heap =
     n = heap.data.len
     if n == 0 then return None
@@ -93,18 +101,22 @@ pop (heap: mut MaxHeap t): Maybe t can Mutate 'heap =
     result
 
 /// A reference to the greatest element. Fails if the heap is empty.
+#pub
 peek (heap: ref MaxHeap t): ref t can Fail =
     if heap.data.len == 0 then fail ()
     element heap 0
 
 /// Remove and drop every element
+#pub
 clear (heap: mut MaxHeap t) {Drop t e}: Unit can e, Mutate 'heap =
     Vec.clear heap.data
 
 /// The heap's elements in an unspecified order. Does not allocate.
+#pub
 into_vec (heap: MaxHeap t): Vec t = heap.data
 
 /// The heap's elements sorted in ascending order of the heap's `Cmp` impl
+#pub
 into_sorted_vec (heap: MaxHeap t): Vec t =
     cmp = heap.cmp
     var data = heap.data
@@ -115,19 +127,24 @@ into_sorted_vec (heap: MaxHeap t): Vec t =
     sort_by data cmp.(<)
     data
 
+#pub
 impl print_heap {Display t e}: Display (MaxHeap t) e with
     print heap = print heap.data
 
 /// Streams elements in an unspecified order
+#pub
 impl stream_heap: Stream (MaxHeap a) a pure with
     stream heap = iter heap.data emit
 
 /// Streams elements in an unspecified order
+#pub
 impl stream_ref_heap: Stream (ref 'h MaxHeap a) (ref 'h.data! a) pure with
     stream heap = iter heap.data emit
 
+#pub
 impl clone_heap {Clone t}: Clone (MaxHeap t) with
     clone heap = MaxHeap heap.cmp (clone heap.data)
 
+#pub
 impl drop_heap {Drop t e}: Drop (MaxHeap t) e with
     drop _ = ()

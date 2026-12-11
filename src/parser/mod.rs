@@ -1,7 +1,8 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use cst::{
-    Attribute, Constructor, Declaration, ExportEntry, ImportItem, Lambda, MemberAccess, Name, Parameter, Pattern,
+    Attribute, Constructor, Declaration, ExportEntry, ImportItem, Lambda, MemberAccess, Name, PUB_ATTRIBUTE, Parameter,
+    Pattern,
 };
 use ids::{ExprId, NameId, PathId, PatternId, TopLevelId};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -924,12 +925,18 @@ impl<'tokens> Parser<'tokens> {
         self.advance(); // `#`
         let name = self.parse_ident()?;
 
+        let is_pub = name.as_str() == PUB_ATTRIBUTE;
+
         let mut args = Vec::new();
         while !matches!(self.current_token(), Token::Newline | Token::Octothorpe) && !self.at_end_of_input() {
-            args.push(self.parse_atom(0, false)?);
+            let arg = self.parse_atom(0, false);
+            args.push(arg.map_err(|error| if is_pub { error.with_hint(Hint::PubOnOwnLine) } else { error })?);
         }
 
         let location = start_location.to(&self.previous_token_location());
+        if is_pub && !args.is_empty() {
+            self.diagnostics.push(Diagnostic::PubWithArguments { location: location.clone() });
+        }
         Ok(Attribute { name, args, location })
     }
 

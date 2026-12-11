@@ -1,8 +1,6 @@
 import Std.C.malloc, free, VoidPtr
 import Std.Mem.transmute, null
 
-export Mutex, of, with_lock, drop_mutex
-
 pthread_mutex_init: fn VoidPtr VoidPtr -> I32 = extern "pthread_mutex_init"
 pthread_mutex_lock: fn VoidPtr -> I32 = extern "pthread_mutex_lock"
 pthread_mutex_unlock: fn VoidPtr -> I32 = extern "pthread_mutex_unlock"
@@ -17,11 +15,13 @@ mutex_buf_size: Usz = 64
 /// When locked (e.g. via `with_lock`) other threads trying to acquire the lock will block until the lock has been released by the original thread.
 ///
 /// If the thread that locked this mutex has aborted without releasing the lock, it may leave the mutex locked, potentially continuing to block other threads forever.
+#pub
 type Mutex t =
     // Actually a pthread_mutex_t
     raw: VoidPtr
     value: t
 
+#pub
 of (value: t): Mutex t =
     raw = malloc mutex_buf_size
     pthread_mutex_init raw (null ())
@@ -31,6 +31,7 @@ of (value: t): Mutex t =
 /// lock, returning the result of `f`.
 ///
 /// This may deadlock 
+#pub
 with_lock (m: ref Mutex t) (f: once fn (mut t) => r): r =
     pthread_mutex_lock m.raw
 
@@ -41,6 +42,7 @@ with_lock (m: ref Mutex t) (f: once fn (mut t) => r): r =
     pthread_mutex_unlock m.raw
     result
 
+#pub
 impl drop_mutex {Drop t e}: Drop (Mutex t) e with
     drop (m: Mutex t) =
         pthread_mutex_destroy m.raw

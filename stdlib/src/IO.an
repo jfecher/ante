@@ -3,9 +3,8 @@ import Std.C
 import Std.Mem.null
 import Std.String
 
-export read_line, read_file, read_file_bytes, create_dir, create_dir_all
-
 /// Read a line from stdin, ending with (and not including) a terminating '\n'
+#pub
 read_line (): String can Fs =
     buffer, len = loop (buffer = null ()) (len = 0) ->
         c = getchar ()
@@ -25,6 +24,7 @@ read_line (): String can Fs =
     String.from_parts buffer (U32 len)
 
 /// Read a line from stdin and gives a vector of bytes.
+#pub
 read_file_bytes (path: String): Vec U8 can Fs, Fail =
     file = File.open path ReadBinary
     var capacity = 4096usz
@@ -44,6 +44,7 @@ read_file_bytes (path: String): Vec U8 can Fs, Fail =
 
 /// Read the entire file at `path` into a String.
 /// Fails if the file can't be read or its contents aren't UTF-8.
+#pub
 read_file (path: String): String can Fs, Fail =
     bytes = read_file_bytes path
     fail_if (bytes.len > 0xFFFF_FFFF)
@@ -54,6 +55,7 @@ create_dir_: fn C.String -> I32 can Fs = extern "ante_create_dir"
 
 /// Create the directory at `path`.
 /// Fails if it cannot be created, unless a directory already exists there.
+#pub
 create_dir (path: String): Unit can Fs, Fail =
     c_path = C.from_string path
     result = create_dir_ c_path
@@ -62,6 +64,7 @@ create_dir (path: String): Unit can Fs, Fail =
 
 /// Create each directory in `path` along with any missing parent directories.
 /// Fails if any of them cannot be created.
+#pub
 create_dir_all (path: String): Unit can Fs, Fail =
     split path '/' |> foldl "" fn prefix component ->
         if component.length == 0 then

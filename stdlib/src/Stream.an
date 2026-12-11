@@ -2,30 +2,36 @@ import Std.Collections.Vec
 import Std.Mem.forget
 
 /// Emit a single item of type `a`. Another name for this is `Yield`.
+#pub
 effect Emit a =
     emit: fn a -> Unit
 
 /// Common control-flow effects for looping
 /// - break: ends the loop early
 /// - continue: ends the current iteration of the loop early
+#pub
 effect Loop =
     (break): fn Unit -> Never
     (continue): fn Unit -> Never
 
 /// Stream the contents of `t`, emitting each element via the `Emit a` effect
+#pub
 trait Stream t a (e: effect) =
     stream: fn t -> Unit can Emit a, e
 
 /// This is the most common stream impl. Most streams will just be thunks
 /// that emit. This impl is most common in the middle of stream chains since
 /// functions like `map` and `filter` return such thunks.
+#pub
 impl stream_fn {Drop env e}: Stream (fn Unit [env] -> Unit can Emit a, e) a e with
     stream f = f ()
 
+#pub
 impl stream_once_fn: Stream (once fn Unit [env] -> Unit can Emit a, e) a e with
     stream f = f ()
 
 /// Emits each element in the array
+#pub
 impl stream_array: Stream (Array n t) t pure with
     stream (array: Array n t): Unit can Emit t =
         for i in 0 .. array_len array do
@@ -33,6 +39,7 @@ impl stream_array: Stream (Array n t) t pure with
         // Every element was moved out
         forget array
 
+#pub
 impl stream_range {n: Num t} {Copy t}: Stream (Range t) t pure with
     stream range =
         (<) = n.cmp.(<)
@@ -46,6 +53,7 @@ impl stream_range {n: Num t} {Copy t}: Stream (Range t) t pure with
 /// Consumes the given stream, applying `f` to each element
 /// 
 /// E.g. `iter (iota 5) print` will print `01234`
+#pub
 iter (stream: s) {Stream s a e} (f: fn a [env] -> Unit can e2) {Drop env e2}: Unit can e, e2 =
     handle Stream.stream stream
     | emit a ->
@@ -62,6 +70,7 @@ iter (stream: s) {Stream s a e} (f: fn a [env] -> Unit can e2) {Drop env e2}: Un
 ///     if i > 2 then break
 ///     print i
 /// ```
+#pub
 (for) (stream: s) {Stream s a e} (f: fn a [env] -> r can Loop, e) {Drop env e} {Drop r e}: Unit can e =
     var broke = false
     handle Stream.stream stream
@@ -73,6 +82,7 @@ iter (stream: s) {Stream s a e} (f: fn a [env] -> Unit can e2) {Drop env e2}: Un
         // Writing this without `not` gives marginally better performance in debug mode
         if broke then () else resume ()
 
+#pub
 (while) (condition: fn Unit [c] -> Bool can e) {Drop c e} (body: fn Unit [b] -> r can Loop, e) {Drop b e} {Drop r e}: Unit can e =
     if condition () then
         continue_loop = handle body (); true
@@ -83,6 +93,7 @@ iter (stream: s) {Stream s a e} (f: fn a [env] -> Unit can e2) {Drop env e2}: Un
 /// Applies `f` to each element from the stream, re-emitting each result.
 /// 
 /// Given `a1, a2, .., aN`, emit `f a1, f a2, .., f aN`
+#pub
 map (stream: s) {Stream s a e} (f: fn a [env] -> b can e2) {Drop env e2} = move fn () ->
     handle Stream.stream stream
     | emit a ->
@@ -92,6 +103,7 @@ map (stream: s) {Stream s a e} (f: fn a [env] -> b can e2) {Drop env e2} = move 
 /// Re-emits only the elements from the original stream for which `f elem` is true
 ///
 /// E.g. `filter (iota 5) (_ > 2)` will emit `3` and `4`.
+#pub
 filter (stream: s) {Stream s a e} {Drop a d} (f: fn (ref a) [env] -> Bool) {Drop env d} = move fn () ->
     handle Stream.stream stream
     | emit a ->
@@ -101,6 +113,7 @@ filter (stream: s) {Stream s a e} {Drop a d} (f: fn (ref a) [env] -> Bool) {Drop
 /// Performs a combined map and filter opereration, applying `f` to each element in
 /// the stream, filtering out any elements for which `None` is returned, leaving only
 /// the `Some` elements.
+#pub
 filter_map (stream: s) {Stream s a e} (f: fn a [env] -> Maybe b can e2) {Drop env e2} = move fn () ->
     handle Stream.stream stream
     | emit a ->
@@ -110,6 +123,7 @@ filter_map (stream: s) {Stream s a e} (f: fn a [env] -> Maybe b can e2) {Drop en
         resume ()
 
 /// Given `a1, a2, .., aN`, emit `(0, a1), (1, a2), .., (N-1, aN)`
+#pub
 enumerate (stream: s) {Stream s a e} = move fn () can Emit (Usz, a), e ->
     var i = 0
     handle Stream.stream stream
@@ -122,6 +136,7 @@ enumerate (stream: s) {Stream s a e} = move fn () can Emit (Usz, a), e ->
 ///
 /// Unlike `foldr`, `foldl` is tail-resumptive and thus more efficient. If `f` is commutative, prefer
 /// `foldl` over `foldr`.
+#pub
 foldl (stream: s) {Stream s b e} (initial: a) (f: fn a b [env] -> a can e) {Drop env e}: a can e =
     var result = initial
 
@@ -137,6 +152,7 @@ foldl (stream: s) {Stream s b e} (initial: a) (f: fn a b [env] -> a can e) {Drop
 /// Unlike `foldl`, `foldr` is not tail-resumptive (the initial `f a1 _` call does not finish
 /// until the rest of the stream has been consumed) which limits performance. Prefer `foldl`
 /// when `f` is commutative.
+#pub
 foldr (stream: s) {Stream s a e} (initial: b) (f: fn a b [env] -> b can e) {Drop env e}: b can e =
     handle Stream.stream stream; initial
     | emit value ->
@@ -148,6 +164,7 @@ foldr (stream: s) {Stream s a e} (initial: b) (f: fn a b [env] -> b can e) {Drop
 /// Given `a1, a2, a3, .., aN`, return `f (.. (f (f a1 a2) a3) ..) aN`
 ///
 /// This function is tail-resumptive. Fails if the stream is empty.
+#pub
 reduce (stream: s) {Stream s a e} (f: fn a a [env] -> a can e) {Drop env e}: a can Fail, e =
     var result = Maybe.None
 
@@ -166,6 +183,7 @@ reduce (stream: s) {Stream s a e} (f: fn a a [env] -> a can e) {Drop env e}: a c
 /// Given `a1, a2, .., aN` and `b1, b2, .., bN`, emit `f a1 b1, f a2 b2, .., f aN bN`.
 /// If the two input streams are not the same length, the length of the resulting stream
 /// will be the shorter of the two.
+#pub
 map2 (stream1: s1) (stream2: s2) {Stream s1 a e1} {Stream s2 b e2} {Copy a} {Copy b} (f: fn a b [env] -> c can e3) {Drop env e3} = move fn () ->
     // TODO: Old impl was broken, rewrite again to remove collecting to Vec
     v1 = Vec.of stream1
@@ -177,6 +195,7 @@ map2 (stream1: s1) (stream2: s2) {Stream s1 a e1} {Stream s2 b e2} {Copy a} {Cop
         emit (f a b)
 
 /// Emit numbers from 0 to `n`, end-exclusive
+#pub
 iota n = move fn () ->
     for i in 0usz .. n do emit i
 
@@ -184,6 +203,7 @@ iota n = move fn () ->
 /// `x` returned by the first stream and each `y` returned by the second.
 /// The length of the resulting stream will be the length of the shorter
 /// of the two streams given.
+#pub
 zip stream1 stream2 {sa: Stream s1 a e1} {sb: Stream s2 b e2} {Copy a} {Copy b} =
     map2 stream1 stream2 {sa} {sb} (,)
 
@@ -193,6 +213,7 @@ zip stream1 stream2 {sa: Stream s1 a e1} {sb: Stream s2 b e2} {Copy a} {Copy b} 
 ///
 /// If `false` is returned for any element, the stream will not
 /// be pulled any further and `false` will be returned early.
+#pub
 all (stream: s) {Stream s a e} (f: fn a [env] -> Bool can e) {Drop env e}: Bool can e =
     handle Stream.stream stream; true
     | emit a ->
@@ -205,6 +226,7 @@ all (stream: s) {Stream s a e} (f: fn a [env] -> Bool can e) {Drop env e}: Bool 
 ///
 /// If `true` is returned for any element, the stream will not
 /// be pulled any further and `true` will be returned early.
+#pub
 any (stream: s) {Stream s a e} (f: fn a [env] -> Bool can e) {Drop env e}: Bool can e =
     handle Stream.stream stream; false
     | emit a ->
@@ -212,11 +234,13 @@ any (stream: s) {Stream s a e} (f: fn a [env] -> Bool can e) {Drop env e}: Bool 
         else resume ()
 
 /// Returns the first element of the stream. Fails if the stream is empty
+#pub
 first (stream: s) {Stream s a e}: a can Fail, e =
     handle Stream.stream stream; fail ()
     | emit a -> a
 
 /// Returns the final element of the stream. Fails if the stream is empty
+#pub
 last (stream: s) {Stream s a e} {Drop a d}: a can Fail, e, d =
     var result = Maybe.None
     handle Stream.stream stream
@@ -228,6 +252,7 @@ last (stream: s) {Stream s a e} {Drop a d}: a can Fail, e, d =
     else fail ()
 
 /// Returns the nth element of the stream (indexed starting from 0). Fails if the stream's length is `< n`.
+#pub
 nth (stream: s) {Stream s a e} {Drop a d} (n: Usz): a can Fail, e, d =
     var i = 0
     handle Stream.stream stream; fail ()
@@ -238,6 +263,7 @@ nth (stream: s) {Stream s a e} {Drop a d} (n: Usz): a can Fail, e, d =
 /// Intersperse an item in between each element of the stream.
 ///
 /// Given `a1, a2, .., aN` and `item`, emit `a1, item, a2, item, .., item, aN`
+#pub
 intersperse (stream: s) {Stream s a e} (item: a) {Clone a} {Drop a d} = move fn () ->
     var not_first = false
     handle Stream.stream stream
@@ -250,6 +276,7 @@ intersperse (stream: s) {Stream s a e} (item: a) {Clone a} {Drop a d} = move fn 
 /// Intersperse an item from the given function in between each element of the stream.
 ///
 /// Given `a1, a2, .., aN` and `item`, emit `a1, item, a2, item, .., item, aN`
+#pub
 intersperse_with (stream: s) {Stream s a e} (item: fn Unit [env] -> a can e2) {Drop env e2} = move fn () ->
     var not_first = false
     handle Stream.stream stream
@@ -260,11 +287,13 @@ intersperse_with (stream: s) {Stream s a e} (item: fn Unit [env] -> a can e2) {D
         resume ()
 
 /// Emits all elements from the first stream followed by all elements from the second stream
+#pub
 chain (stream1: s1) {Stream s1 a e1} (stream2: s2) {Stream s2 a e2} = move fn () ->
     Stream.stream stream1
     Stream.stream stream2
 
 /// Consume the stream, returning the total number of elements in it
+#pub
 count (stream: s) {Stream s a e} {Drop a d}: U32 can e, d =
     foldl stream 0 fn total element ->
         ignore element
@@ -272,6 +301,7 @@ count (stream: s) {Stream s a e} {Drop a d}: U32 can e, d =
 
 /// Find an element in the stream for which `predicate` returns true.
 /// Fails if there is no such element
+#pub
 find (stream: s) {Stream s a e} {Drop a d} (predicate: fn (ref a) [env] -> Bool can e) {Drop env d}: a can Fail, e, d =
     handle
         Stream.stream stream
@@ -282,6 +312,7 @@ find (stream: s) {Stream s a e} {Drop a d} (predicate: fn (ref a) [env] -> Bool 
 
 /// Find an element in the stream for which `predicate` returns `Some b`, and return that `b`.
 /// Fails if there is no such element
+#pub
 find_map (stream: s) {Stream s a e} (predicate: fn a [env] -> Maybe b can e) {Drop env e}: b can Fail, e =
     // TODO: Should `predicate` be `fn a => b can Fail` instead?
     handle
@@ -293,6 +324,7 @@ find_map (stream: s) {Stream s a e} (predicate: fn a [env] -> Maybe b can e) {Dr
         | None -> resume ()
 
 /// Re-emit only the first `n` items from the stream
+#pub
 take (stream: s) {Stream s a e} {Drop a d} (initial_n: U32) = move fn () ->
     var n = initial_n
     handle Stream.stream stream
@@ -304,6 +336,7 @@ take (stream: s) {Stream s a e} {Drop a d} (initial_n: U32) = move fn () ->
 
 /// Re-emit items from the stream only while `predicate` keeps returning true.
 /// When the predicate first returns false, the stream will stop.
+#pub
 take_while (stream: s) {Stream s a e} {Drop a d} (predicate: fn (ref a) [env] -> Bool) {Drop env d} = move fn () ->
     handle Stream.stream stream
     | emit a ->
@@ -312,6 +345,7 @@ take_while (stream: s) {Stream s a e} {Drop a d} (predicate: fn (ref a) [env] ->
             resume ()
 
 /// Skips the first `n` items from the stream, emitting the rest as normal.
+#pub
 skip (stream: s) {Stream s a e} {Drop a d} (initial_n: U32) = move fn () ->
     var n = initial_n
     handle Stream.stream stream
@@ -324,6 +358,7 @@ skip (stream: s) {Stream s a e} {Drop a d} (initial_n: U32) = move fn () ->
 
 /// Skips elements while `predicate elem` is true. After the first `false`,
 /// no more elements will be skipped (including the element itself).
+#pub
 skip_while (stream: s) {Stream s a e} {Drop a d} (predicate: fn (ref a) [env] -> Bool) {Drop env d} = move fn () ->
     var found_false = false
     handle Stream.stream stream
@@ -337,6 +372,7 @@ skip_while (stream: s) {Stream s a e} {Drop a d} (predicate: fn (ref a) [env] ->
         resume ()
 
 /// Return the sum of all elements in the stream from the given initial value.
+#pub
 sum (stream: s) {Stream s a e} (initial: a) {Add a}: a can e =
     var sum = initial
     handle Stream.stream stream
@@ -346,6 +382,7 @@ sum (stream: s) {Stream s a e} (initial: a) {Add a}: a can e =
     sum
 
 /// Return the product of all elements in the stream from the given initial value.
+#pub
 product (stream: s) {Stream s a e} (initial: a) {Mul a}: a can e =
     var product = initial
     handle Stream.stream stream

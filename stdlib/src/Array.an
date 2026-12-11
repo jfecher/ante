@@ -1,55 +1,69 @@
 import Std.Mem.Type, transmute
 import Std.Slice.module, type
 
+#pub
 array_len (_array: ref Array n t): Usz =
     intrinsic "ArrayLen" (MkType : Type (Array n t))
 
 /// Unsafe get without bounds-checking
+#pub
 array_get_unchecked (array: ref Array n t) (i: Usz): ref t =
     ptr: Ptr t = transmute array
     ptr_to_ref (offset ptr i)
 
 /// Unsafe set without bounds-checking
+#pub
 array_set_unchecked (array: mut Array n t) (i: Usz) (v: t): Unit can Mutate 'array =
     ptr: Ptr t = transmute array
     ptr_store (offset ptr i) v
 
+#pub
 array_get (array: ref Array n t) (index: Usz): ref t can Panic =
     if index >= array_len array then
         panic "array_get index out of bounds"
     array_get_unchecked array index
 
+#pub
 array_set (array: mut Array n t) (index: Usz) elem: Unit can Panic, Mutate 'array =
     if index >= array_len array then
         panic "array_set index out of bounds"
     array_set_unchecked array index elem
 
+#pub
 slice (array: ref 'a Array n t): Slice 'a t =
     Slice.from_parts (transmute array) (array_len array)
 
+#pub
 slice_range (array: ref 'a Array n t) (start: Usz) (end: Usz): Slice 'a t can Panic =
     slice array |> Slice.slice_range start end
 
+#pub
 slice_from (array: ref 'a Array n t) (start: Usz): Slice 'a t can Panic =
     slice array |> Slice.slice_from start
 
+#pub
 slice_until (array: ref 'a Array n t) (end: Usz): Slice 'a t can Panic =
     slice array |> Slice.slice_until end
 
+#pub
 impl extract_array: Extract (ref 'a Array n t) Usz (ref 'a t) Panic with
     (.[]) = array_get
 
+#pub
 impl insert_array: Insert (mut 'a Array n t) Usz t (Panic & Mutate 'a) with
     (.[]:=) arr index value = array_set arr index value
 
+#pub
 impl copy_array {Copy t}: Copy (Array n t) with
     (.*) = deref
 
+#pub
 impl drop_array {Drop t e}: Drop (Array n t) e with
     drop array =
         for i in 0 .. array_len array do
             drop (deref (array_get_unchecked array i))
 
+#pub
 impl cmp_array {Cmp t}: Cmp (Array n t) with
     (<) l r =
         for i in 0 .. array_len l do
@@ -59,6 +73,7 @@ impl cmp_array {Cmp t}: Cmp (Array n t) with
             if b < a then return false
         false
 
+#pub
 impl print_array {Display t e}: Display (Array n t) (Panic & e) with
     print array =
         print "["

@@ -1,63 +1,73 @@
 import Std.Hash.type
 import Std.Collections.HashMap.module, type, Entry, clone_hashmap, stream_map, drop_hashmap
 
-export HashSet, len, is_empty, empty, of,
-    clear, contains, insert, remove, extend,
-    retain, merge, keys, stream_set, stream_ref_hashset,
-    print_hashset, clone_hashset, drop_hashset
-
 to_unit_tuple s = (s, ())
 
+#pub
 type HashSet k (h = _) =
     inner: HashMap k Unit h
 
+#pub
 len (set: ref HashSet v): Usz = HashMap.len set.inner
 
+#pub
 is_empty (set: ref HashSet k): Bool =
     HashMap.len set.inner == 0
 
+#pub
 empty () {Hash k h}: HashSet k h = HashSet (HashMap.empty ())
 
+#pub
 of (stream: s) {Stream s k e} {Hash k h} {Eq k e} {Drop k d}: HashSet k h can Panic, e, d =
     map stream to_unit_tuple
         |> HashMap.of
         |> HashSet
 
+#pub
 clear (set: mut HashSet k) {Drop k d}: Unit can d, Mutate 'set =
     HashMap.clear set.inner
 
+#pub
 contains (set: ref HashSet k) (key: ref k) {Eq k e}: Bool can e =
     HashMap.contains set.inner key
 
 /// Insert a new element into the HashSet
 /// Returns True if the key is newly inserted
 /// Returns False if the key already existed
+#pub
 insert (set: mut HashSet k) (key: k) {Eq k e} {Drop k d}: Bool can Panic, e, d, Mutate 'set =
     HashMap.insert set.inner key () is None
 
 /// Remove an element from the HashSet
 /// Returns True if the key existed and was removed
 /// Return False if the key was not present in the HashSet
+#pub
 remove (set: mut HashSet k) (key: ref k) {Eq k e} {Drop k d}: Bool can e, d, Mutate 'set =
     HashMap.remove set.inner key is Some _
 
+#pub
 extend (set: mut HashSet k) (stream: s) {Stream s k e} {Eq k e} {Drop k d}: Unit can Panic, e, d, Mutate 'set =
     result = map stream to_unit_tuple
     HashMap.extend set.inner result
 
+#pub
 retain (set: mut HashSet k) (predicate: fn (ref k) [env] -> Bool) {Drop k d} {Drop env d}: Unit can d, Mutate 'set =
     HashMap.retain set.inner fn key _ -> predicate key
 
 /// Insert every key of `src` into `dst`.
+#pub
 merge (dst: mut HashSet k h) (src: HashSet k h) {Eq k e} {Drop k d}: Unit can Panic, e, d, Mutate 'dst =
     HashMap.merge dst.inner src.inner
 
+#pub
 keys (set: ref HashSet k) =
     HashMap.keys set.inner
 
+#pub
 impl stream_set: Stream (HashSet k) k pure with
     stream set = iter set.inner fn (key, _) -> emit key
 
+#pub
 impl stream_ref_hashset: Stream (ref 'm HashSet k) (ref 'm! k) pure with
     stream set =
         for i in 0 .. set.inner.capacity do
@@ -66,9 +76,11 @@ impl stream_ref_hashset: Stream (ref 'm HashSet k) (ref 'm! k) pure with
                 key: ref 'm! k = entry.key
                 emit key
 
+#pub
 impl clone_hashset {Clone k}: Clone (HashSet k) with
     clone set = HashSet (clone set.inner)
 
+#pub
 impl print_hashset {Display k e}: Display (HashSet k) e with
     print set =
         var printed_first = false
@@ -83,5 +95,6 @@ impl print_hashset {Display k e}: Display (HashSet k) e with
         iter set print_contents
         write "]"
 
+#pub
 impl drop_hashset {Drop k d}: Drop (HashSet k h) d with
     drop _ = ()

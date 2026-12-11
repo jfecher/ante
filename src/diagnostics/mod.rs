@@ -114,6 +114,13 @@ pub enum Diagnostic {
         type_name: Name,
         location: Location,
     },
+    RedundantExport {
+        name: Name,
+        location: Location,
+    },
+    PubWithArguments {
+        location: Location,
+    },
     NameNotInScope {
         name: Name,
         location: Location,
@@ -548,6 +555,7 @@ pub enum Hint {
     NoMethods,
     EqualityUsesDoubleEquals,
     ImplNeedsName,
+    PubOnOwnLine,
 }
 
 impl Display for Hint {
@@ -561,6 +569,7 @@ impl Display for Hint {
             },
             Hint::EqualityUsesDoubleEquals => write!(f, "use `==` to compare values"),
             Hint::ImplNeedsName => write!(f, "an impl needs a name, as in `impl name: Trait args with`"),
+            Hint::PubOnOwnLine => write!(f, "`#pub` goes on its own line before the item it exports"),
         }
     }
 }
@@ -627,6 +636,7 @@ impl Diagnostic {
             | ImportedNameAlreadyInScope { .. }
             | UnusedName { .. }
             | UnusedImport { .. }
+            | RedundantExport { .. }
             | UnreachableCase { .. }
             | HandledEffectNotPerformed { .. }
             | InvalidRangeInPattern { .. }
@@ -718,6 +728,10 @@ impl Diagnostic {
             Diagnostic::VariantExportRequiresType { name, type_name, location: _ } => {
                 format!("`{name}` must be exported as `{type_name}.{name}`")
             },
+            Diagnostic::RedundantExport { name, location: _ } => {
+                format!("`{name}` is already exported by `#pub`")
+            },
+            Diagnostic::PubWithArguments { location: _ } => "`#pub` takes no arguments".to_string(),
             Diagnostic::NameNotInScope { name, location: _ } => {
                 format!("`{name}` not found in scope")
             },
@@ -1157,6 +1171,8 @@ impl Diagnostic {
             | Diagnostic::NoTypeNamedAfterModule { location, .. }
             | Diagnostic::ExportedItemNotFound { location, .. }
             | Diagnostic::VariantExportRequiresType { location, .. }
+            | Diagnostic::RedundantExport { location, .. }
+            | Diagnostic::PubWithArguments { location, .. }
             | Diagnostic::NameNotInScope { location, .. }
             | Diagnostic::NameNotInArgumentModule { location, .. }
             | Diagnostic::FunctionQualifiedByType { location, .. }
@@ -1242,6 +1258,7 @@ impl Diagnostic {
     fn note(&self) -> Option<(&Location, String)> {
         match self {
             Diagnostic::ParserExpected { location, hint: Some(hint), .. } => Some((location, hint.to_string())),
+            Diagnostic::PubWithArguments { location } => Some((location, Hint::PubOnOwnLine.to_string())),
             Diagnostic::UseOfMovedValue { name, location: _, moved_in }
             | Diagnostic::ReferenceToMovedValue { name, location: _, moved_in } => {
                 let message = format!("{} was previously moved here", color_name(name));

@@ -11,13 +11,7 @@ import Std.Bitwise.band, bitwise_u64
 import Std.Stream.intersperse, all
 import Std.Array.array_get_unchecked
 
-export String, from_parts, append_string, clone_string, drop_string, is_valid_utf8, is_valid_utf8_bytes, eq_string, cmp_string, reverse, split, split_str, lines, substr, string_of,
-    join, bytes, chars, starts_with, ends_with, contains, trim_start, trim_end, trim,
-    parse_i8, parse_i16, parse_i32, parse_i64, parse_isz, parse_u8, parse_u16, parse_u32, parse_u64, parse_usz, parse_f64,
-    parse_signed_int, parse_unsigned_int,
-    try_cast_string_i8, try_cast_string_i16, try_cast_string_i32, try_cast_string_i64, try_cast_string_isz, try_cast_string_u8, try_cast_string_u16, try_cast_string_u32, try_cast_string_u64, try_cast_string_f64, try_cast_string_usz,
-    from_c_string, to_ascii_lowercase, to_ascii_uppercase, byte_at, char_at, hex, octal, replace, byte_at_unchecked, char_at_unchecked, index_of, from_utf8, from_bytes, from_utf8_unchecked, from_bytes_unchecked
-
+#pub
 type String =
     data: Ptr Char
     refcount: Ptr U32
@@ -26,11 +20,13 @@ type String =
     offset: U32
 
 /// Construct a fresh, unaliased string from an owned pointer to characters and a length.
+#pub
 from_parts (pointer: Ptr Char) (length: U32): String =
     rc: Ptr U32 = malloc 4
     ptr_store rc 1
     String pointer rc length 0
 
+#pub
 len (s: ref String): U32 = s.length
 
 // First 256 entries (byte classification)
@@ -62,6 +58,7 @@ is_ascii_word (p: Ptr U8): Bool =
 /// A UTF-8 checker for the bytes of a string.
 ///
 /// This is based on the https://bjoern.hoehrmann.de/utf-8/decoder/dfa algorithm
+#pub
 is_valid_utf8_bytes (data: Ptr U8) (len: Usz): Bool =
     accept, reject = 0, 1
     var state = accept
@@ -96,16 +93,19 @@ is_valid_utf8_bytes (data: Ptr U8) (len: Usz): Bool =
 /// A UTF-8 checker for a string.
 ///
 /// This is based on the https://bjoern.hoehrmann.de/utf-8/decoder/dfa algorithm
+#pub
 is_valid_utf8 (s: String): Bool =
     is_valid_utf8_bytes
         (transmute s.data : Ptr U8)
         (Usz s.length)
 
+#pub
 impl eq_string: Eq String pure with
     (==) l r =
         l.length == r.length and
             memcmp l.data r.data (Usz l.length) == 0
 
+#pub
 reverse (var s: String): String =
     // String literals have a null refcount and read-only data, so we must
     // copy them. Only attempt the in-place reverse when the buffer is heap
@@ -132,6 +132,7 @@ reverse (var s: String): String =
 ///
 /// For example `split "foo bar  baz "` will emit all of:
 /// ["foo", "bar", "", "baz", ""]
+#pub
 split (s: String) (c: Char) = move fn () can Emit String ->
     var subend = 0
     var substart = 0
@@ -144,6 +145,7 @@ split (s: String) (c: Char) = move fn () can Emit String ->
 
     emit (substr s substart subend)
 
+#pub
 split_str (s: String) (separator: String) = move fn () can Emit String ->
     separator_len = Usz separator.length
     len = Usz s.length
@@ -164,6 +166,7 @@ split_str (s: String) (separator: String) = move fn () can Emit String ->
 /// Empty lines are emitted as empty strings.
 ///
 /// Shorthand for `s.split '\n'`
+#pub
 lines (s: String) = move fn () can Emit String ->
     split s '\n'
 
@@ -173,6 +176,7 @@ lines (s: String) = move fn () can Emit String ->
 ///
 /// This function does not allocate - the resulting substring
 /// increments the reference count of the original string.
+#pub
 substr (var s: String) (begin: Usz) (end: Usz): String =
     if end > Usz s.length or begin >= Usz s.length then
         return ""
@@ -186,18 +190,22 @@ substr (var s: String) (begin: Usz) (end: Usz): String =
 /// Collect each character from the given stream into a String
 ///
 /// This fails if all bytes are not valid UTF-8
+#pub
 string_of (stream: s) {Stream s Char e}: String can Panic, Fail, e =
     var chars = Vec.of stream
     from_utf8 chars
 
+#pub
 from_utf8 (v: Vec Char): String can Fail =
     fail_if (not is_valid_utf8_bytes (transmute v.data) v.len)
     from_utf8_unchecked v
 
+#pub
 from_bytes (v: Vec U8): String can Fail =
     fail_if (not is_valid_utf8_bytes v.data v.len)
     from_bytes_unchecked v
 
+#pub
 from_utf8_unchecked (v: Vec Char): String =
     string = from_parts v.data (U32 (Vec.len v))
 
@@ -205,6 +213,7 @@ from_utf8_unchecked (v: Vec Char): String =
     forget v
     string
 
+#pub
 from_bytes_unchecked (v: Vec U8): String =
     string = from_parts (transmute v.data) (U32 (Vec.len v))
 
@@ -216,19 +225,23 @@ from_bytes_unchecked (v: Vec U8): String =
 ///
 /// If a separator is desired between each string, use this
 /// in combination with `intersperse`, e.g. `join <| intersperse my_stream (fn () -> "")`
+#pub
 join (stream: s) {Stream s String e}: String can e =
     foldl stream "" (++)
 
 /// Emits each byte in this string
+#pub
 bytes (s: String) = move fn () can Emit U8 ->
     for i in 0 .. s.length do
         emit (byte_at_unchecked s i)
 
 /// Emits each character in this string
+#pub
 chars (s: String) =
     bytes s |> map (fn b -> Char b)
 
 /// Accesses the byte at the `i` index of this string. This is an unchecked version of `byte_at` and should be avoided unless you can verify that `i` does not go out of bounds. This can cause UB if the invariant was not followed.
+#pub
 byte_at_unchecked (s: ref String) (i: U32): U8 =
     var data = transmute s.data : Usz
 
@@ -236,6 +249,7 @@ byte_at_unchecked (s: ref String) (i: U32): U8 =
     deref_ptr <| transmute ptr : Ptr U8
 
 /// Accesses the byte at the `i` index of this string. Panics if `i` is out of bounds. `byte_at_unchecked` is the unchecked version of this function
+#pub
 byte_at (s: ref String) (i: U32): U8 can Panic =
     if (len s) <= i then
         panic ("index out of bounds for array: ${i}")
@@ -243,11 +257,13 @@ byte_at (s: ref String) (i: U32): U8 can Panic =
     byte_at_unchecked s i
 
 /// Accesses the character at the `i` index of this string. This is an unchecked version of `char_at` and should be avoided unless you can verify that `i` does not go out of bounds. This can cause UB if the invariant was not followed.
+#pub
 char_at (s: ref String) (i: U32): Char can Panic =
     b = byte_at s i
     Char b
 
 /// Accesses the character at the `i` index of this string. Panics if `i` is out of bounds. `char_at_unchecked` is the unchecked version of this function
+#pub
 char_at_unchecked (s: ref String) (i: U32): Char =
     b = byte_at_unchecked s i
     Char b
@@ -255,6 +271,7 @@ char_at_unchecked (s: ref String) (i: U32): Char =
 /// Replaces every `target` inside of the string provided with the replacement and returns a new string.
 ///
 /// Example: `replace "Hello, Arnold!" "Arnold" "Roger" // Hello, Roger!`
+#pub
 replace (s: String) (target: String) (replacement: String): String can Panic, Fail =
     if len target == 1 and len replacement == 1 then 
         return chars s 
@@ -266,6 +283,7 @@ replace (s: String) (target: String) (replacement: String): String can Panic, Fa
 /// Converts the number provided to a string that contains the octal representation of `n`.
 ///
 /// Example: `octal 8 // The result: octal 8 == "10"`
+#pub
 octal (var n: U64): String can Panic =
     var buffer = Vec.empty ()
 
@@ -286,6 +304,7 @@ octal (var n: U64): String can Panic =
 /// Converts the number provided to a string that contains the hex representation of the number provided.
 ///
 /// Example: `hex 15 // The result: hex 15 == "F"`
+#pub
 hex (var n: U64): String can Panic =
     var table = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F']
 
@@ -306,11 +325,13 @@ hex (var n: U64): String can Panic =
     from_utf8_unchecked buffer
 
 /// True if `s` begins with `prefix`.
+#pub
 starts_with (s: ref String) (prefix: ref String): Bool =
     if prefix.length > s.length then false
     else memcmp s.data prefix.data (Usz prefix.length) == 0
 
 /// True if `s` ends with `suffix`.
+#pub
 ends_with (s: ref String) (suffix: ref String): Bool =
     if suffix.length > s.length then false
     else
@@ -318,10 +339,12 @@ ends_with (s: ref String) (suffix: ref String): Bool =
         memcmp (offset_bytes s.data skip) suffix.data (Usz suffix.length) == 0
 
 /// True if `needle` appears anywhere in `s`. O(n*m) naive scan.
+#pub
 contains (s: ref String) (needle: ref String): Bool =
     index_of s needle is Some _
 
 /// Returns the index of the first letter that matches the first letter of `needle` if `needle` appears anywhere in `s`. O(n*m) naive scan.
+#pub
 index_of (s: ref String) (needle: ref String): Maybe U32 =
     if needle.length == 0 then return Some 0
     if needle.length > s.length then return None
@@ -342,6 +365,7 @@ index_of (s: ref String) (needle: ref String): Maybe U32 =
     None
 
 /// Return a substring with leading ASCII whitespace removed.
+#pub
 trim_start (s: String): String =
     len = Usz s.length
     for i in 0 .. len do
@@ -351,6 +375,7 @@ trim_start (s: String): String =
     ""
 
 /// Return a substring with trailing ASCII whitespace removed.
+#pub
 trim_end (s: String): String =
     len = Usz s.length
     var i = len
@@ -362,42 +387,54 @@ trim_end (s: String): String =
     ""
 
 /// Return a substring with both leading and trailing ASCII whitespace removed.
+#pub
 trim (s: String): String =
     trim_start s |> trim_end
 
+#pub
 parse_i8 (s: String): I8 can Fail =
     parse_signed_int s
 
+#pub
 parse_i16 (s: String): I16 can Fail =
     parse_signed_int s
 
 /// Parse a base-10 I32 from a string.
 ///
 /// Fails for empty strings, sign-only strings, non-digits, or overflow.
+#pub
 parse_i32 (s: String): I32 can Fail =
     parse_signed_int s
 
+#pub
 parse_i64 (s: String): I64 can Fail =
     parse_signed_int s
 
+#pub
 parse_isz (s: String): Isz can Fail =
     parse_signed_int s
 
+#pub
 parse_u8 (s: String): U8 can Fail =
     parse_unsigned_int s
 
+#pub
 parse_u16 (s: String): U16 can Fail =
     parse_unsigned_int s
 
+#pub
 parse_u32 (s: String): U32 can Fail =
     parse_unsigned_int s
 
+#pub
 parse_u64 (s: String): U64 can Fail =
     parse_unsigned_int s
 
+#pub
 parse_usz (s: String): Usz can Fail =
     parse_unsigned_int s
 
+#pub
 parse_signed_int (s: String) {n: Num t} {CheckedNum t} {Cast I32 t e} {Copy t}: t can Fail, e =
     len = Usz s.length
     fail_if (len == 0)
@@ -433,12 +470,14 @@ parse_signed_int (s: String) {n: Num t} {CheckedNum t} {Cast I32 t e} {Copy t}: 
 
     result
 
+#pub
 parse_f32 (s: String): F32 can Fail =
     F32 (parse_f64 s)
 
 /// Parse a String to an F64. Will fail if the string is an invalid number.
 ///
 /// Supports exponentials and negatives such as -3.2e7, and conversions from `NaN`, `Infinity` and `-Infinity` (case-sensitive)
+#pub
 parse_f64 (s: String): F64 can Fail =
     len = Usz s.length
     fail_if (len == 0)
@@ -535,6 +574,7 @@ parse_f64 (s: String): F64 can Fail =
 
     value
 
+#pub
 parse_unsigned_int (s: String) {n: Num t} {CheckedNum t} {Cast U8 t e} {Copy t}: t can Fail, e =
     len = Usz s.length
     fail_if (len == 0)
@@ -561,45 +601,58 @@ parse_unsigned_int (s: String) {n: Num t} {CheckedNum t} {Cast U8 t e} {Copy t}:
 
     result
 
+#pub
 impl try_cast_string_i8: TryCast String I8 pure with
     try_cast s = parse_i8 s
 
+#pub
 impl try_cast_string_i16: TryCast String I16 pure with
     try_cast s = parse_i16 s
 
+#pub
 impl try_cast_string_i32: TryCast String I32 pure with
     try_cast s = parse_i32 s
 
+#pub
 impl try_cast_string_i64: TryCast String I64 pure with
     try_cast s = parse_i64 s
 
+#pub
 impl try_cast_string_isz: TryCast String Isz pure with
     try_cast s = parse_isz s
 
+#pub
 impl try_cast_string_u8: TryCast String U8 pure with
     try_cast s = parse_u8 s
 
+#pub
 impl try_cast_string_u16: TryCast String U16 pure with
     try_cast s = parse_u16 s
 
+#pub
 impl try_cast_string_u32: TryCast String U32 pure with
     try_cast s = parse_u32 s
 
+#pub
 impl try_cast_string_u64: TryCast String U64 pure with
     try_cast s = parse_u64 s
 
+#pub
 impl try_cast_string_usz: TryCast String Usz pure with
     try_cast s = parse_usz s
 
+#pub
 impl try_cast_string_f32: TryCast String F32 pure with
     try_cast s = parse_f32 s
 
+#pub
 impl try_cast_string_f64: TryCast String F64 pure with
     try_cast s = parse_f64 s
 
 /// Copy a null-terminated C string into a new string.
 ///
 /// Fails if the C string contains invalid UTF-8.
+#pub
 from_c_string (cstr: C.String): String can Fail =
     len = strlen cstr
     fail_if <| not is_valid_utf8_bytes (transmute cstr.ptr) len
@@ -610,6 +663,7 @@ from_c_string (cstr: C.String): String can Fail =
 
 /// Returns the given string with each ASCII letter converted to lowercase.
 /// The original string is never mutated.
+#pub
 to_ascii_lowercase (s: ref String): String =
     len = Usz s.length
     all_lower = all (chars (clone s)) fn c -> c < 'A' or c > 'Z'
@@ -622,6 +676,7 @@ to_ascii_lowercase (s: ref String): String =
 
 /// Returns the given string with each ASCII letter converted to uppercase.
 /// The original string is never mutated.
+#pub
 to_ascii_uppercase (s: ref String): String =
     len = Usz s.length
     all_upper = all (chars (clone s)) fn c -> c < 'a' or c > 'z'
@@ -632,6 +687,7 @@ to_ascii_uppercase (s: ref String): String =
         array_insert buf i (to_ascii_upper s.data.[i])
     from_parts buf s.length
 
+#pub
 impl cmp_string: Cmp String with
     (<) l r =
         common = if l.length < r.length then l.length else r.length
@@ -639,6 +695,7 @@ impl cmp_string: Cmp String with
         if order != 0 then order < 0
         else l.length < r.length
 
+#pub
 impl append_string: Append String with
     (++) s1 s2 =
         if s1.length == 0 then return s2
@@ -654,12 +711,14 @@ impl append_string: Append String with
         memcpy buf_offset (s2.data) (Usz s2.length)
         from_parts buf len
 
+#pub
 impl clone_string: Clone String with
     clone (s: ref String) =
         if s.refcount != null () then
             ptr_store s.refcount (deref_ptr s.refcount + 1)
         deref s
 
+#pub
 impl drop_string: Drop String pure with
     drop (s: String) =
         if s.refcount != null () then

@@ -101,15 +101,15 @@ fn import_edits(items: &[CompletionItem], label: &str) -> Vec<String> {
     edits.map(|edit| edit.new_text.clone()).collect()
 }
 
-const UTIL: &str = "helper () = 1\nother () = 2\n";
-const THING: &str = "thing_fn () = 3\n";
+const UTIL: &str = "#pub\nhelper () = 1\n#pub\nother () = 2\n";
+const THING: &str = "#pub\nthing_fn () = 3\n";
 
 #[test]
 fn lowercase_files_keep_their_real_paths_and_ids() {
     let main = "main () = ()\n";
     let project = Project::new(&[
         ("util.an", UTIL),
-        ("Upper.an", "upper () = 1\n"),
+        ("Upper.an", "#pub\nupper () = 1\n"),
         ("collections/thing.an", THING),
         ("main.an", main),
     ]);
@@ -130,10 +130,11 @@ fn lowercase_files_keep_their_real_paths_and_ids() {
 #[test]
 fn editing_a_lowercase_file_beside_a_directory_keeps_its_submodules() {
     let main = "import P.Dir\n\nmain () = ignore (Dir.Sub.sub_fn ())\n";
-    let mut project = Project::new(&[("dir.an", "d () = 0\n"), ("dir/sub.an", "sub_fn () = 1\n"), ("main.an", main)]);
+    let mut project =
+        Project::new(&[("dir.an", "#pub\nd () = 0\n"), ("dir/sub.an", "#pub\nsub_fn () = 1\n"), ("main.an", main)]);
     project.assert_no_diagnostics();
 
-    project.open("dir.an", "d () = 5\n");
+    project.open("dir.an", "#pub\nd () = 5\n");
     project.assert_no_diagnostics();
 }
 
@@ -143,7 +144,7 @@ fn new_lowercase_files_are_importable() {
     let mut project = Project::new(&[("main.an", "main () = ()\n")]);
 
     // Created in the editor after the project was scanned, and never saved
-    project.open("fresh.an", "fresh_fn () = 1\n");
+    project.open("fresh.an", "#pub\nfresh_fn () = 1\n");
     project.open("main.an", main);
     project.assert_no_diagnostics();
 
@@ -169,7 +170,7 @@ fn ambiguous_modules_are_never_suggested() {
     }
 
     let source = "main () = amb";
-    let files = [("amb.an", "amb_fn () = 1\n"), ("Amb.an", "amb_fn () = 2\n"), ("main.an", source)];
+    let files = [("amb.an", "#pub\namb_fn () = 1\n"), ("Amb.an", "#pub\namb_fn () = 2\n"), ("main.an", source)];
     let project = Project::new(&files);
 
     let items = project.completions("main.an", source, "amb");

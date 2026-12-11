@@ -1,55 +1,63 @@
 import Std.Mem.transmute
 
-export Slice, MutSlice, slice_range, slice_from, slice_until,
-    from_parts, len, get, get_unchecked,
-    copy_slice, extract_slice, extract_ref_slice, insert_slice, stream_slice, print_slice, cmp_slice
-
 /// A contiguous series of elements from 'a.
 // TODO: `('a = _)` but this fails to parse & we'd have to reorder it to the back
+#pub
 type Slice 'a t =
     data: ref 'a t
     len: Usz
 
 /// A mutable, continguous series of elements from 'a.
+#pub
 type MutSlice 'a t = Slice (mut 'a) t
 
+#pub
 from_parts (data: Ptr t) (len: Usz): Slice 'a t =
     Slice (transmute data) len
 
+#pub
 slice_range (s: Slice 'a t) (start: Usz) (end: Usz): Slice 'a t can Panic =
     if start > end or end > s.len then
         panic "Slice range out of bounds"
     data: Ptr t = transmute s.data
     from_parts (offset data start) (end - start)
 
+#pub
 slice_from (s: Slice 'a t) (start: Usz): Slice 'a t can Panic =
     slice_range s start s.len
 
+#pub
 slice_until (s: Slice 'a t) (end: Usz): Slice 'a t can Panic =
     slice_range s 0 end
 
+#pub
 impl copy_slice: Copy (Slice 'a t) with
     (.*) = deref
 
+#pub
 impl extract_slice: Extract (Slice 'a t) Usz (ref 'a t) Panic with
     (.[]) s i =
         if i >= s.len then
             panic "Slice index out of bounds"
         get_unchecked s i
 
+#pub
 impl extract_ref_slice: Extract (ref 'r Slice 'a t) Usz (ref 'a t) Panic with
     (.[]) s i = s.*.[i]
 
+#pub
 impl insert_slice {Drop t e}: Insert (MutSlice 'a t) Usz t (Panic & Mutate 'a & e) with
     (.[]:=) s i e =
         slot = get s i ~> panic_on_fail
         slot := e
 
+#pub
 impl stream_slice: Stream (Slice 'a t) (ref 'a t) pure with
     stream s =
         for i in 0 .. s.len do
             emit (get_unchecked s i)
 
+#pub
 impl print_slice {Display t e}: Display (Slice 'a t) e with
     print s =
         print "["
@@ -58,6 +66,7 @@ impl print_slice {Display t e}: Display (Slice 'a t) e with
             print (get_unchecked s.* i)
         print "]"
 
+#pub
 impl cmp_slice {Cmp t}: Cmp (Slice 'a t) with
     (<) l r =
         n = if l.len < r.len then l.len else r.len
@@ -68,10 +77,12 @@ impl cmp_slice {Cmp t}: Cmp (Slice 'a t) with
             if b < a then return false
         l.len < r.len
 
+#pub
 len (s: Slice 'a t): Usz = s.len
 
 /// A reference to the element at the given 0-based index.
 /// Fails if the index is out of bounds
+#pub
 get (s: Slice 'a t) (i: Usz): ref 'a t can Fail =
     if i < s.len
     then get_unchecked s i
@@ -79,6 +90,7 @@ get (s: Slice 'a t) (i: Usz): ref 'a t can Fail =
 
 /// A reference to the element at the given 0-based index.
 /// Unsafe: Does not perform any bounds checking!
+#pub
 get_unchecked (s: Slice 'a t) (i: Usz): ref 'a t =
     data: Ptr t = transmute s.data
     transmute (offset data i)

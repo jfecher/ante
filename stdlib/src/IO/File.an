@@ -3,10 +3,10 @@ import Std.C
 import Std.Mem.null
 import Std.String
 
-export File, FileMode, copy_filemode, open, close, drop_file, eof, write, next_char, next_line, stream_file, stream_file_mut, print_to_file
-
+#pub
 type File = c_file: C.File
 
+#pub
 type FileMode =
    | Read
    | Write
@@ -17,6 +17,7 @@ type FileMode =
    | AppendBinary
    | ReadWriteBinary
 
+#pub
 impl copy_filemode: Copy FileMode with (.*) = deref
 
 mode_to_c_mode (mode: FileMode): C.String =
@@ -36,6 +37,7 @@ mode_to_c_mode (mode: FileMode): C.String =
 /// Fails if it cannot be opened.
 ///
 /// `path` will eventually become a proper path type.
+#pub
 open (path: String) (mode: FileMode): File can Fs, Fail =
     c_path = C.from_string path
     c_mode = mode_to_c_mode mode
@@ -44,32 +46,39 @@ open (path: String) (mode: FileMode): File can Fs, Fail =
     fail_if (c_file.f == null ())
     File c_file
 
+#pub
 close (file: File): Unit can Fs =
     drop file
 
+#pub
 impl drop_file: Drop File Fs with
     drop f =
         _ = fclose f.c_file
 
 /// Convenience function for using feof with better types
+#pub
 eof (f: ref File): Bool can Fs =
     feof f.c_file != 0
 
+#pub
 write (f: mut File) (text: String): Unit can Fs =
     fwrite (transmute text.data) 1 (Usz text.length) f.c_file
     ()
 
 /// Handles `Print` by writing everything printed to `file`
+#pub
 print_to_file (file: ref File) (f: a can Print, e): a can Fs, e =
     print_to_sink (fn data len -> ignore (fwrite (transmute data) 1 len file.c_file)) f
 
 /// Read the next character.
 /// Fails if at the end of the file or on a read error.
+#pub
 next_char (f: ref File): Char can Fs, Fail =
     c = fgetc f.c_file
     fail_if (c < 0)
     Char c
 
+#pub
 next_line (f: mut File): String can Fs =
     if eof f then return ""
 
@@ -96,10 +105,12 @@ next_line (f: mut File): String can Fs =
     String.from_parts cstr (U32 len)
 
 /// Consumes the file, emitting each line. The file is closed when the stream ends.
+#pub
 impl stream_file: Stream File String Fs with
     stream (var file) = iter (mut file) emit
 
 /// Streaming a File emits each line
+#pub
 impl stream_file_mut: Stream (mut File) String Fs with
     stream file =
         while not (eof file) do

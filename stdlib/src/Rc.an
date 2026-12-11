@@ -1,23 +1,24 @@
 import Std.C.malloc, free
 import Std.Mem.Type, transmute, forget
 
-export Rc, of, as_ref, ref_count, inc_ref_count, dec_ref_count,
-    try_unwrap, unwrap_or_clone, clone_rc, drop_rc
-
 /// A non-threadsafe reference-counted pointer.
+#pub
 type Rc t =
     ptr: Ptr (U32, t)
 
+#pub
 of (value: t): Rc t =
     size = size_of (MkType: Type (U32, t))
     ptr = malloc size
     ptr_store ptr (1, value)
     Rc ptr
 
+#pub
 as_ref (rc: ref Rc t): ref! t =
     rc = ptr_to_ref rc.ptr
     rc.second
 
+#pub
 ref_count (rc: ref Rc t): U32 =
     rc = ptr_to_ref rc.ptr
     rc.first
@@ -36,6 +37,7 @@ dec_ref_count (rc: mut Rc t): Unit =
 /// If you always need to extract the inner value from the Rc, consider
 /// using `unwrap_or_clone` which will clone the inner value in the shared case
 /// instead of returning an error.
+#pub
 try_unwrap (rc: Rc t): Result t (Rc t) =
     if ref_count rc == 1 then
         pair = deref_ptr rc.ptr
@@ -47,17 +49,20 @@ try_unwrap (rc: Rc t): Result t (Rc t) =
 
 /// If the reference count is 1, unwraps the Rc returning the value directly.
 /// Otherwise, clones the inner value.
+#pub
 unwrap_or_clone (rc: Rc t) {Clone t} {Drop t e}: t can e =
     match try_unwrap rc
     | Ok v -> v
     | Error rc2 -> clone (as_ref rc2)
 
+#pub
 impl clone_rc: Clone (Rc t) with
     clone (rc: ref Rc t) =
         // transmute ref -> mut
         inc_ref_count (transmute rc)
         deref rc
 
+#pub
 impl drop_rc {Drop t e}: Drop (Rc t) e with
     drop (var rc: Rc t) =
         if ref_count rc == 1 then

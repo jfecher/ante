@@ -1,28 +1,34 @@
 import Std.Mem.null
 // TODO: Should this be merged with the Throw effect?
+#pub
 effect Fail =
     fail: fn Unit -> Never
 
+#pub
 try (f: a can Fail, e): Maybe a can e =
     handle Some (f ())
     | fail () -> None
 
+#pub
 on_fail (f: a can Fail, e) (default: once fn Unit [env] -> a can e) {Drop env e}: a can e =
     handle f ()
     | fail () -> default ()
 
 /// Fails if `cond` is true
+#pub
 fail_if (cond: Bool): Unit can Fail =
     if cond then fail ()
 
 /// Asserts the operation cannot fail.
 /// Panics at runtime if it does.
+#pub
 panic_on_fail (f: a can Fail, e): a can Panic, e =
     on_fail f do panic "panic_on_fail: failed"
 
 /// Similar to panic_on_fail but aborts the entire process instead of panicking.
 /// Generally this should be avoided when possible unless you can guarantee a
 /// panic will not occur and cannot have the Panic effect in a function.
+#pub
 abort_on_fail (f: a can Fail, e): a can e =
     on_fail f do
         dbg "abort_on_fail: failed"
@@ -30,10 +36,12 @@ abort_on_fail (f: a can Fail, e): a can e =
         deref_ptr (null ())
 
 /// Panics on failure with the given error message
+#pub
 or_panic (f: a can Fail, e) (message: String): a can Panic, e =
     on_fail f do panic message
 
 /// Ignores a `Fail` effect, discarding it and returning Unit
+#pub
 ignore_fail (f: a can Fail, e) {Drop a d}: Unit can e, d =
     on_fail (do ignore (f ())) do ()
 
@@ -49,6 +57,7 @@ ignore_fail (f: a can Fail, e) {Drop a d}: Unit can e, d =
 ///     input = get_input ()
 ///     parse input
 /// ```
+#pub
 retry_until_success (f: fn Unit [env] -> a can Fail, e) {Drop env e}: a can e =
     handle f ()
     | fail () -> retry_until_success f

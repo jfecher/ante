@@ -1,18 +1,21 @@
 import Local.Examples.Nameresolution.T.t
 
 // Module imports can form a cycle!
+#pub
 u x = t x
 
 // args: -e ast-r examples/nameresolution/T.an --no-color
 // expected stdout:
 // import Local.Examples.Nameresolution.U.u
 // 
+// #pub
 // // id = c1m885_9396
 // t_c1m885_9396_0 x_1 = u_c1m690_3723_0 x_1
 // 
 // 
 // import Local.Examples.Nameresolution.T.t
 // 
+// #pub
 // // id = c1m690_3723
 // u_c1m690_3723_0 x_1 = t_c1m885_9396_0 x_1
 

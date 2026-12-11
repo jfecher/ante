@@ -5,27 +5,45 @@ import Std.Mem.Type, size_of, ref_to_ptr
 
 /// A number of type `n` which is accessed atomically when `m` is `Shared`
 /// and with plain loads and stores when `m` is `Local`.
+#pub
 type MaybeAtomic n m = value: n
 
+#pub
 type Local = local_marker: Unit
+
+#pub
 type Shared = shared_marker: U8 // What is this? Don't worry about it.
+
 // FIXME: Hack, we differentiate between these by `sizeof`... we need type_eq.
+#pub
 is_shared (marker: Type m): Bool = size_of marker != 0
 
+#pub
 atomic_load (p: ref n): n = intrinsic "AtomicLoadAcquire" p
+
+#pub
 atomic_store (p: ref n) (value: n): Unit = intrinsic "AtomicStoreRelease" p value
+
+#pub
 atomic_add (p: ref n) (delta: n): n = intrinsic "AtomicFetchAddRelaxed" p delta
+
+#pub
 atomic_sub (p: ref n) (delta: n): n = intrinsic "AtomicFetchSubAcqRel" p delta
+
+#pub
 atomic_swap_if (p: ref n) (current: n) (desired: n): n = intrinsic "AtomicCompareAndSwapAcqRel" p current desired
 
+#pub
 load_acquire (cell: ref MaybeAtomic n m) {Copy n}: n =
     if is_shared (MkType: Type m) then atomic_load cell.value
     else cell.value
 
+#pub
 store_release (cell: ref MaybeAtomic n m) (value: n): Unit =
     if is_shared (MkType: Type m) then atomic_store cell.value value
     else ptr_store (ref_to_ptr cell.value) value
 
+#pub
 fetch_add_relaxed (cell: ref MaybeAtomic n m) (delta: n) {Copy n} {Add n}: n =
     if is_shared (MkType: Type m) then atomic_add cell.value delta
     else
@@ -33,6 +51,7 @@ fetch_add_relaxed (cell: ref MaybeAtomic n m) (delta: n) {Copy n} {Add n}: n =
         ptr_store (ref_to_ptr cell.value) (old + delta)
         old
 
+#pub
 fetch_sub_acq_rel (cell: ref MaybeAtomic n m) (delta: n) {Copy n} {Sub n}: n =
     if is_shared (MkType: Type m) then atomic_sub cell.value delta
     else
@@ -40,6 +59,7 @@ fetch_sub_acq_rel (cell: ref MaybeAtomic n m) (delta: n) {Copy n} {Sub n}: n =
         ptr_store (ref_to_ptr cell.value) (old - delta)
         old
 
+#pub
 compare_and_swap_acq_rel (cell: ref MaybeAtomic n m) (current: n) (desired: n) {Copy n} {Eq n e}: n can e =
     if is_shared (MkType: Type m) then atomic_swap_if cell.value current desired
     else

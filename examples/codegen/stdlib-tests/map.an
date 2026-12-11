@@ -30,9 +30,6 @@ main () =
     assert <| (get defaulted 1 ~> try) is Some 10
     assert <| insert_in_closed_row () == 20
 
-    assert <| get_entry map 3 is Some _
-    assert <| get_entry map 99 is None
-
     test_iter_and_clear ()
     test_get_or_insert_contains_and_merge ()
     test_insert_duplicate ()

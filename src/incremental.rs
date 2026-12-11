@@ -77,6 +77,8 @@ pub struct DbStorage {
     implicit_keys: HashMapStorage<GetImplicitKey>,
     all_definitions: HashMapStorage<AllDefinitions>,
     all_types: HashMapStorage<AllTypes>,
+    local_exported_definitions: HashMapStorage<LocalExportedDefinitions>,
+    local_exported_types: HashMapStorage<LocalExportedTypes>,
     exported_definitions: HashMapStorage<ExportedDefinitions>,
     exported_types: HashMapStorage<ExportedTypes>,
     validate_exports: HashMapStorage<ValidateExports>,
@@ -390,14 +392,25 @@ define_intermediate!(790, AllDefinitions -> Arc<VisibleDefinitionsResult>, DbSto
 pub struct AllTypes(pub SourceFileId);
 define_intermediate!(890, AllTypes -> Arc<TypeDefinitions>, DbStorage, definition_collection::all_types_impl);
 
+/// Collect the definitions a file both defines and exports. This never looks at the file's
+/// imports, so modules importing each other can each ask what the other exports.
+#[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalExportedDefinitions(pub SourceFileId);
+define_intermediate!(795, LocalExportedDefinitions -> Arc<VisibleDefinitionsResult>, DbStorage, definition_collection::local_exported_definitions_impl);
+
+/// Collect the type definitions a file both defines and exports.
+#[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalExportedTypes(pub SourceFileId);
+define_intermediate!(895, LocalExportedTypes -> Arc<TypeDefinitions>, DbStorage, definition_collection::local_exported_types_impl);
+
 ///////////////////////////////////////////////////////////////////////////////////////////////////
-/// Collect the exported definitions in a file, filtered by its export list. If the file has no
-/// export statement, nothing is exported. Other modules depend on this when importing.
+/// Collect the definitions a file exports, which are those marked `#pub` and those in its export
+/// list. Other modules depend on this when importing.
 #[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportedDefinitions(pub SourceFileId);
 define_intermediate!(800, ExportedDefinitions -> Arc<VisibleDefinitionsResult>, DbStorage, definition_collection::exported_definitions_impl);
 
-/// Collect the exported type definitions in a file, filtered by its export list.
+/// Collect the type definitions a file exports, which are those marked `#pub` and those in its export list.
 #[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportedTypes(pub SourceFileId);
 define_intermediate!(900, ExportedTypes -> Arc<TypeDefinitions>, DbStorage, definition_collection::exported_types_impl);

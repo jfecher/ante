@@ -1,0 +1,51 @@
+import Local.Examples.Nameresolution.PubLibrary.pub_fn, Shape, Circle, Square, Describe, describe, impl, listed, both, Opaque
+import Local.Examples.Nameresolution.PubLibrary.private_fn, Hidden
+
+shape_id (shape: ref Shape): I32 =
+    match shape
+    | Circle -> pub_fn listed
+    | Square -> both
+
+main () =
+    circle = Circle
+    _opaque: ref Opaque = panic ""
+    _ = shape_id (ref circle) + describe (ref circle)
+    _ = private_fn 1
+    _ = Hidden
+
+// args: --check --no-color examples/nameresolution/PubLibrary.an
+// expected exit status: 1
+// expected stderr:
+// examples/nameresolution/pub_export.an:2:49
+// 1 | import Local.Examples.Nameresolution.PubLibrary.pub_fn, Shape, Circle, Square, Describe, describe, impl, listed, both, Opaque
+//   | // error: `private_fn` is not exported from module `Examples/Nameresolution/PubLibrary`
+// 2 | import Local.Examples.Nameresolution.PubLibrary.private_fn, Hidden
+//   |                                                 ^^^^^^^^^^
+// 
+// examples/nameresolution/pub_export.an:2:61
+// 1 | import Local.Examples.Nameresolution.PubLibrary.pub_fn, Shape, Circle, Square, Describe, describe, impl, listed, both, Opaque
+//   | // error: `Hidden` is not exported from module `Examples/Nameresolution/PubLibrary`
+// 2 | import Local.Examples.Nameresolution.PubLibrary.private_fn, Hidden
+//   |                                                             ^^^^^^
+// 
+// examples/nameresolution/pub_export.an:13:9
+// 12 |     _ = shape_id (ref circle) + describe (ref circle)
+// 13 |     _ = private_fn 1	// error: `private_fn` not found in scope
+//    |         ^^^^^^^^^^
+// 14 |     _ = Hidden
+// 
+// examples/nameresolution/pub_export.an:14:9
+// 13 |     _ = private_fn 1
+// 14 |     _ = Hidden	// error: `Hidden` not found in scope
+//    |         ^^^^^^
+// 
+// examples/nameresolution/PubLibrary.an:1:16
+// 1 | export listed, both, Shape.Circle, Opaque	// warning: `both` is already exported by `#pub`
+//   |                ^^^^
+// 
+// examples/nameresolution/PubLibrary.an:1:28
+// 1 | export listed, both, Shape.Circle, Opaque	// warning: `Circle` is already exported by `#pub`
+//   |                            ^^^^^^
+// 
+// Found 4 errors and 2 warnings
+

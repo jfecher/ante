@@ -4,15 +4,11 @@ import Std.Mem.Type, null, ref_to_ptr, forget
 import Std.Bitwise.Bitwise, shr, bitwise_u64
 import Std.Num.wrapping_mul, wrapping_u64
 
-export HashMap, Entry, empty, of, clear, resize, should_resize,
-    insert, insert_with, get_entry, get, contains, remove, len,
-    is_empty, keys, values, key_copies, value_copies, get_or_insert, get_or_insert_with, retain,
-    merge, extend, print_hashmap, stream_map, stream_ref_map, eq_hashmap, clone_hashmap, drop_hashmap, drop_entry, extract_hashmap, insert_hashmap
-
 /// A linear-scan mutable HashMap using a resize factor of 2.0
 ///
 /// HashMaps store their Hash impl upon construction to ensure two HashMaps
 /// used for merging, equality, etc. use the same impl.
+#pub
 type HashMap k v (h = _) =
     hasher: Hash k h
     len: Usz
@@ -20,6 +16,9 @@ type HashMap k v (h = _) =
     capacity: Usz
     entries: Ptr (Entry k v)
 
+/// This is only pub due to limitations in Ante's visibility control due to
+/// it being shared by HashSet
+#pub
 type Entry k v =
     key: k
     value: v
@@ -27,24 +26,30 @@ type Entry k v =
     tombstone: Bool
 
 /// Returns the length of this HashMap
+#pub
 len (m: ref HashMap k v): Usz = m.len
 
 /// Returns true if this HashMap is empty. Equivalent to `map.len () == 0`
+#pub
 is_empty (m: ref HashMap k v): Bool = m.len == 0
 
 /// Create a new, empty HashMap
 /// This will not allocate until the first entry is inserted.
+#pub
 empty () {hasher: Hash k h}: HashMap k v h = HashMap hasher 0 0 0 (null ())
 
 /// Create a HashMap containing each `k, v` pair from the given stream.
+#pub
 of (stream: s) {Stream s (k, v) e} {Hash k h} {Eq k e} {Drop k d} {Drop v d}: HashMap k v h can Panic, e, d =
     var map = empty ()
     extend map stream
     map
 
+#pub
 extend (map: mut HashMap k v) (stream: s) {Stream s (k, v) e} {Eq k e} {Drop k d} {Drop v d}: Unit can Panic, e, d, Mutate 'map =
     iter stream (fn (k, v) -> ignore (insert map k v))
 
+#pub
 clear (map: mut HashMap k v) {Drop k d} {Drop v d}: Unit can d, Mutate 'map =
     if map.capacity != 0 then
         for i in 0 .. map.capacity do
@@ -57,7 +62,8 @@ clear (map: mut HashMap k v) {Drop k d} {Drop v d}: Unit can d, Mutate 'map =
         map.len := 0usz
         map.tombstones := 0
 
-resize (map: mut HashMap k v) (new_capacity: Usz) {Eq k e}: Unit can Panic, e, Mutate 'map =
+#pub
+reserve (map: mut HashMap k v) (new_capacity: Usz) {Eq k e}: Unit can Panic, e, Mutate 'map =
     if new_capacity > map.capacity then
         rehash map new_capacity
 
@@ -131,6 +137,7 @@ entry_for (map: mut HashMap k v) (key: ref k) {Eq k e}: Ptr (Entry k v), Bool ca
 
 /// Inserts a key-value pair into the map, removing any item that may previously
 /// have been associated with the same key and returning the removed value if there was one.
+#pub
 insert (map: mut HashMap k v) (key: k) (value: v) {Eq k e} {Drop k d}: Maybe v can Panic, e, d, Mutate 'map =
     entry_ptr, found = entry_for map (ref key)
     if found then
@@ -150,6 +157,7 @@ insert (map: mut HashMap k v) (key: k) (value: v) {Eq k e} {Drop k d}: Maybe v c
 /// Otherwise, update the old value with the given function.
 ///
 /// Runs in O(1) amortized time.
+#pub
 insert_with (map: mut HashMap k v) (key: k) (value: v) (update: once fn v [env] -> v can e) {Eq k e} {Drop k d} {Drop v d} {Drop env d}: Unit can Panic, e, d, Mutate 'map =
     entry_ptr, found = entry_for map key
     entry = ptr_to_ref entry_ptr
@@ -183,14 +191,17 @@ get_entry (map: ref 'm HashMap k v h) (key: ref k) {eq: Eq k e}: Maybe (ref 'm! 
 
     None
 
+#pub
 get (map: ref 'm HashMap k v) (key: ref k) {Eq k e}: ref 'm! v can Fail, e =
     match get_entry map key
     | Some entry -> entry.value
     | None -> fail ()
 
+#pub
 contains (map: ref HashMap k v) (key: ref k) {Eq k e}: Bool can e =
     try (do get map key) is Some _
 
+#pub
 remove (map: mut HashMap k v) (key: ref k) {Eq k e} {Drop k d}: Maybe v can e, d, Mutate 'map =
     match get_entry map key
     | None -> None
@@ -204,6 +215,7 @@ remove (map: mut HashMap k v) (key: ref k) {Eq k e} {Drop k d}: Maybe v can e, d
         drop key
         Some value
 
+#pub
 impl print_hashmap {Display k e} {Display v e}: Display (HashMap k v) e with
     print map =
         write "["
@@ -221,6 +233,7 @@ impl print_hashmap {Display k e} {Display v e}: Display (HashMap k v) e with
 
         write "]"
 
+#pub
 impl stream_map: Stream (HashMap k v) (k, v) pure with
     stream map =
         for i in 0 .. map.capacity do
@@ -234,6 +247,7 @@ impl stream_map: Stream (HashMap k v) (k, v) pure with
             free map.entries
         forget map
 
+#pub
 impl stream_ref_map: Stream (ref 'm HashMap k v) (ref 'm! k, ref 'm! v) pure with
     stream map =
         for i in 0 .. map.capacity do
@@ -244,6 +258,7 @@ impl stream_ref_map: Stream (ref 'm HashMap k v) (ref 'm! k, ref 'm! v) pure wit
                 emit (key, value)
 
 /// Emit a reference to each key
+#pub
 keys (m: ref 'm HashMap k v) = move fn () can Emit (ref 'm! k) ->
     for i in 0 .. m.capacity do
         entry: ref 'm! (Entry k v) = ptr_to_ref (offset m.entries i)
@@ -252,10 +267,12 @@ keys (m: ref 'm HashMap k v) = move fn () can Emit (ref 'm! k) ->
             emit key
 
 /// Emit a copy of each key in the map
+#pub
 key_copies (m: ref HashMap k v) {Copy k} =
     keys m |> map copy
 
 /// Emit a reference to each value
+#pub
 values (m: ref 'm HashMap k v) = move fn () can Emit (ref 'm! v) ->
     for i in 0 .. m.capacity do
         entry: ref 'm! (Entry k v) = ptr_to_ref (offset m.entries i)
@@ -264,10 +281,12 @@ values (m: ref 'm HashMap k v) = move fn () can Emit (ref 'm! v) ->
             emit value
 
 /// Emit a copy of each value in the map
+#pub
 value_copies (m: ref HashMap k v) {Copy v} =
     values m |> map copy
 
 /// Return the existing value at `key`, or insert `default` and return it.
+#pub
 get_or_insert (m: mut 'm HashMap k v) (key: k) (default: v) {Eq k e} {Drop k d} {Drop v d}: ref 'm! v can Panic, e, d, Mutate 'm =
     entry_ptr, found = entry_for m (ref key)
     if not found then
@@ -279,6 +298,7 @@ get_or_insert (m: mut 'm HashMap k v) (key: k) (default: v) {Eq k e} {Drop k d} 
     entry.value
 
 /// Same as `get_or_insert` but builds the default lazily.
+#pub
 get_or_insert_with (m: mut 'm HashMap k v) (key: k) (mk: once fn Unit [env] -> v) {Eq k e} {Drop k d} {Drop env d}: ref 'm! v can Panic, e, d, Mutate 'm =
     entry_ptr, found = entry_for m (ref key)
     if not found then
@@ -290,6 +310,7 @@ get_or_insert_with (m: mut 'm HashMap k v) (key: k) (mk: once fn Unit [env] -> v
     entry.value
 
 /// Remove every entry for which `pred key value` returns false.
+#pub
 retain (m: mut HashMap k v) (pred: fn (ref k) (mut v) [env] -> Bool) {Drop k d} {Drop v d} {Drop env d}: Unit can d, Mutate 'm =
     for i in 0 .. m.capacity do
         entry_ptr = offset m.entries i
@@ -304,17 +325,21 @@ retain (m: mut HashMap k v) (pred: fn (ref k) (mut v) [env] -> Bool) {Drop k d} 
 
 /// Insert every entry from `src` into `dst`, overwriting on conflict.
 /// Both maps must hash their keys with the same `Hash` impl.
+#pub
 merge (dst: mut HashMap k v h) (src: HashMap k v h) {Eq k e} {Drop k d} {Drop v d}: Unit can Panic, Mutate 'dst, e, d =
     iter src (fn (k, v) -> ignore (insert dst k v))
 
+#pub
 impl extract_hashmap {Eq k e}: Extract (ref 'm HashMap k v) (ref k) (ref 'm! v) (Panic & e) with
     (.[]) map key = get map key ~> panic_on_fail
 
+#pub
 impl insert_hashmap {Eq k e} {Drop k d} {Drop v d}: Insert (mut 'm HashMap k v) k v (Panic & Mutate 'm & e & d) with
     (.[]:=) map key value =
         insert map key value
         ()
 
+#pub
 impl clone_hashmap {Clone k} {Clone v}: Clone (HashMap k v) with
     clone map =
         if map.capacity == 0 then
@@ -332,6 +357,7 @@ impl clone_hashmap {Clone k} {Clone v}: Clone (HashMap k v) with
 impl drop_entry {Drop k d} {Drop v d}: Drop (Entry k v) d with
     drop _ = ()
 
+#pub
 impl drop_hashmap {Drop k d} {Drop v d}: Drop (HashMap k v h) d with
     drop map =
         for i in 0 .. map.capacity do
@@ -342,6 +368,7 @@ impl drop_hashmap {Drop k d} {Drop v d}: Drop (HashMap k v h) d with
         if map.capacity != 0 then
             free map.entries
 
+#pub
 impl eq_hashmap {Eq k e} {Eq v e}: Eq (HashMap k v) e with
     (==) map1 map2 =
         if len map1 != len map2 then

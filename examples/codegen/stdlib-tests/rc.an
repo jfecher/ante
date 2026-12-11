@@ -12,12 +12,6 @@ main () =
     _rc2 = clone rc
     assert <| ref_count rc == 2
 
-    // Manual inc/dec ref count
-    inc_ref_count (mut rc)
-    assert <| ref_count rc == 3
-    dec_ref_count (mut rc)
-    assert <| ref_count rc == 2
-
     // Mutate through as_ref on a uniquely-owned Rc
     var rc3 = Rc.of 7
     (as_ref rc3).* := 99

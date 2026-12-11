@@ -1,8 +1,6 @@
 import Std.C.malloc, free, VoidPtr
 import Std.Mem.Type, null, forget
 
-export Thread, spawn, join, detach
-
 pthread_create: fn VoidPtr VoidPtr (fn VoidPtr -> VoidPtr) VoidPtr -> I32 = extern "pthread_create"
 pthread_join: fn VoidPtr (Ptr VoidPtr) -> I32 = extern "pthread_join"
 pthread_detach: fn VoidPtr -> I32 = extern "pthread_detach"
@@ -11,9 +9,11 @@ pthread_detach: fn VoidPtr -> I32 = extern "pthread_detach"
 // TODO: Remove hard-coded sizes
 pthread_t_size: Usz = 8
 
+#pub
 type Thread a = raw: VoidPtr
 
 /// Spawn a new OS thread running `f`. The returned thread must be joined or detached.
+#pub
 spawn (f: once fn Unit [e] -> a is pure): Thread a =
     // `run` can't be a closure function for `thread_entry` to be able to call it
     run: fn VoidPtr -> VoidPtr is pure = fn payload ->
@@ -36,6 +36,7 @@ thread_entry (payload: VoidPtr): VoidPtr =
     run payload
 
 /// Block until the thread finishes and return its result.
+#pub
 join (t: Thread a): a =
     var ret = null ()
 
@@ -50,6 +51,7 @@ join (t: Thread a): a =
 
 /// Detach the thread so its resources are reclaimed automatically on exit.
 /// The result value is leaked; use `join` if you need it.
+#pub
 detach (t: Thread a): Unit =
     tid = deref_ptr (transmute t.raw : Ptr VoidPtr)
     pthread_detach tid

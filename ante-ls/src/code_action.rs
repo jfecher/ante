@@ -85,7 +85,7 @@ pub fn code_actions_at(
         }
     }
 
-    if let Some(action) = crate::exports::add_to_exports_action(compiler, file_id, start_byte, end_byte, uri, rope) {
+    if let Some(action) = crate::exports::mark_pub_action(compiler, file_id, start_byte, uri, rope) {
         actions.push(action);
     }
 

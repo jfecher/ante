@@ -1,0 +1,40 @@
+export listed, both, Shape.Circle, Opaque
+
+#pub
+pub_fn x = x + 1
+
+#pub
+type Shape =
+    | Circle
+    | Square
+
+type Opaque =
+    | Hidden
+
+#pub
+trait Describe a =
+    describe: fn (ref a) -> I32
+
+#pub
+impl describe_shape: Describe Shape with
+    describe _ = 1
+
+private_fn x = x + 2
+
+listed = 3
+
+#pub
+both = 4
+
+// args: --check --no-color
+// expected stderr:
+// examples/nameresolution/PubLibrary.an:1:16
+// 1 | export listed, both, Shape.Circle, Opaque	// warning: `both` is already exported by `#pub`
+//   |                ^^^^
+// 
+// examples/nameresolution/PubLibrary.an:1:28
+// 1 | export listed, both, Shape.Circle, Opaque	// warning: `Circle` is already exported by `#pub`
+//   |                            ^^^^^^
+// 
+// Compiled with 2 warnings
+
