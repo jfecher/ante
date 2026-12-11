@@ -35,6 +35,7 @@ use crate::{
         get_item,
         ids::{TopLevelId, TopLevelName},
     },
+    paths::capitalize_string,
     shared_arc::Shared,
     type_inference::{
         self, TypeCheckSCCResult,
@@ -260,7 +261,7 @@ pub struct Crate {
 impl Crate {
     pub fn new(name: String, path: PathBuf) -> Crate {
         Crate {
-            name,
+            name: capitalize_string(&name),
             path,
             dependencies: Vec::new(),
             source_files: BTreeMap::new(),

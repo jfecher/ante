@@ -55,3 +55,17 @@ fn module_file_names_may_start_lowercase() {
     ]);
     assert_success(&output);
 }
+
+#[test]
+fn crate_names_may_start_lowercase() {
+    let main = "import Foo.Bar.x\nimport AParser.Parse.y\nimport MyApp.Util.z\n\nmain () = ignore (x + y + z)\n";
+    let output = check_project(&[
+        ("ante.toml", "name = \"myApp\"\n"),
+        ("src/main.an", main),
+        ("src/util.an", "z: I32 = 1\n"),
+        ("deps/foo/src/bar.an", "x: I32 = 2\n"),
+        ("deps/baz/ante.toml", "name = \"aParser\"\n"),
+        ("deps/baz/src/parse.an", "y: I32 = 3\n"),
+    ]);
+    assert_success(&output);
+}

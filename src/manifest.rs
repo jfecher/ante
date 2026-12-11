@@ -1,6 +1,6 @@
 use std::{error::Error, fmt, io::Error as IoError, path::Path};
 
-use crate::incremental::Crate;
+use crate::{incremental::Crate, paths::capitalize_string};
 
 pub const MANIFEST_FILE_NAME: &str = "ante.toml";
 
@@ -75,7 +75,7 @@ impl Manifest {
     /// Applies this manifest's name & link options onto a crate
     pub fn apply(self, crate_: &mut Crate) {
         if let Some(name) = self.name {
-            crate_.name = name;
+            crate_.name = capitalize_string(&name);
         }
         crate_.link_libs = self.link_lib.unwrap_or_default();
         crate_.link_search_paths = self.link_search.unwrap_or_default();
