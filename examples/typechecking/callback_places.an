@@ -1,0 +1,125 @@
+// A function type in a parameter binds the places elided in its own parameters, so each call of
+// it picks them anew
+twice (f: fn (ref I32) [env] -> Unit) {Drop env pure}: Unit =
+    a = 1
+    f (ref a)
+    b = 2
+    f (ref b)
+
+// An elided place in its return type is the place of its only reference parameter
+pick (f: fn (ref I32) -> ref I32) (x: ref I32): I32 =
+    (f x).*
+
+show (x: ref I32): Unit can Print = println x.*
+
+bump (x: mut I32): Unit can Mutate 'x =
+    x += 1
+
+// A callback which may mutate what it is given says so, which takes naming the place
+with_mut (x: mut I32) (f: fn (mut 'x I32) -> Unit can Mutate 'x): Unit can Mutate 'x =
+    f x
+
+forwards (x: mut I32) (f: fn (mut 'x I32) -> Unit can Mutate 'x): Unit can Mutate 'x =
+    with_mut x f
+
+// Being given a mutable reference is not a mutation
+passes (x: mut I32) (f: fn (mut I32) -> Unit): Unit =
+    f x
+
+implicit shower: fn (ref I32) -> Unit can Print = show
+
+// So does the function type of an implicit parameter
+shows {f: fn (ref I32) -> Unit can Print}: Unit can Print =
+    a = 5
+    f (ref a)
+
+accepted (): Unit can Print =
+    shows ()
+    twice show
+    twice fn x -> println x.*
+    twice fn (x: ref I32) -> println x.*
+    println (pick (fn x -> x) (ref 3))
+    var n = 0
+    with_mut (mut n) bump
+    with_mut (mut n) fn x -> x += 1
+    forwards (mut n) bump
+    passes (mut n) fn _ -> ()
+    println n
+
+// The reference a callback is given only lives for that call
+stores (): Unit can Print =
+    zero = 0
+    var kept = ref zero
+    twice fn x -> kept := x
+    println kept.*
+
+returns (f: fn (ref I32) -> a): a =
+    x = 1
+    f (ref x)
+
+returned (): Unit can Print =
+    r: ref I32 = returns fn x -> x
+    println r.*
+
+// A closure which isn't checked against the parameter takes one place for every call of it
+inferred (): Unit can Print =
+    show_it = fn x -> println (x: ref I32).*
+    twice show_it
+
+mutates (): Unit =
+    var n = 0
+    passes (mut n) bump
+    passes (mut n) fn x -> x += 1
+
+main () = accepted ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/callback_places.an:53:11
+// 52 |     var kept = ref zero
+//    |     // error: This is called with references which only live for each call, but they may outlive it here
+// 53 |     twice fn x -> kept := x
+//    |           ^^^^^^^^^^^^^^^^^
+// 54 |     println kept.*
+// 
+// examples/typechecking/callback_places.an:61:26
+// 60 | returned (): Unit can Print =
+//    |     // error: This is called with references which only live for each call, but they may outlive it here
+// 61 |     r: ref I32 = returns fn x -> x
+//    |                          ^^^^^^^^^
+// 62 |     println r.*
+// 
+// examples/typechecking/callback_places.an:67:11
+// 66 |     show_it = fn x -> println (x: ref I32).*
+//    |     // error: This is called with references which only live for each call, but they may outlive it here
+// 67 |     twice show_it
+//    |           ^^^^^^^
+// 
+// examples/typechecking/callback_places.an:71:5
+// 70 |     var n = 0
+//    |     // error: This can perform Mutate '_ but no effects are allowed here
+// 71 |     passes (mut n) bump
+//    |     ^^^^^^
+// 72 |     passes (mut n) fn x -> x += 1
+// 
+// examples/typechecking/callback_places.an:71:20
+// 70 |     var n = 0
+//    |     // error: This is called with references which only live for each call, but they may outlive it here
+// 71 |     passes (mut n) bump
+//    |                    ^^^^
+// 72 |     passes (mut n) fn x -> x += 1
+// 
+// examples/typechecking/callback_places.an:72:5
+// 71 |     passes (mut n) bump
+//    |     // error: This can perform Mutate '_ but no effects are allowed here
+// 72 |     passes (mut n) fn x -> x += 1
+//    |     ^^^^^^
+// 
+// examples/typechecking/callback_places.an:72:20
+// 71 |     passes (mut n) bump
+//    |     // error: This is called with references which only live for each call, but they may outlive it here
+// 72 |     passes (mut n) fn x -> x += 1
+//    |                    ^^^^^^^^^^^^^^
+// 
+// Found 7 errors and 0 warnings

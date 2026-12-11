@@ -67,7 +67,7 @@ impl FunctionBuilder<'_> {
             },
             TypeKind::Primitive(_)
             | TypeKind::U32(_)
-            | TypeKind::Evidence(_)
+            | TypeKind::Evidence(_) | TypeKind::Capabilities(_)
             | TypeKind::Tuple(_)
             | TypeKind::Function(_)
             | TypeKind::Named(_) => {

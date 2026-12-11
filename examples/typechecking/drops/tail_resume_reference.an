@@ -5,11 +5,14 @@ type Box = value: I32
 impl drop_box: Drop Box pure with
     drop _ = ()
 
-effect Ask =
-    ask: fn Unit -> ref Box
+effect Ask 'b =
+    ask: fn Unit -> ref 'b Box
 
-answer (f: once fn Unit => Unit can Ask): Unit =
-    handle f ()
+asks (): Unit can Ask 'b =
+    _ = ask ()
+
+answer (): Unit =
+    handle asks ()
     | ask () ->
         local = Box 1
         resume (ref local)
@@ -19,12 +22,22 @@ main () = ()
 // args: --check --no-color
 // expected exit status: 1
 // expected stderr:
-// examples/typechecking/drops/tail_resume_reference.an:15:17
-// 13 |     | ask () ->
-// 14 |         local = Box 1	// note: local is only valid until the end of this scope
+// examples/typechecking/drops/tail_resume_reference.an:16:7
+// 15 |     handle asks ()
+//    |     // error: This holds a resume which would outlive local, which its handle captures
+// 16 |     | ask () ->
+//    |       ^^^
+//    |         // note: local is only valid until the end of this scope, and resuming runs code which refers to it
+// 17 |         local = Box 1
 //    |         -----
-// 15 |         resume (ref local)	// error: This reference to local outlives its scope
+// 18 |         resume (ref local)
+// 
+// examples/typechecking/drops/tail_resume_reference.an:18:17
+// 16 |     | ask () ->
+// 17 |         local = Box 1	// note: local is only valid until the end of this scope
+//    |         -----
+// 18 |         resume (ref local)	// error: This reference to local outlives its scope
 //    |                 ^^^^^^^^^
 // 
-// Found 1 error and 0 warnings
+// Found 2 errors and 0 warnings
 

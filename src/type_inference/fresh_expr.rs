@@ -114,8 +114,8 @@ pub struct ExtendedTopLevelContext {
     builtin_dictionaries: FxHashMap<ExprId, BuiltinDictionary>,
 
     /// The resume of each handler branch which uses it as a value, meaning in any way other than
-    /// calling it directly in the branch. Only an operation declared `once` allows this. The body
-    /// of a handle with such a branch runs in a coroutine.
+    /// calling it directly in the branch. The body of a handle with such a branch runs in a
+    /// coroutine.
     value_resumes: FxHashSet<NameId>,
 
     drops: Drops,

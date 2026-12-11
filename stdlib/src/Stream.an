@@ -1,4 +1,3 @@
-import Std.Collections.Vec
 import Std.Mem.forget
 
 /// Emit a single item of type `a`. Another name for this is `Yield`.
@@ -184,15 +183,33 @@ reduce (stream: s) {Stream s a e} (f: fn a a [env] -> a can e) {Drop env e}: a c
 /// If the two input streams are not the same length, the length of the resulting stream
 /// will be the shorter of the two.
 #pub
-map2 (stream1: s1) (stream2: s2) {Stream s1 a e1} {Stream s2 b e2} {Copy a} {Copy b} (f: fn a b [env] -> c can e3) {Drop env e3} = move fn () ->
-    // TODO: Old impl was broken, rewrite again to remove collecting to Vec
-    v1 = Vec.of stream1
-    v2 = Vec.of stream2
-    n = if v1.len < v2.len then v1.len else v2.len
-    for i in 0 .. n do
-        a = (get_unchecked v1 i).*
-        b = (get_unchecked v2 i).*
-        emit (f a b)
+map2 (stream1: s1) (stream2: s2) {Stream s1 a e1} {Stream s2 b e2} {Drop a d} {Drop b d} {Drop s2 d} (f: fn a b [env] -> c can e3) {Drop env e3} = move fn () ->
+    var unstarted = Maybe.Some stream2
+    var pending = Maybe.None
+    var next = Maybe.None
+    handle Stream.stream stream1
+    | emit x ->
+        k = pending
+        pending := Maybe.None
+        match k
+        | Maybe.Some k -> k ()
+        | Maybe.None ->
+            s = unstarted
+            unstarted := Maybe.None
+            match s
+            | Maybe.Some s ->
+                handle Stream.stream s
+                | emit y ->
+                    next := Maybe.Some y
+                    pending := Maybe.Some resume
+            | Maybe.None -> ()
+        y = next
+        next := Maybe.None
+        match y
+        | Maybe.Some y ->
+            emit (f x y)
+            resume ()
+        | Maybe.None -> ()
 
 /// Emit numbers from 0 to `n`, end-exclusive
 #pub
@@ -204,7 +221,7 @@ iota n = move fn () ->
 /// The length of the resulting stream will be the length of the shorter
 /// of the two streams given.
 #pub
-zip stream1 stream2 {sa: Stream s1 a e1} {sb: Stream s2 b e2} {Copy a} {Copy b} =
+zip stream1 stream2 {sa: Stream s1 a e1} {sb: Stream s2 b e2} {Drop a d} {Drop b d} {Drop s2 d} =
     map2 stream1 stream2 {sa} {sb} (,)
 
 /// Apply the function `f` to all elements of the given stream,

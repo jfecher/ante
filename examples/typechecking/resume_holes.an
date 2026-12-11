@@ -1,0 +1,146 @@
+import Std.Collections.Vec
+import Std.Mem.forget
+
+effect Tick =
+    tick: fn Unit -> I32
+
+effect Peek =
+    peek: fn (ref I32) -> Unit
+
+type Kept r k =
+   | Nothing
+   | Later r (once fn Unit [k] -> Kept r k)
+
+// The body holds a reference into `v` while suspended, and the branch pushes to `v`
+holds_element () =
+    var v = Vec.of [1i32, 2, 3]
+    handle
+        first = Vec.get_unchecked (ref v) 0
+        _ = tick ()
+        println first
+    | tick () ->
+        Vec.push (mut v) 9
+        resume 0
+
+pair (a: ref I32) (b: I32): Unit can Print = println (a.* + b)
+
+// The first argument is already evaluated when the second suspends
+holds_temporary () =
+    var v = Vec.of [1i32, 2, 3]
+    handle
+        pair (Vec.get_unchecked (ref v) 0) (tick ())
+    | tick () ->
+        Vec.push (mut v) 9
+        resume 1
+
+locals (): Unit can Peek =
+    var i = 0
+    while i < 3 do
+        peek (ref i)
+        i += 1
+
+// A reference lent by `peek` can't leave its branch
+returns_lent () =
+    kept = handle
+            locals ()
+            Kept.Nothing
+        | peek r -> Kept.Later r resume
+    match kept
+    | Nothing -> ()
+    | Later r k ->
+        forget (k ())
+        println r
+
+stores_lent () =
+    var saved = Maybe.None
+    handle locals ()
+    | peek r ->
+        saved := Some r
+        resume ()
+    println saved
+
+// It is only lent until the branch resumes
+uses_lent_after_resume () =
+    handle locals ()
+    | peek r ->
+        resume ()
+        println r
+
+main () = ()
+
+// examples/typechecking/resume_holes.an:34:9
+// 32 |     | tick () ->
+// 33 |         Vec.push (mut v) 9	// note: resume may be invalidated by this mutation
+//    |         ------------------
+// 34 |         resume 1	// error: resume may have been invalidated by an earlier mutation
+//    |         ^^^^^^
+//
+// examples/typechecking/resume_holes.an:47:21
+// 46 |             Kept.Nothing
+//    |         // error: This reference is lent by the code performing the operation, so it can't leave the handler branch
+//    |         // note: lent by this operation until resume is called
+// 47 |         | peek r -> Kept.Later r resume
+//    |           ----      ^^^^^^^^^^^^^^^^^^^
+// 48 |     match kept
+//
+// examples/typechecking/resume_holes.an:58:18
+// 56 |     handle locals ()
+// 57 |     | peek r ->	// note: lent by this operation until resume is called
+//    |       ----
+//    |         // error: This reference is lent by the code performing the operation, so it can't leave the handler branch
+// 58 |         saved := Some r
+//    |                  ^^^^^^
+// 59 |         resume ()
+//
+// examples/typechecking/resume_holes.an:67:17
+// 65 |     | peek r ->
+// 66 |         resume ()	// note: resume was previously moved here
+//    |         ------
+// 67 |         println r	// error: This reference may refer to resume which has already been moved
+//    |                 ^
+//
+// Found 5 errors and 0 warnings
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/resume_holes.an:23:9
+// 21 |     | tick () ->
+// 22 |         Vec.push (mut v) 9	// note: resume may be invalidated by this mutation
+//    |         ------------------
+// 23 |         resume 0	// error: resume may have been invalidated by an earlier mutation
+//    |         ^^^^^^
+// 
+// examples/typechecking/resume_holes.an:34:9
+// 32 |     | tick () ->
+// 33 |         Vec.push (mut v) 9	// note: resume may be invalidated by this mutation
+//    |         ------------------
+// 34 |         resume 1	// error: resume may have been invalidated by an earlier mutation
+//    |         ^^^^^^
+// 
+// examples/typechecking/resume_holes.an:47:21
+// 46 |             Kept.Nothing
+//    |         // error: This reference is lent by the code performing the operation, so it can't leave the handler branch
+//    |         // note: lent by this operation until resume is called
+// 47 |         | peek r -> Kept.Later r resume
+//    |           ----      ^^^^^^^^^^^^^^^^^^^
+// 48 |     match kept
+// 
+// examples/typechecking/resume_holes.an:58:18
+// 56 |     handle locals ()
+// 57 |     | peek r ->	// note: lent by this operation until resume is called
+//    |       ----
+//    |         // error: This reference is lent by the code performing the operation, so it can't leave the handler branch
+// 58 |         saved := Some r
+//    |                  ^^^^^^
+// 59 |         resume ()
+// 
+// examples/typechecking/resume_holes.an:67:17
+// 65 |     | peek r ->
+// 66 |         resume ()	// note: resume was previously moved here
+//    |         ------
+// 67 |         println r	// error: This reference may refer to resume which has already been moved
+//    |                 ^
+// 
+// Found 5 errors and 0 warnings
+

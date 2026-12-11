@@ -3381,24 +3381,10 @@ impl<'tokens> Parser<'tokens> {
     }
 
     fn parse_declaration(&mut self) -> Result<Declaration> {
-        let resume = match self.resume_kind_marker() {
-            Some(kind) => {
-                self.advance();
-                kind
-            },
-            None => cst::ResumeKind::Scoped,
-        };
         let name = self.parse_ident_id().map_err(|_| self.expected_error("a declaration name"))?;
         self.expect(Token::Colon, "a `:` to separate this declaration's name from its type")?;
         let typ = self.parse_type()?;
-        Ok(Declaration { name, typ, resume })
-    }
-
-    /// The once marker in front of a declaration's name, if the current token is one
-    fn resume_kind_marker(&self) -> Option<cst::ResumeKind> {
-        let token = |offset: usize| self.tokens.get(self.token_index + offset).map(|(token, _)| token);
-        let names_declaration = matches!(token(1), Some(Token::Identifier(_) | Token::ParenthesisLeft));
-        (token(0) == Some(&Token::Once) && names_declaration).then_some(cst::ResumeKind::Once)
+        Ok(Declaration { name, typ })
     }
 
     fn parse_extern(&mut self) -> Result<ExprId> {
@@ -3428,30 +3414,19 @@ impl<'tokens> Parser<'tokens> {
         let name = self.parse_type_name_id()?;
         let generics = self.parse_generics(true);
         let equal = self.expect(Token::Equal, "`=` to separate this trait's signature from its body");
-        let mut body = self
+        let body = self
             .try_parse_or_recover_to_newline(|this| {
                 equal?;
                 this.parse_declaration_block()
             })
             .unwrap_or_default();
-        // The marker says how handlers may use resume, and a trait member has no handlers
-        for declaration in &mut body {
-            if std::mem::replace(&mut declaration.resume, cst::ResumeKind::Scoped) == cst::ResumeKind::Once {
-                let location = self.current_context.name_locations[declaration.name].clone();
-                self.diagnostics.push(Diagnostic::ParserOnceOutsideEffect { location });
-            }
-        }
         Ok(cst::TraitOrEffectDefinition { name, generics, body })
     }
 
     /// A declaration block for effects is a possibly indented series of idents, while an effect alias
     /// is a possibly indented list of TypeNames
     fn at_declaration_block(&self) -> bool {
-        let mut start = if *self.current_token() == Token::Indent { self.token_index + 1 } else { self.token_index };
-        // An operation may start with a once marker
-        if matches!(self.tokens.get(start), Some((Token::Once, _))) {
-            start += 1;
-        }
+        let start = if *self.current_token() == Token::Indent { self.token_index + 1 } else { self.token_index };
         let token = |offset: usize| self.tokens.get(start + offset).map(|(token, _)| token);
 
         // An operation may also be named by an operator: `(op): ...`

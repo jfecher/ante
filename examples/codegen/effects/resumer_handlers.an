@@ -1,0 +1,157 @@
+import Std.Collections.Deque.push_back, pop_front, empty, drop_deque
+
+// A resumed body performs its effects with the handlers of whoever resumes it
+
+effect Yield =
+    yield: fn I32 -> Unit
+
+effect Log =
+    log: fn String -> Unit
+
+effect Stop =
+    stop: fn String -> Unit
+
+type Gen k (e: effect) =
+   | Done
+   | Next I32 (once fn Unit [k] -> Gen k e can e)
+
+impl drop_gen {Drop k d}: Drop (Gen k e) d with
+    drop gen =
+        match gen
+        | Gen.Done -> ()
+        | Gen.Next _ k -> drop k
+
+logged (prefix: String) (f: once fn Unit [env] -> a can Log, e): a can Print, e =
+    handle f ()
+    | log message ->
+        println "${prefix}: ${message}"
+        resume ()
+
+counts (n: I32): Unit can Yield, Log =
+    log "counting ${n}"
+    yield n
+    log "counting ${n + 1}"
+    yield (n + 1)
+    log "finished"
+
+counter (n: I32) =
+    move handle
+        counts n
+        Gen.Done
+    | yield x -> Gen.Next x resume
+
+// Each step logs through the handler of the step resuming it
+logs_each_step (step: I32) (gen: Gen k Log): Unit can Print =
+    match gen
+    | Gen.Done -> println "done"
+    | Gen.Next x k ->
+        println "yielded ${x}"
+        logs_each_step (step + 1) (logged "step ${step}" k)
+
+stops (): Unit can Yield, Stop =
+    yield 1
+    stop "after 1"
+    yield 2
+
+stopping () =
+    handle
+        stops ()
+        Gen.Done
+    | yield x -> Gen.Next x resume
+
+stopped (by: String) (f: once fn Unit [env] -> Gen k Stop can Stop): Gen k Stop can Print =
+    handle f ()
+    | stop message ->
+        println "${by} stopped: ${message}"
+        Gen.Done
+
+// Stopping exits whichever handle resumed the body
+stops_resumer (gen: Gen k Stop): Unit can Print =
+    match gen
+    | Gen.Done -> println "done"
+    | Gen.Next x k ->
+        println "yielded ${x}"
+        stops_resumer (stopped "resumer" k)
+
+resume_all (gen: Gen k e): Unit can Print, e =
+    match gen
+    | Gen.Done -> println "done"
+    | Gen.Next x k ->
+        println "yielded ${x}"
+        resume_all (k ())
+
+// The return in the body returns from this function through the return point of the loop
+// resuming it, since the handle has finished by then
+returns_to_loop (): I32 can Print =
+    while true do
+        gen = handle
+                yield 1
+                return 42
+                Gen.Done
+            | yield x -> Gen.Next x resume
+        resume_all gen
+    0
+
+type Tag = id: I32
+
+impl drop_tag: Drop Tag Log with
+    drop tag = log "drop ${tag.id}"
+
+holds () =
+    handle
+        _tag = Tag 1
+        yield 1
+        Gen.Done
+    | yield x -> Gen.Next x resume
+
+// Dropping the generator unwinds its body, which drops the tag through the dropper's handler
+drops_through_dropper (): Unit can Print =
+    match logged "starter" holds
+    | Gen.Done -> ()
+    | Gen.Next x k ->
+        println "yielded ${x}"
+        logged "dropper" fn () -> drop k
+
+parks () =
+    handle
+        log "parked"
+        yield 0
+        log "unparked"
+        Gen.Done
+    | yield x -> Gen.Next x resume
+
+// The resume outlives its handle in the caller's queue, and dropping the queue could drop it
+resumes_parked (): Unit can Print, Log, Panic =
+    var queue = empty ()
+    match logged "starter" parks
+    | Gen.Done -> ()
+    | Gen.Next _ k -> push_back queue k
+    match pop_front queue
+    | Some k -> resume_all (logged "resumer" k)
+    | None -> ()
+
+main () =
+    logs_each_step 1 (logged "step 0" fn () -> counter 1)
+    stops_resumer (stopped "starter" stopping)
+    println (returns_to_loop ())
+    drops_through_dropper ()
+    logged "queue" resumes_parked
+
+// args: --delete-binary --no-color
+// expected stdout:
+// step 0: counting 1
+// yielded 1
+// step 1: counting 2
+// yielded 2
+// step 2: finished
+// done
+// yielded 1
+// resumer stopped: after 1
+// done
+// yielded 1
+// 42
+// yielded 1
+// dropper: drop 1
+// starter: parked
+// resumer: unparked
+// done

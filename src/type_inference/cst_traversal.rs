@@ -18,7 +18,7 @@ use crate::{
     },
     shared_arc::Shared,
     type_inference::{
-        CurrentFunction, ImplState, Locateable, TypeChecker, Variance,
+        CurrentFunction, HandlePart, ImplState, Locateable, TypeChecker, Variance,
         errors::TypeErrorKind,
         get_type::{get_partial_type, implicit_result_omitted_type_args, try_get_generalized_type},
         kinds::Kind,
@@ -313,6 +313,18 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         self.check_pattern_rec(id, expected, true);
     }
 
+    /// Check the pattern of a lambda's parameter, whose annotation is converted as a parameter's type
+    fn check_parameter_pattern(&mut self, id: PatternId, expected: &Type) {
+        let pattern = self.pattern_of(id);
+        let Pattern::TypeAnnotation(inner_pattern, typ) = pattern.as_ref() else {
+            return self.check_irrefutable_pattern(id, expected);
+        };
+        self.pattern_types.insert(id, expected.clone());
+        let annotated = self.from_cst_parameter_type(typ);
+        self.unify(expected, &annotated, TypeErrorKind::TypeAnnotationMismatch, id);
+        self.check_irrefutable_pattern(*inner_pattern, expected);
+    }
+
     fn check_pattern_rec(&mut self, id: PatternId, expected: &Type, irrefutable: bool) {
         self.pattern_types.insert(id, expected.clone());
 
@@ -578,7 +590,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                     self.path_types.insert(path, expected.clone());
                     return expected.clone();
                 };
-                typ
+                self.instantiate_unrecorded(typ).0
             },
             Some(Origin::TypeResolution) => self.resolve_type_resolution(path, expected),
             // Callees are resolved by `try_resolve_by_first_argument`, so this path is not a callee
@@ -661,13 +673,13 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// the current implicit scope, which defaults any left unbound to pure. This is for instantiating
     /// a type outside of any implicit scope, such as once every item in the SCC has been checked.
     pub(super) fn instantiate_unrecorded(&mut self, typ: Type) -> (Type, Option<Vec<Type>>) {
-        let Type::Forall(generics, _) = &typ else { return (typ, None) };
+        let forall @ Type::Forall(generics, _) = self.follow_type(&typ) else { return (typ, None) };
         if generics.is_empty() {
             return (typ, None);
         }
         // Each generic is replaced by a variable of its kind
         let bindings = mapvec(generics.kinds(), |kind| self.next_variable(kind.clone()));
-        (typ.apply_type(&bindings, &self.bindings), Some(bindings))
+        (forall.apply_type(&bindings, &self.bindings), Some(bindings))
     }
 
     fn resolve_type_resolution(&mut self, path: PathId, expected: &Type) -> Type {
@@ -829,6 +841,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let mut index_collection = None;
         for (index, (arg, expected_arg_type)) in call.arguments.iter().zip(expected_parameter_types).enumerate() {
             let kind = TypeErrorKind::CallArgument { index };
+            let expected_arg_type = ParameterType { typ: self.open_binder(&expected_arg_type.typ, arg.expr), ..expected_arg_type };
             if index > 0 && matches!(self.follow_type(&expected_arg_type.typ), Type::Function(_)) {
                 self.resolve_call_implicits_early(implicits_before_call);
             }
@@ -1107,7 +1120,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         for (parameter, expected_type) in lambda.parameters.iter().zip(function_type.parameters.iter()) {
             // Avoid extra errors if the parameter length isn't as expected
             let expected_type = if parameter_lengths_match { &expected_type.typ } else { &Type::ERROR };
-            self.check_irrefutable_pattern(parameter.pattern, expected_type);
+            self.check_parameter_pattern(parameter.pattern, expected_type);
 
             if parameter.is_mutable {
                 self.record_mutable_pattern(parameter.pattern);
@@ -1613,6 +1626,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             }));
             let actual = self.infer_path(pattern.function, &function_type);
             self.unify(&actual, &function_type, TypeErrorKind::EffectPattern, pattern.function);
+            self.record_lent_places(pattern.function, pattern.resume_name);
 
             match &handled_effect {
                 None => handled_effect = Some(e),
@@ -1625,7 +1639,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             let resume_type = Type::Function(Shared::new(FunctionType {
                 once: Type::ONCE,
                 parameters: vec![ParameterType::explicit(r)],
-                environment: Type::resume_env(resume_places.clone()),
+                environment: Type::resume_env(resume_places.clone(), combined.clone()),
                 return_type: result_type.clone(),
                 effects: combined.clone(),
             }));
@@ -1650,8 +1664,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         self.handled_effects.push((body_row.clone(), handled_effect.clone(), item, handle.cases[0].0.function));
         self.unify(&handler_name_type, handled_effect, TypeErrorKind::General, handle.expression);
 
-        self.item.handle_lambdas.insert(handle.expression);
-        self.item.handle_lambdas.extend(handle.cases.iter().map(|(_, branch)| *branch));
+        self.item.handle_lambdas.insert(handle.expression, HandlePart::Body);
+        self.item.handle_lambdas.extend(handle.cases.iter().map(|(_, branch)| (*branch, HandlePart::Branch)));
 
         let body_lambda = self.unwrap_lambda(handle.expression);
 
@@ -1697,12 +1711,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         }
         self.open_handle_rows.pop();
         self.propagate_effects(&combined, handle.expression);
-        self.item.resume_sites.insert(handle.expression, (resume_places_end, combined));
-        // Only the resume of a once operation is a value which could go anywhere
-        if handle.cases.iter().any(|(pattern, _)| self.resume_kind(pattern.function) == cst::ResumeKind::Once) {
-            let branches = mapvec(&handle.cases, |(_, branch)| *branch);
-            self.item.resume_value_handles.insert(handle.expression, branches);
-        }
+        self.item.resume_sites.insert(handle.expression, resume_places_end);
+        self.handle_effects.insert(handle.expression, combined);
 
         result_type
     }
@@ -2017,7 +2027,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// performing the effect in turn.
     fn infer_return_point(&mut self, point: &cst::ReturnPoint, expected: &Type, id: ExprId) -> Type {
         let return_type = self.current_function.as_ref().map_or(Type::ERROR, |function| function.return_type.clone());
-        self.name_types.insert(point.returned, return_type);
+        self.name_types.insert(point.returned, return_type.clone());
 
         let body_row = self.fresh_effect_row();
         let outer_row = std::mem::replace(&mut self.current_effect_row, body_row);
@@ -2025,7 +2035,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let body_row = std::mem::replace(&mut self.current_effect_row, outer_row);
 
         let mut new_bindings = TypeBindings::default();
-        let leftover = self.subtract_effect(&body_row, &Type::NON_LOCAL_RETURN, &mut new_bindings);
+        let returning = Type::non_local_return(return_type);
+        let leftover = self.subtract_effect(&body_row, &returning, &mut new_bindings);
         self.bindings.extend(new_bindings);
         self.propagate_effects(&leftover, id);
         if point.non_local {
@@ -2037,7 +2048,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// Add [Builtin::NonLocalReturn] to the effects of the function being checked, for returning to
     /// the return point with the given id
     fn perform_non_local_return(&mut self, id: ExprId) {
-        let effects = Type::effects(&[Type::NON_LOCAL_RETURN], &self.bindings, &TypeBindings::default());
+        let returned = self.current_function.as_ref().map_or(Type::ERROR, |function| function.return_type.clone());
+        let effects = Type::effects(&[Type::non_local_return(returned)], &self.bindings, &TypeBindings::default());
         self.propagate_effects(&effects, id);
     }
 

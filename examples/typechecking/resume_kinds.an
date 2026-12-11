@@ -2,17 +2,19 @@ effect Plain =
     ask: fn Unit -> I32
 
 effect Stored =
-    once yield: fn I32 -> Unit
+    yield: fn I32 -> Unit
 
 apply (f: once fn Unit [env] -> a can e) {Drop env e}: a can e = f ()
 
 use_plain (): I32 can Plain = ask () + 1
 use_stored (): Unit can Stored = yield 1
 
-bad_closure (): I32 =
+// Every resume is a value, which may be captured or stored
+closure (): I32 =
     handle use_plain ()
     | ask () -> apply fn () -> resume 1
 
+// but it is a `once fn`, so it can't be called in a loop
 bad_loop (): I32 =
     handle use_plain ()
     | ask () ->
@@ -23,20 +25,19 @@ bad_loop (): I32 =
                 break
         out
 
-bad_value (): I32 =
+value (): I32 =
     handle use_plain ()
     | ask () ->
         k = resume
         k 1
 
-// The body of a nested `handle` runs in place, but a closure within it does not
-bad_closure_in_handle (): I32 =
+closure_in_handle (): I32 =
     handle use_plain ()
     | ask () ->
         handle apply fn () -> resume 1
         | yield _ -> 0
 
-// The `resume` of a `once` operation is a value, but there is only one of it
+// There is only one of each resume
 bad_twice (): Unit =
     handle use_stored ()
     | yield _ ->
@@ -91,84 +92,57 @@ main () = ()
 // args: --check --no-color
 // expected exit status: 1
 // expected stderr:
-// examples/typechecking/resume_kinds.an:14:32
-// 13 |     handle use_plain ()
-//    |     // error: resume can only be called directly in its handler branch unless ask is declared once
-// 14 |     | ask () -> apply fn () -> resume 1
-//    |                                ^^^^^^
-// 
-// examples/typechecking/resume_kinds.an:22:24
-// 21 |             if i == 1 then
+// examples/typechecking/resume_kinds.an:24:24
+// 23 |             if i == 1 then
 //    |                 // error: Cannot move resume in a for loop because it may be executed multiple times
-// 22 |                 out := resume 10
+// 24 |                 out := resume 10
 //    |                        ^^^^^^
-// 23 |                 break
+// 25 |                 break
 // 
-// examples/typechecking/resume_kinds.an:22:24
-// 21 |             if i == 1 then
-//    |                 // error: resume can only be called directly in its handler branch unless ask is declared once
-// 22 |                 out := resume 10
-//    |                        ^^^^^^
-// 23 |                 break
-// 
-// examples/typechecking/resume_kinds.an:29:13
-// 28 |     | ask () ->
-//    |         // error: resume can only be called directly in its handler branch unless ask is declared once
-// 29 |         k = resume
-//    |             ^^^^^^
-// 30 |         k 1
-// 
-// examples/typechecking/resume_kinds.an:36:31
-// 35 |     | ask () ->
-//    |         // error: resume can only be called directly in its handler branch unless ask is declared once
-// 36 |         handle apply fn () -> resume 1
-//    |                               ^^^^^^
-// 37 |         | yield _ -> 0
-// 
-// examples/typechecking/resume_kinds.an:37:11
-// 36 |         handle apply fn () -> resume 1
+// examples/typechecking/resume_kinds.an:38:11
+// 37 |         handle apply fn () -> resume 1
 //    |         // warning: This handles Stored but the handled expression never performs it
-// 37 |         | yield _ -> 0
+// 38 |         | yield _ -> 0
 //    |           ^^^^^
 // 
-// examples/typechecking/resume_kinds.an:45:9
-// 43 |         k = resume
-// 44 |         k ()	// note: k was previously moved here
+// examples/typechecking/resume_kinds.an:46:9
+// 44 |         k = resume
+// 45 |         k ()	// note: k was previously moved here
 //    |         -
-// 45 |         k ()	// error: Use of moved value k
+// 46 |         k ()	// error: Use of moved value k
 //    |         ^
 // 
-// examples/typechecking/resume_kinds.an:66:1
-// 65 |     handle
-// 66 |         use_both ()	// error: This can perform Other but no effects are allowed here
+// examples/typechecking/resume_kinds.an:67:1
+// 66 |     handle
+// 67 |         use_both ()	// error: This can perform Other but no effects are allowed here
 //    | ^^^^^^^^^^^^^^^^^^^
-// 67 |         Kept.Nothing
+// 68 |         Kept.Nothing
 // 
-// examples/typechecking/resume_kinds.an:74:1
-// 73 |         kept = handle
+// examples/typechecking/resume_kinds.an:75:1
+// 74 |         kept = handle
 //    |                 // error: This can perform Other but no effects are allowed here
-// 74 |                 use_both ()
+// 75 |                 use_both ()
 //    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-// 75 |                 Kept.Nothing
+// 76 |                 Kept.Nothing
 // 
-// examples/typechecking/resume_kinds.an:78:7
-// 77 |         kept
+// examples/typechecking/resume_kinds.an:79:7
+// 78 |         kept
 //    |     // warning: This handles Other but the handled expression never performs it
-// 78 |     | other () -> resume ()
+// 79 |     | other () -> resume ()
 //    |       ^^^^^
 // 
-// examples/typechecking/resume_kinds.an:83:1
-// 82 |         kept = handle
+// examples/typechecking/resume_kinds.an:84:1
+// 83 |         kept = handle
 //    |                 // error: This can perform Other but no effects are allowed here
-// 83 |                 use_both ()
+// 84 |                 use_both ()
 //    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-// 84 |                 Kept.Nothing
+// 85 |                 Kept.Nothing
 // 
-// examples/typechecking/resume_kinds.an:87:7
-// 86 |         finish kept
+// examples/typechecking/resume_kinds.an:88:7
+// 87 |         finish kept
 //    |     // warning: This handles Other but the handled expression never performs it
-// 87 |     | other () -> resume ()
+// 88 |     | other () -> resume ()
 //    |       ^^^^^
 // 
-// Found 9 errors and 3 warnings
+// Found 5 errors and 3 warnings
 

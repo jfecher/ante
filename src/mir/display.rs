@@ -271,6 +271,8 @@ impl DefinitionDisplay<'_> {
                 format!("LookupEvidence {} after {}", a(evidence), t(prefix))
             },
             Prim::RestEvidence { evidence, prefix } => format!("RestEvidence {} after {}", a(evidence), t(prefix)),
+            Prim::ReadCapabilities(evidence) => format!("ReadCapabilities {}", a(evidence)),
+            Prim::EvidenceInto(capabilities) => format!("EvidenceInto {}", a(capabilities)),
             Prim::MakeEvidence(items) => {
                 let items = items.iter().map(|item| match item {
                     EvidenceItem::Capability(_, value) => self.value(value),

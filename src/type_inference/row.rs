@@ -170,6 +170,21 @@ pub(super) fn is_open(typ: &Type) -> bool {
     }
 }
 
+/// The fresh end `tail` which two open rows come to share, as each of them has it. Rows whose ends
+/// both have a mode each have it under their own, so that binding either end to it leaves what is
+/// under that end without a mode. Otherwise the end with a mode decides whether the other is held
+/// to it.
+fn shared_tails(a_end: &Type, b_end: &Type, tail: Type) -> (Type, Type) {
+    match (a_end, b_end) {
+        (Type::PlaceProjection(_, a_path, a_mode @ Some(_)), Type::PlaceProjection(_, b_path, b_mode @ Some(_))) => {
+            let fresh = Shared::new(tail);
+            let a_tail = Type::PlaceProjection(fresh.clone(), a_path.clone(), *a_mode);
+            (a_tail, Type::PlaceProjection(fresh, b_path.clone(), *b_mode))
+        },
+        _ => (tail.clone(), tail),
+    }
+}
+
 /// Remove any open tails both rows share
 fn cancel_shared_open(mut a_open: Vec<Type>, b_open: Vec<Type>) -> (Vec<Type>, Vec<Type>) {
     let b_open = b_open
@@ -409,14 +424,17 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let RowMatch { a_open, b_open, mut a_leftover, mut b_leftover } = m;
         let (mut a_open, mut b_open) = cancel_shared_open(a_open, b_open);
 
-        // Against a closed row, every open end is bound to that row's remaining entries
+        // Against a closed row, the open ends are bound to that row's remaining entries. Effects
+        // are never merged, so only the newest end takes them and the others are left empty.
+        let mut close = |ends: &[Type], entries: &[Type], side| {
+            ends.iter().enumerate().try_for_each(|(index, end)| {
+                let empty = kind == RowKind::Effects && index + 1 != ends.len();
+                self.bind_end(kind, end, if empty { &[] } else { entries }, side, new_bindings)
+            })
+        };
         match (a_open.is_empty(), b_open.is_empty()) {
-            (false, true) if a_leftover.is_empty() => {
-                return a_open.iter().try_for_each(|end| self.bind_end(kind, end, &b_leftover, sides.0, new_bindings));
-            },
-            (true, false) if b_leftover.is_empty() => {
-                return b_open.iter().try_for_each(|end| self.bind_end(kind, end, &a_leftover, sides.1, new_bindings));
-            },
+            (false, true) if a_leftover.is_empty() => return close(&a_open, &b_leftover, sides.0),
+            (true, false) if b_leftover.is_empty() => return close(&b_open, &a_leftover, sides.1),
             _ => (),
         }
 
@@ -437,8 +455,9 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             (Some(a_end), Some(b_end)) => {
                 // Each end absorbs what the other side has that it lacks, sharing a fresh end
                 let fresh = self.next_variable(kind.variable_kind());
-                a_leftover.push(fresh.clone());
-                b_leftover.push(fresh);
+                let (a_tail, b_tail) = shared_tails(a_end, b_end, fresh);
+                a_leftover.push(a_tail);
+                b_leftover.push(b_tail);
                 self.bind_end(kind, a_end, &b_leftover, sides.0, new_bindings)?;
                 self.bind_end(kind, b_end, &a_leftover, sides.1, new_bindings)
             },
@@ -538,7 +557,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     fn effect_bounds_of(&self, id: TypeVariableId, new_bindings: &TypeBindings) -> Vec<Type> {
         let mut entries = Vec::new();
         let mut bounds = Vec::new();
-        for (bounded, bound) in &self.effect_bounds {
+        for (bounded, own_bounds) in &self.effect_bounds {
             let end = Type::Variable(*bounded);
             let bounds_id = *bounded == id || {
                 entries.clear();
@@ -546,7 +565,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 entries.contains(&Type::Variable(id))
             };
             if bounds_id {
-                bounds.push(bound.clone());
+                bounds.extend(own_bounds.iter().cloned());
             }
         }
         bounds

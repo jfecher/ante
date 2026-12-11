@@ -228,33 +228,50 @@ impl Plan {
     }
 }
 
-/// The type of the function a capability holds for an operation, given the type of the handler
-/// case for it. A case `fn op_args.. resume [env] -> result` becomes
-/// `fn op_args.. [Pointer] -> op_result`, where the pointer is to whatever the lowered case needs.
-pub(crate) fn operation_type(case_type: &Type) -> Type {
-    let (_, parameters, return_type) = split_case_type(case_type);
-    Type::from(FunctionType { parameters, environment: Type::POINTER, return_type })
-}
-
 pub(super) fn case_function(case_type: &Type) -> &'static FunctionType {
     let TypeKind::Function(function) = case_type.kind() else { unreachable!("a handler case is a function") };
     function
 }
 
-/// The type of the resume a handler case of the given type takes
-pub(super) fn resume_signature(case_type: &Type) -> &'static FunctionType {
-    let resume = case_function(case_type).parameters.last().expect("a handler case takes `resume`");
-    let TypeKind::Function(resume) = resume.kind() else { unreachable!("`resume` is a function") };
-    resume
+/// The parts of the type `fn arguments.. resume [evidence] [environment] -> result` of a handler
+/// case. A case takes evidence if the body of its handle runs in a coroutine, since whoever resumes
+/// the body decides the capabilities the case goes on with.
+pub(super) struct CaseSignature {
+    pub(super) function: &'static FunctionType,
+    /// The index of resume among the parameters, which follows the operation's arguments
+    pub(super) resume_index: usize,
+    pub(super) resume: &'static FunctionType,
+    pub(super) evidence: Option<Type>,
 }
 
-/// Splits the type `fn arguments.. resume [environment] -> result` of a handler case into the
-/// whole function type, the operation's arguments, and its result
-pub(super) fn split_case_type(case_type: &Type) -> (&'static FunctionType, Vec<Type>, Type) {
-    let function = case_function(case_type);
-    let arguments = &function.parameters[..function.parameters.len() - 1];
-    let result = resume_signature(case_type).parameters.first().cloned().unwrap_or(Type::UNIT);
-    (function, arguments.to_vec(), result)
+impl CaseSignature {
+    pub(super) fn new(case_type: &Type, resume_use: ResumeUse) -> Self {
+        let function = case_function(case_type);
+        let evidence = resume_use.in_coroutine().then(|| *function.parameters.last().unwrap());
+        let resume_index = function.parameters.len() - 1 - evidence.is_some() as usize;
+        let TypeKind::Function(resume) = function.parameters[resume_index].kind() else {
+            unreachable!("`resume` is a function")
+        };
+        Self { function, resume_index, resume, evidence }
+    }
+
+    /// The types of the operation's arguments
+    pub(super) fn arguments(&self) -> &'static [Type] {
+        &self.function.parameters[..self.resume_index]
+    }
+
+    /// The type of the operation's result, which resume is called with
+    pub(super) fn operation_result(&self) -> Type {
+        self.resume.parameters.first().cloned().unwrap_or(Type::UNIT)
+    }
+
+    /// The type of the function a capability holds for the operation, which is
+    /// `fn arguments.. [Pointer] -> operation_result`. The pointer is to whatever the lowered case
+    /// needs.
+    pub(super) fn operation_type(&self) -> Type {
+        let (parameters, return_type) = (self.arguments().to_vec(), self.operation_result());
+        Type::from(FunctionType { parameters, environment: Type::POINTER, return_type })
+    }
 }
 
 impl Program {
@@ -346,7 +363,7 @@ impl Program {
                 .unwrap_or_else(|| panic!("a case of a `handle` in `{}` is not a known function", definition.name));
             let info = context.cases.get(known.id).expect("a case of a `handle` is a handler case");
             let case_type = self.definitions[&known.id].typ.substitute_optional(known.generics.as_deref());
-            let operation_type = operation_type(&case_type);
+            let operation_type = CaseSignature::new(&case_type, info.resume_use).operation_type();
             Case {
                 id: known.id,
                 info,
@@ -576,12 +593,13 @@ pub(super) struct Context<'a> {
 }
 
 impl Context<'_> {
-    /// A `fn (state: Pointer) -> Unit` which does nothing, used as the code dropping a resume
-    /// which owns nothing
+    /// A `fn (state: Pointer) (evidence: Pointer) -> Unit` which does nothing, used as the code
+    /// dropping a resume which owns nothing
     fn unowned_resume_drop(&mut self) -> DefinitionId {
         *self.unowned_resume_drop.get_or_insert_with(|| {
+            let parameters = vec![Type::POINTER, Type::POINTER];
             let (mut drop, _) =
-                new_definition("drop_unowned_resume", 0, vec![Type::POINTER], Type::NO_CLOSURE_ENV, Type::UNIT);
+                new_definition("drop_unowned_resume", 0, parameters, Type::NO_CLOSURE_ENV, Type::UNIT);
             drop.body = drop.push(Expr::Jump { cont: ContId::RETURN, arguments: vec![Value::Unit] });
             let id = drop.id;
             self.new_definitions.push(drop);
@@ -817,6 +835,15 @@ impl Definition {
     fn lower_case(&mut self, shape: CaseShape, unowned_resume_drop: Option<DefinitionId>) -> Option<Definition> {
         let mut bindings = Vec::new();
         let (record, record_type) = self.take_record(&mut bindings);
+        // The code performing the operation passes no evidence. A case of a handle whose body runs
+        // in a coroutine finds it in the coroutine's state, which its record holds.
+        let signature = self.case_signature();
+        if signature.evidence.is_some() {
+            let evidence = self.parameters.remove(signature.resume_index);
+            let state = load_field(self, &mut bindings, record, &record_type, record::HANDLE_FRAME, Type::POINTER);
+            let cell = coroutine::cell(self, &mut bindings, state);
+            bindings.push(Binding::Let(evidence, Prim::EvidenceInto(cell)));
+        }
         let mut never_called = None;
         for expr in self.reachable_exprs() {
             let Expr::Let { var, value: Prim::ReifyResume, rest } = self.exprs[expr] else { continue };
@@ -857,8 +884,16 @@ impl Definition {
     /// running the given bindings
     fn finish_as_operation(&mut self, bindings: Vec<Binding>) {
         self.body = self.prepend(bindings, self.body);
-        self.typ = operation_type(&self.typ);
+        self.typ = self.case_signature().operation_type();
         self.kind = DefinitionKind::Function;
+    }
+
+    /// The signature of this handler case
+    pub(super) fn case_signature(&self) -> CaseSignature {
+        let DefinitionKind::HandlerCase(resume_use) = self.kind else {
+            unreachable!("`{}` is not a handler case", self.name)
+        };
+        CaseSignature::new(&self.typ, resume_use)
     }
 
     /// Splits this handler case at each resume. It becomes the function its capability holds

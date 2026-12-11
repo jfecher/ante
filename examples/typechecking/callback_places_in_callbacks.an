@@ -1,0 +1,49 @@
+// A callback which itself takes a callback binds the places of that callback's parameters as
+// well. Nothing outside of the two function types may come to refer to those places.
+
+keeps (_g: fn (fn (ref I32) -> r) -> Unit): Unit = ()
+
+each (f: fn (ref I32) -> Unit can Print): Unit can Print =
+    x = 3
+    f (ref x)
+
+twice (g: fn (fn (ref I32) -> Unit can Print) -> Unit can Print): Unit can Print =
+    g fn r -> println r.*
+
+// `r` would be a reference which only lives for a call of `f`
+escapes (): Unit =
+    keeps fn (_f: fn (ref I32) -> ref I32) -> ()
+
+// Each call of `f` is given a place of its own
+separate_calls (): Unit can Print =
+    twice fn f ->
+        var a = 1
+        var b = 2
+        f (ref a)
+        a += 1
+        f (ref b)
+        b += 1
+        f (ref a)
+
+annotated (): Unit can Print =
+    g = fn (f: fn (ref I32) -> Unit can Print) ->
+        var a = 1
+        f (ref a)
+        a += 1
+        f (ref a)
+    g fn r -> println r.*
+    each fn r -> println r.*
+
+main () = ()
+
+// args: --check --no-color
+// expected exit status: 1
+
+// expected stderr:
+// examples/typechecking/callback_places_in_callbacks.an:15:14
+// 14 | escapes (): Unit =
+//    |     // error: Type annotation fn (ref '_ I32) -> ref '_ I32 does not match the inferred type fn (ref '_ I32) -> _ is pure
+// 15 |     keeps fn (_f: fn (ref I32) -> ref I32) -> ()
+//    |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+// 
+// Found 1 error and 0 warnings

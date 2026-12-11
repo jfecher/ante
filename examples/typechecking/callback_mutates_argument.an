@@ -1,0 +1,58 @@
+import Std.Collections.Vec.module, type, impl
+
+apply (x: mut Vec I32) (f: fn (mut Vec I32) -> Unit can e): Unit can e =
+    f x
+
+// TODO: This should compile. The callback mutates the vector it is given, so e should be
+// Mutate 'v here. It is rejected because e cannot mention the place the callback's type binds.
+mutates (): Unit can Fail, Panic =
+    var v = Vec.of [1, 2, 3]
+    first = get v 0
+    apply (mut v) fn w -> push w 4
+
+// TODO: This should be rejected only because first may be invalidated by the push
+dangles (): Unit can Fail, Panic, Print =
+    var v = Vec.of [1, 2, 3]
+    first = get v 0
+    apply (mut v) fn w -> push w 4
+    println first
+
+// args: --check --no-color
+// expected exit status: 1
+
+// expected stderr:
+// examples/typechecking/callback_mutates_argument.an:10:5
+//  9 |     var v = Vec.of [1, 2, 3]
+//    |     // warning: `first` is never used
+//    |     // note: Prefix the name with `_` to silence this warning
+// 10 |     first = get v 0
+//    |     ^^^^^
+// 11 |     apply (mut v) fn w -> push w 4
+// 
+// examples/typechecking/callback_mutates_argument.an:11:5
+// 10 |     first = get v 0
+//    |     // error: This can perform Mutate '_, Panic but only Panic, Fail is allowed here
+// 11 |     apply (mut v) fn w -> push w 4
+//    |     ^^^^^
+// 
+// examples/typechecking/callback_mutates_argument.an:11:19
+// 10 |     first = get v 0
+//    |     // error: This is called with references which only live for each call, but they may outlive it here
+// 11 |     apply (mut v) fn w -> push w 4
+//    |                   ^^^^^^^^^^^^^^^^
+// 
+// examples/typechecking/callback_mutates_argument.an:17:5
+// 16 |     first = get v 0
+//    |     // error: This can perform Mutate '_, Panic but only Print, Panic, Fail is allowed here
+// 17 |     apply (mut v) fn w -> push w 4
+//    |     ^^^^^
+// 18 |     println first
+// 
+// examples/typechecking/callback_mutates_argument.an:17:19
+// 16 |     first = get v 0
+//    |     // error: This is called with references which only live for each call, but they may outlive it here
+// 17 |     apply (mut v) fn w -> push w 4
+//    |                   ^^^^^^^^^^^^^^^^
+// 18 |     println first
+// 
+// Found 4 errors and 1 warning

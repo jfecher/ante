@@ -90,10 +90,10 @@ enum BuiltinImpl {
     DropNothing,
     /// Drops a function by dropping its environment. The type here is the environment's type.
     DropEnvironment(Type),
-    /// Drops a handler's resume without calling it
-    DropResume,
-    /// Drops the environment of a handler's resume
-    DropResumeEnvironment,
+    /// Drops a handler's resume without calling it. The type here is the effects of resuming.
+    DropResume(Type),
+    /// Drops the environment of a handler's resume. The type here is the effects of resuming.
+    DropResumeEnvironment(Type),
 }
 
 #[derive(Default, Clone)]
@@ -251,7 +251,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             if missing {
                 let value = self.delay_find_implicit_value(&parameter.typ, index, function, call);
                 implicits_added.push(Some(value));
-                new_expected.push(ParameterType::implicit(self.expr_types[&value].clone()));
+                new_expected.push(parameter.clone());
             } else {
                 implicits_added.push(None);
                 new_expected.push(expected_params.next().expect("aligned by missing_implicits"));
@@ -645,8 +645,9 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         &mut self, target_type: &Type, parameter_index: usize, function: ExprId, call: Option<ExprId>,
     ) -> ExprId {
         let location = function.locate(self);
-        let typ = target_type.clone();
-        let fresh_id = self.push_expr(cst::Expr::Error, typ, location);
+        let fresh_id = self.push_expr(cst::Expr::Error, target_type.clone(), location);
+        let opened = self.open_binder(target_type, fresh_id);
+        self.expr_types.insert(fresh_id, opened);
         let delayed = DelayedImplicit::new(function, fresh_id, parameter_index);
 
         if let Some(call_expr) = call
@@ -1202,7 +1203,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// or not. Returns false if there were none.
     fn decide_once(&mut self, typ: &Type) -> bool {
         let mut undecided = Vec::new();
-        typ.for_each_subterm(&self.bindings, &mut |typ, bindings| {
+        typ.for_each_subterm_under_binders(&self.bindings, &mut |typ, bindings| {
             if let Type::Function(function) = typ
                 && let Type::Variable(id) = function.once.follow(bindings)
             {
@@ -1225,16 +1226,13 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// For number literals without a type yet, which would otherwise unify with every impl:
     /// - `Drop t e`, since whichever number type it is given is `Copy` and owns nothing
     fn builtin_impl(&mut self, target: &Type, locator: ExprId, in_scope: &[NameId]) -> Option<BuiltinImpl> {
-        let is_resume = |this: &mut Self, subject: &Type| {
-            matches!(this.follow_type(subject), Type::Function(function)
-                if function.environment.is_resume_env(&this.bindings))
-        };
         let (is_copy, subject) = self.copy_or_drop_subject(target)?;
         if subject.is_resume_env(&self.bindings) {
-            return (!is_copy).then_some(BuiltinImpl::DropResumeEnvironment);
+            let effects = subject.resume_env_effects(&self.bindings).filter(|_| !is_copy);
+            return effects.map(BuiltinImpl::DropResumeEnvironment);
         }
-        if !is_copy && is_resume(self, &subject) {
-            return Some(BuiltinImpl::DropResume);
+        if !is_copy && let Some(effects) = subject.resume_effects(&self.bindings) {
+            return Some(BuiltinImpl::DropResume(effects));
         }
         if !is_copy && self.is_unresolved_literal(&subject) {
             return Some(BuiltinImpl::DropNothing);
@@ -1244,12 +1242,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         if !is_copy && self.is_trivially_copy_environment_pair(&subject) {
             return Some(BuiltinImpl::DropNothing);
         }
-        let Type::Function(function) = self.follow_type(&subject).clone() else { return None };
+        let environment = subject.as_function(&self.bindings)?.environment.clone();
         match (is_copy, self.type_is_copy_in(&subject, locator.locate(self), in_scope)) {
             (true, true) => Some(BuiltinImpl::Copy),
             (true, false) => None,
             (false, true) => Some(BuiltinImpl::DropNothing),
-            (false, false) => Some(BuiltinImpl::DropEnvironment(function.environment.clone())),
+            (false, false) => Some(BuiltinImpl::DropEnvironment(environment)),
         }
     }
 
@@ -1305,16 +1303,25 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     ) -> Result<(), ImplicitError> {
         let destination = implicit.destination;
         let location = destination.locate(self);
-        let Some(impl_index) = self.trait_definition(&target).map(|definition| definition.impl_generic_index()) else {
-            return Err(ImplicitError::NotFound(target));
-        };
+        let Some(definition) = self.trait_definition(&target) else { return Err(ImplicitError::NotFound(target)) };
+        let impl_index = definition.impl_generic_index();
+
+        // Dropping resume abandons the rest of the handled computation, which drops what it holds
+        // and so may perform anything resuming does
+        if let BuiltinImpl::DropResume(effects) | BuiltinImpl::DropResumeEnvironment(effects) = &builtin {
+            let effect_index = definition.effect_generics().iter().position(|is_effect| is_effect);
+            let dropping = effect_index.and_then(|index| target.with_arg(index, effects.clone()));
+            if dropping.is_none_or(|dropping| self.subtype_widening(&dropping, &target, type_bindings).is_err()) {
+                return Err(ImplicitError::NotFound(target));
+            }
+        }
 
         let without_impl_data = |builtin| (Type::UNIT, cst::Expr::Literal(cst::Literal::Unit), builtin);
         let (impl_data, expr, builtin) = match builtin {
             BuiltinImpl::Copy => without_impl_data(BuiltinDictionary::Copy),
             BuiltinImpl::DropNothing => without_impl_data(BuiltinDictionary::DropNothing),
-            BuiltinImpl::DropResume => without_impl_data(BuiltinDictionary::DropResume),
-            BuiltinImpl::DropResumeEnvironment => without_impl_data(BuiltinDictionary::DropResumeEnvironment),
+            BuiltinImpl::DropResume(_) => without_impl_data(BuiltinDictionary::DropResume),
+            BuiltinImpl::DropResumeEnvironment(_) => without_impl_data(BuiltinDictionary::DropResumeEnvironment),
             BuiltinImpl::DropEnvironment(environment) => {
                 // The same trait but for the function's environment, with an impl we have yet to find
                 let environment =

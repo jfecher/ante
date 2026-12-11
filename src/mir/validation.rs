@@ -163,7 +163,7 @@ impl Checker<'_> {
         self.check(!self.program.types.is_zero_sized(typ), || format!("the zero-sized type `{typ}` was not erased"));
         match typ.kind() {
             TypeKind::Primitive(_) | TypeKind::U32(_) => (),
-            TypeKind::Generic(_) | TypeKind::Union(_) | TypeKind::Evidence(_) => {
+            TypeKind::Generic(_) | TypeKind::Union(_) | TypeKind::Evidence(_) | TypeKind::Capabilities(_) => {
                 self.fail(format!("`{typ}` was not lowered"))
             },
             TypeKind::Tuple(fields) => fields.iter().for_each(|field| self.check_type(field)),
@@ -392,7 +392,11 @@ impl Checker<'_> {
             Prim::PackClosure { .. } | Prim::ClosureEnvironment(_) => {
                 self.fail(format!("the closure {var:?} was not lowered"))
             },
-            Prim::LookupEvidence { .. } | Prim::RestEvidence { .. } | Prim::MakeEvidence(_) => {
+            Prim::LookupEvidence { .. }
+            | Prim::RestEvidence { .. }
+            | Prim::MakeEvidence(_)
+            | Prim::ReadCapabilities(_)
+            | Prim::EvidenceInto(_) => {
                 self.fail(format!("the evidence {var:?} was not lowered"))
             },
             Prim::Instantiate(..) | Prim::SizeOf(_) | Prim::ArrayLen(_) => {

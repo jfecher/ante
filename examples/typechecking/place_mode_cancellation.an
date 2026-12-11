@@ -1,0 +1,53 @@
+bump (x: mut I32): Unit can Mutate 'x =
+    x += 1
+
+as_ref (x: mut 'x I32): ref 'x I32 = x
+
+same (_: ref 'a I32) (_: ref 'a I32): Unit = ()
+
+// The place of a callback's reference may be given as mut while its Mutate names the place alone
+apply (x: ref 'x I32) (f: fn (ref 'x I32) -> Unit can Mutate 'x): Unit can Mutate 'x =
+    f x
+
+forwards (n: mut 'y I32): Unit can Mutate 'y =
+    apply n bump
+
+// An imm reference can't become one which may be mutable
+upgrade (x: imm 'x I32): ref 'x I32 = x
+
+main () =
+    var n = 0
+    apply (mut n) bump
+    apply (mut n) fn r -> r += 1
+
+    // Passing r as mut makes its place mutable, and as_ref returns that same place
+    f = fn (r: ref I32) ->
+        s = as_ref r
+        same r s
+    f (mut n)
+    f (imm n)
+
+    g = fn (r: ref I32) ->
+        var s = r
+        bump r
+        s := as_ref r
+        t = if true then r else as_ref r
+        same s t
+    g (mut n)
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/place_mode_cancellation.an:16:39
+// 15 | // An imm reference can't become one which may be mutable
+//    | // error: The body of this function has type imm 'x I32 but it is expected to return ref 'x I32
+// 16 | upgrade (x: imm 'x I32): ref 'x I32 = x
+//    |                                       ^
+// 
+// examples/typechecking/place_mode_cancellation.an:28:8
+// 27 |     f (mut n)
+// 28 |     f (imm n)	// error: Argument 1 has type imm 'n I32 but mut 'n I32 was expected
+//    |        ^^^^^
+// 
+// Found 2 errors and 0 warnings
+

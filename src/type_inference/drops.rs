@@ -213,11 +213,11 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     pub(super) fn missing_drop(&self, dropped: &Dropped, suggestions: Vec<ImportSuggestion>) -> Diagnostic {
         let name = self.dropped_name(dropped);
         let typ = self.type_to_string(&dropped.typ);
-        let is_function = matches!(self.follow_type(&dropped.typ), Type::Function(_));
+        let is_function = dropped.typ.as_function(&self.bindings).is_some();
         Diagnostic::MissingDrop { name, typ, is_function, location: dropped.location.clone(), suggestions }
     }
 
-    /// Build a call to `Drop.drop` with `value`, which is already type checked, and `dictionary`,
+    /// Build a call to `Drop.drop` with `value` and `dictionary`,
     /// the `Drop` impl inference already found for it. Since there is nothing left to infer, we
     /// give the call its type as we build it. Returns the call and the effects it performs.
     fn dictionary_drop_call(&mut self, value: ExprId, dictionary: ExprId, location: Location) -> (ExprId, Type) {
@@ -230,9 +230,10 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
         let mut method = method.as_ref().clone();
         let dictionary_type = method.parameters.pop().expect("a trait method takes its dictionary").typ;
-        let (dictionary_actual, value_type) = (self.expr_types[&dictionary].clone(), self.expr_types[&value].clone());
+        let dictionary_actual = self.expr_types[&dictionary].clone();
         self.unify(&dictionary_type, &dictionary_actual, TypeErrorKind::General, location.clone());
-        self.unify(&method.parameters[0].typ, &value_type, TypeErrorKind::General, location.clone());
+        let parameter = self.open_binder(&method.parameters[0].typ, value);
+        self.check_expr(value, &parameter, TypeErrorKind::General);
 
         let (return_type, effects) = (method.return_type.clone(), method.effects.clone());
         self.trait_member_access(function, dictionary, path, member.index, Type::Function(Shared::new(method)));
@@ -668,7 +669,7 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         self.balancing_in_place = false;
         self.dropping_on_abort = was_dropping_on_abort;
         // The body and branches of a handle may not mention what they now drop, so they capture it
-        let handle_lambdas = lambdas.iter().filter(|lambda| self.tc.item.handle_lambdas.contains(lambda));
+        let handle_lambdas = lambdas.iter().filter(|lambda| self.tc.item.handle_lambdas.contains_key(lambda));
         for handle_lambda in handle_lambdas.copied().collect::<Vec<_>>() {
             for drop in &drops {
                 self.tc.capture_for_drop(handle_lambda, *drop);
@@ -874,11 +875,8 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     pub(super) fn infer_called_once(&mut self, lambda: &cst::Lambda) {
         for parameter in &lambda.parameters {
             let Some(name) = self.tc.definition_name(parameter.pattern) else { continue };
-            let Some(Type::Function(function)) = self.tc.name_types.get(&name).map(|typ| self.tc.follow_type(typ))
-            else {
-                continue;
-            };
-            let once = function.once.clone();
+            let function = self.tc.name_types.get(&name).and_then(|typ| typ.as_function(&self.tc.bindings));
+            let Some(once) = function.map(|function| function.once.clone()) else { continue };
             if matches!(self.tc.follow_type(&once), Type::Variable(_)) {
                 let calls_once = self.most_calls(lambda.body, name) == 1;
                 self.tc.bind_if_unbound(&once, if calls_once { Type::ONCE } else { Type::MANY });
@@ -1055,7 +1053,6 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
             }
             return None;
         };
-        self.tc.check_expr(value, &dropped.typ, TypeErrorKind::General);
         let (drop, effects) = self.tc.dictionary_drop_call(value, dictionary, dropped.location.clone());
         self.check_drop_effects(effects, dropped).then_some(drop)
     }

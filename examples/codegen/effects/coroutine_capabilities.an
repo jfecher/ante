@@ -1,0 +1,154 @@
+import Std.Mem.forget
+
+// A handler branch keeps the handlers it was run with after it calls or drops resume.
+// The body of a handle within a resumed body uses the handlers of whoever resumed that body.
+
+effect Yield =
+    yield: fn I32 -> Unit
+    tick: fn Unit -> Unit
+
+effect Emit =
+    emit: fn I32 -> Unit
+
+effect Pause =
+    pause: fn Unit -> Unit
+
+effect Log =
+    log: fn String -> Unit
+
+type Gen k (e: effect) =
+   | Done
+   | Next I32 (once fn Unit [k] -> Gen k e can e)
+
+steps (gen: Gen k e): Unit can Print, e =
+    match gen
+    | Gen.Done -> println "done"
+    | Gen.Next x k ->
+        println "yielded ${x}"
+        steps (k ())
+
+ticks (n: I32): Unit can Yield, Log =
+    log "body start"
+    tick ()
+    log "after tick"
+    if n > 1 then yield n
+    log "body end"
+
+// The branch resumes under a handler of its own, which is gone once that handle returns
+resumes_under_handler (): Unit can Log, Print =
+    gen = move handle
+            ticks 2
+            Gen.Done
+        | yield x -> Gen.Next x resume
+        | tick () ->
+            log "before resume"
+            r = handle resume ()
+                | log message ->
+                    println "inner log: ${message}"
+                    resume ()
+            log "after resume"
+            r
+    steps gen
+
+// The body finishes within the call of resume, which frees what resume pointed to
+resumes_to_the_end (n: I32): Unit can Log, Print =
+    gen = move handle
+            ticks n
+            Gen.Done
+        | yield x -> Gen.Next x resume
+        | tick () ->
+            r = resume ()
+            log "after resume"
+            r
+    steps gen
+
+drops_resume (): Unit can Log, Print =
+    gen = move handle
+            ticks 1
+            Gen.Done
+        | yield x -> Gen.Next x resume
+        | tick () ->
+            drop resume
+            log "after drop"
+            Gen.Done
+    steps gen
+
+inner_body (): Unit can Emit, Pause, Log =
+    log "inner 1"
+    emit 1
+    log "inner 2"
+    emit 2
+    log "inner 3"
+
+// The inner handle is suspended along with the body it is in
+outer_body (): Unit can Emit, Log =
+    log "outer 1"
+    paused = handle
+            inner_body ()
+            Gen.Done
+        | pause () -> Gen.Next 0 resume
+    forget paused
+    log "outer 2"
+
+nested () =
+    move handle
+        outer_body ()
+        Gen.Done
+    | emit x -> Gen.Next x resume
+
+// The handler the generator starts under has returned by the time it is stepped
+starts_nested () =
+    var count = 100
+    handle nested ()
+    | log message ->
+        count += 1
+        println "start ${count}: ${message}"
+        resume ()
+
+main () =
+    handle
+        resumes_under_handler ()
+        resumes_to_the_end 1
+        resumes_to_the_end 2
+        drops_resume ()
+    | log message ->
+        println "outer log: ${message}"
+        resume ()
+
+    gen = starts_nested ()
+    handle steps gen
+    | log message ->
+        println "step: ${message}"
+        resume ()
+
+// args: --delete-binary
+// expected stdout:
+// outer log: body start
+// outer log: before resume
+// inner log: after tick
+// outer log: after resume
+// yielded 2
+// outer log: body end
+// done
+// outer log: body start
+// outer log: after tick
+// outer log: body end
+// outer log: after resume
+// done
+// outer log: body start
+// outer log: after tick
+// outer log: after resume
+// yielded 2
+// outer log: body end
+// done
+// outer log: body start
+// outer log: after drop
+// done
+// start 101: outer 1
+// start 102: inner 1
+// yielded 1
+// step: inner 2
+// yielded 2
+// step: inner 3
+// step: outer 2
+// done

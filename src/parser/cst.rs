@@ -767,6 +767,19 @@ impl Expr {
     }
 }
 
+impl Expr {
+    /// The operands of an expression which evaluates each of them in order and only uses them once
+    /// the last is evaluated. Each is held while those after it are evaluated.
+    pub fn held_operands(&self) -> Option<Vec<ExprId>> {
+        match self {
+            Expr::Call(call) => Some(call.arguments.iter().map(|argument| argument.expr).collect()),
+            Expr::Constructor(constructor) => Some(constructor.fields.iter().map(|(_, field)| *field).collect()),
+            Expr::ArrayLiteral(elements) => Some(elements.clone()),
+            _ => None,
+        }
+    }
+}
+
 impl Lambda {
     /// Creates a plain `fn parameters -> body` lambda
     pub fn new(parameters: Vec<Parameter>, body: ExprId) -> Lambda {
@@ -1029,19 +1042,6 @@ pub struct Quoted {
 pub struct Declaration {
     pub name: NameId,
     pub typ: Type,
-    /// Only meaningful for an operation of an effect
-    pub resume: ResumeKind,
-}
-
-/// What a handler of an effect operation may do with the resume it is given. This is declared
-/// on the operation, as in `once yield: fn a -> Unit`, so that code performing the operation can
-/// be checked and compiled without knowing its handler.
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Hash, Clone, Copy)]
-pub enum ResumeKind {
-    /// The handler may only call resume, at most once and directly in its branch
-    Scoped,
-    /// The resume is a value which may be stored or captured, and is called at most once
-    Once,
 }
 
 pub type Generics = Vec<GenericParam>;

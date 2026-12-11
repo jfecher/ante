@@ -232,10 +232,6 @@ pub enum Diagnostic {
     ParserComplexImplItemName {
         location: Location,
     },
-    /// A once marker in front of a declaration which is not an effect operation
-    ParserOnceOutsideEffect {
-        location: Location,
-    },
     /// A keyword written where a name was expected, as in `handle = open path`
     ParserKeywordAsName {
         keyword: Token,
@@ -440,6 +436,9 @@ pub enum Diagnostic {
     AmbiguousElidedPlace {
         location: Location,
     },
+    CallPlaceEscapes {
+        location: Location,
+    },
     FreeVarsInTypeConstructor {
         location: Location,
     },
@@ -486,22 +485,16 @@ pub enum Diagnostic {
         location: Location,
         declared_at: Location,
     },
-    /// A resume leaves the function or handle whose handlers the code it resumes relies on
-    ResumeOutlivesHandlers {
+    /// A reference an effect operation lends its handler branch leaves the branch
+    EscapingLentReference {
         location: Location,
-        handle: Location,
+        operation: Location,
     },
     /// A resume outlives a local which the body or a branch of its handle refers to
     ResumeOutlivesCapture {
         name: String,
         location: Location,
         declared_at: Location,
-    },
-    /// The resume of an operation without a once marker is used other than by calling it directly
-    /// in its handler branch
-    ResumeUsedAsValue {
-        operation: String,
-        location: Location,
     },
 }
 
@@ -670,9 +663,6 @@ impl Diagnostic {
             },
             Diagnostic::ParserComplexImplItemName { location: _ } => {
                 "Impl item names should only be a single identifier".to_string()
-            },
-            Diagnostic::ParserOnceOutsideEffect { location: _ } => {
-                format!("Only an operation of an effect can be declared {}", color_keyword("once"))
             },
             Diagnostic::ParserKeywordAsName { keyword, location: _ } => {
                 let keyword = color_keyword(&keyword.to_string());
@@ -1069,6 +1059,9 @@ impl Diagnostic {
                 )
             },
             Diagnostic::AmbiguousElidedPlace { location: _ } => "Place annotation required here".to_string(),
+            Diagnostic::CallPlaceEscapes { location: _ } => {
+                "This is called with references which only live for each call, but they may outlive it here".to_string()
+            },
             Diagnostic::FreeVarsInTypeConstructor { location: _ } => {
                 "Internal compiler error: there are free variables in this type constructor".to_string()
             },
@@ -1117,19 +1110,6 @@ impl Diagnostic {
                     "This operator looks like it is in the {kind}, but it is actually part of the outer expression. Use parentheses to avoid confusion"
                 )
             },
-            Diagnostic::ResumeUsedAsValue { operation, location: _ } => {
-                format!(
-                    "{} can only be called directly in its handler branch unless {operation} is declared {}",
-                    color_keyword("resume"),
-                    color_keyword("once"),
-                )
-            },
-            Diagnostic::ResumeOutlivesHandlers { .. } => {
-                format!(
-                    "This holds a {} which would outlive the handlers of the effects it resumes into",
-                    color_keyword("resume"),
-                )
-            },
             Diagnostic::ResumeOutlivesCapture { name, .. } => {
                 format!(
                     "This holds a {} which would outlive {}, which its {} captures",
@@ -1137,6 +1117,10 @@ impl Diagnostic {
                     color_name(name),
                     color_keyword("handle"),
                 )
+            },
+            Diagnostic::EscapingLentReference { .. } => {
+                "This reference is lent by the code performing the operation, so it can't leave the handler branch"
+                    .to_string()
             },
             Diagnostic::EscapingReference { name, location: _, declared_at: _ } => {
                 if let Some(name) = name {
@@ -1155,7 +1139,6 @@ impl Diagnostic {
             | Diagnostic::LexerWarning { location, .. }
             | Diagnostic::ParserExpected { location, .. }
             | Diagnostic::ParserComplexImplItemName { location, .. }
-            | Diagnostic::ParserOnceOutsideEffect { location, .. }
             | Diagnostic::ParserKeywordAsName { location, .. }
             | Diagnostic::ParserMutDefinition { location }
             | Diagnostic::ExpectedPathForImport { location }
@@ -1237,6 +1220,7 @@ impl Diagnostic {
             | Diagnostic::ImplParameterNotCopy { location, .. }
             | Diagnostic::CannotWidenDictionaryEffects { location, .. }
             | Diagnostic::AmbiguousElidedPlace { location, .. }
+            | Diagnostic::CallPlaceEscapes { location, .. }
             | Diagnostic::FreeVarsInTypeConstructor { location, .. }
             | Diagnostic::EffectOperationMustBeFunction { location, .. }
             | Diagnostic::EffectOperationWithEffectClause { location, .. }
@@ -1247,10 +1231,9 @@ impl Diagnostic {
             | Diagnostic::AssignThroughImmutableReference { location, .. }
             | Diagnostic::MutableReferenceToImmutable { location, .. }
             | Diagnostic::ConfusingOperatorAfterBody { operator_location: location, .. }
-            | Diagnostic::ResumeUsedAsValue { location, .. }
-            | Diagnostic::ResumeOutlivesHandlers { location, .. }
             | Diagnostic::ResumeOutlivesCapture { location, .. }
-            | Diagnostic::EscapingReference { location, .. } => location,
+            | Diagnostic::EscapingReference { location, .. }
+            | Diagnostic::EscapingLentReference { location, .. } => location,
         }
     }
 
@@ -1336,15 +1319,6 @@ impl Diagnostic {
             Diagnostic::DuplicateField { first_location, .. } => {
                 Some((first_location, "Originally used here".to_string()))
             },
-            Diagnostic::ResumeOutlivesHandlers { handle, .. } => {
-                let note = format!(
-                    "this {} performs other effects, so its {} has to stay within the function or {} handling them",
-                    color_keyword("handle"),
-                    color_keyword("resume"),
-                    color_keyword("handle"),
-                );
-                Some((handle, note))
-            },
             Diagnostic::ResumeOutlivesCapture { name, declared_at, .. } => {
                 let note = format!(
                     "{} is only valid until the end of this scope, and resuming runs code which refers to it",
@@ -1359,6 +1333,9 @@ impl Diagnostic {
                     "this value is only valid until the end of this scope".to_string()
                 };
                 Some((declared_at, message))
+            },
+            Diagnostic::EscapingLentReference { operation, .. } => {
+                Some((operation, format!("lent by this operation until {} is called", color_keyword("resume"))))
             },
             Diagnostic::ImplParameterNotCopy { typ: _, location } => {
                 Some((location, "This restriction is temporary!".to_string()))

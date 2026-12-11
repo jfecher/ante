@@ -1,0 +1,82 @@
+import Std.Mem.forget
+
+// A resume can't be adapted to another effect row, so it can only be used where its own is expected
+
+effect Yield =
+    yield: fn I32 -> Unit
+
+effect Log =
+    log: fn String -> Unit
+
+effect Note =
+    note: fn String -> Unit
+
+type Gen k (e: effect) =
+   | Done
+   | Next I32 (once fn Unit [k] -> Gen k e can e)
+
+impl drop_gen {Drop k d}: Drop (Gen k e) d with
+    drop gen =
+        match gen
+        | Gen.Done -> ()
+        | Gen.Next _ k -> drop k
+
+counts (n: I32): Unit can Yield, Log, Note =
+    log "counting ${n}"
+    yield n
+    note "finished"
+
+counter (n: I32) =
+    move handle
+        counts n
+        Gen.Done
+    | yield x -> Gen.Next x resume
+
+only_log (f: once fn Unit [env] -> a can Log): a can Log = f ()
+
+all_three (f: once fn Unit [env] -> a can Log, Note, Print): a can Log, Note, Print = f ()
+
+log_and_note (f: once fn Unit [env] -> a can Log, Note): a can Log, Note = f ()
+
+// Resuming performs Note, which `only_log` has no handler to give it
+called_with_fewer (): Unit can Print, Log, Note =
+    match counter 1
+    | Gen.Done -> println "done"
+    | Gen.Next _ k -> forget (only_log k)
+
+// Dropping the resume unwinds the body, which may perform Note as well
+dropped_with_fewer (): Unit can Print, Log, Note =
+    match counter 1
+    | Gen.Done -> println "done"
+    | Gen.Next _ k -> only_log fn () -> drop k
+
+// The row of `counter` is open, so its resume takes whatever else it is called with
+called_with_more (): Unit can Print, Log, Note =
+    match counter 1
+    | Gen.Done -> println "done"
+    | Gen.Next _ k -> forget (all_three k)
+
+matching (): Unit can Print, Log, Note =
+    match counter 1
+    | Gen.Done -> println "done"
+    | Gen.Next _ k -> drop (log_and_note k)
+
+main () = ()
+
+// args: --check --no-color
+// expected exit status: 1
+
+// expected stderr:
+// examples/typechecking/resume_row_mismatch.an:45:40
+// 44 |     | Gen.Done -> println "done"
+//    |     // error: Argument 1 can perform Note, Log but it is expected to perform Log
+// 45 |     | Gen.Next _ k -> forget (only_log k)
+//    |                                        ^
+// 
+// examples/typechecking/resume_row_mismatch.an:51:41
+// 50 |     | Gen.Done -> println "done"
+//    |     // error: This can perform Note, Log but only Log is allowed here
+// 51 |     | Gen.Next _ k -> only_log fn () -> drop k
+//    |                                         ^^^^
+// 
+// Found 2 errors and 0 warnings

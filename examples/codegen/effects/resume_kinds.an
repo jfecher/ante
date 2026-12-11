@@ -6,30 +6,30 @@ impl drop_tag: Drop Tag Print with
         println tag.id
 
 effect Flip =
-    once flip: fn Unit -> Bool
+    flip: fn Unit -> Bool
 
 effect Tick =
-    once tick: fn Unit -> I64
-    once note: fn I64 -> Unit
+    tick: fn Unit -> I64
+    note: fn I64 -> Unit
 
 effect Log =
-    once log: fn I64 -> Unit
+    log: fn I64 -> Unit
 
 effect Yield =
-    once yield: fn I64 -> Unit
+    yield: fn I64 -> Unit
 
 effect Use a =
-    once take: fn Unit -> a
+    take: fn Unit -> a
 
 effect Ask =
-    once ask: fn I64 -> I64
+    ask: fn I64 -> I64
 
 effect Query =
     query: fn I64 -> I64
 
 effect Mix =
     get: fn I64 -> I64
-    once coin: fn Unit -> Bool
+    coin: fn Unit -> Bool
 
 effect Stop =
     stop: fn I64 -> Unit

@@ -1,0 +1,89 @@
+import Std.Collections.Vec
+
+// Dropping a value may perform the handled effect, which suspends the body where the value is
+// dropped. The resume then holds whatever the body does at that point.
+
+effect Tick =
+    tick: fn Unit -> I32
+
+type Ticker = id: I32
+
+impl drop_ticker: Drop Ticker Tick with
+    drop _ =
+        _ = tick ()
+
+// `first` is still in use when the inner scope drops its Ticker
+local_held (): Unit can Print, Panic, Tick =
+    var v = Vec.of [1i32, 2, 3]
+    handle
+        first = Vec.get_unchecked (ref v) 0
+        if true then
+            _t = Ticker 1
+        println first
+    | tick () ->
+        Vec.push (mut v) 9
+        resume 0
+
+// A temporary is dropped at the end of its statement
+temporary_dropped (): Unit can Print, Panic, Tick =
+    var v = Vec.of [1i32, 2, 3]
+    handle
+        first = Vec.get_unchecked (ref v) 0
+        _ = (Ticker 1).id
+        println first
+    | tick () ->
+        Vec.push (mut v) 9
+        resume 0
+
+// The value of a block is held while its locals are dropped
+block_value_held (): Unit can Print, Panic, Tick =
+    var v = Vec.of [1i32, 2, 3]
+    handle
+        first =
+            _t = Ticker 1
+            Vec.get_unchecked (ref v) 0
+        println first
+    | tick () ->
+        Vec.push (mut v) 9
+        resume 0
+
+// Nothing refers to `v` yet when the Ticker is dropped
+nothing_held (): Unit can Print, Panic, Tick =
+    var v = Vec.of [1i32, 2, 3]
+    handle
+        if true then
+            _t = Ticker 1
+        first = Vec.get_unchecked (ref v) 0
+        println first
+    | tick () ->
+        Vec.push (mut v) 9
+        resume 0
+
+main () = ()
+
+// args: --check --no-color
+// expected exit status: 1
+
+// expected stderr:
+// examples/typechecking/drop_suspends_handle_body.an:25:9
+// 23 |     | tick () ->
+// 24 |         Vec.push (mut v) 9	// note: resume may be invalidated by this mutation
+//    |         ------------------
+// 25 |         resume 0	// error: resume may have been invalidated by an earlier mutation
+//    |         ^^^^^^
+// 
+// examples/typechecking/drop_suspends_handle_body.an:36:9
+// 34 |     | tick () ->
+// 35 |         Vec.push (mut v) 9	// note: resume may be invalidated by this mutation
+//    |         ------------------
+// 36 |         resume 0	// error: resume may have been invalidated by an earlier mutation
+//    |         ^^^^^^
+// 
+// examples/typechecking/drop_suspends_handle_body.an:48:9
+// 46 |     | tick () ->
+// 47 |         Vec.push (mut v) 9	// note: resume may be invalidated by this mutation
+//    |         ------------------
+// 48 |         resume 0	// error: resume may have been invalidated by an earlier mutation
+//    |         ^^^^^^
+// 
+// Found 3 errors and 0 warnings

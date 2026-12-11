@@ -1,0 +1,23 @@
+import Std.Mem.forget
+
+type Holder = f: fn I32 -> I32
+
+replace (f: mut 'f (fn I32 -> I32)): I32 can Mutate 'f =
+    f := fn x -> x * 10
+    2
+
+main () =
+    // A callee held in a variable is read once its arguments are evaluated
+    var f = fn (x: I32) -> x + 1
+    println (f (replace (mut f)))
+
+    // So is one held in a field
+    var holder = Holder (fn x -> x + 1)
+    println (holder.f (replace (mut holder.f)))
+    forget holder
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 20
+// 20
+

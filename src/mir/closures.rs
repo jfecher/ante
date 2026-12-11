@@ -158,7 +158,7 @@ fn rewrite_value_type(typ: &Type) -> Type {
         TypeKind::Primitive(PrimitiveType::NoClosureEnv) => Type::UNIT,
         // A named type's body is rewritten on its own
         TypeKind::Primitive(_) | TypeKind::Generic(_) | TypeKind::U32(_) | TypeKind::Named(_) => *typ,
-        TypeKind::Evidence(_) => unreachable!("evidence is lowered before closures"),
+        TypeKind::Evidence(_) | TypeKind::Capabilities(_) => unreachable!("evidence is lowered before closures"),
         TypeKind::Apply(..) => unreachable!("type constructors are applied by monomorphization"),
         TypeKind::Function(function) => {
             let signature = rewrite_signature(typ);

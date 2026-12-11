@@ -45,7 +45,7 @@ pub(super) fn for_each_generic(named: &TypeTable, typ: &Type, layout_only: bool,
     let mut visit = |typ: &Type| for_each_generic(named, typ, layout_only, f);
     match typ.kind() {
         TypeKind::Generic(generic) => f(generic.0),
-        TypeKind::Primitive(_) | TypeKind::U32(_) | TypeKind::Evidence(_) => (),
+        TypeKind::Primitive(_) | TypeKind::U32(_) | TypeKind::Evidence(_) | TypeKind::Capabilities(_) => (),
         TypeKind::Tuple(fields) | TypeKind::Union(fields) => fields.iter().for_each(visit),
         TypeKind::Array { length, element } => {
             visit(length);
@@ -154,7 +154,7 @@ impl<'a> Types<'a> {
                     .clone();
                 Type::named(id, name, Vec::new())
             },
-            TypeKind::Evidence(_) => panic!("existentialization: evidence is lowered to tuples beforehand"),
+            TypeKind::Evidence(_) | TypeKind::Capabilities(_) => panic!("existentialization: evidence is lowered to tuples beforehand"),
             TypeKind::Generic(_) | TypeKind::Apply(..) => {
                 panic!("existentialization: cannot lower the dynamic type `{typ}`")
             },

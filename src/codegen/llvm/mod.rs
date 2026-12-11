@@ -740,7 +740,7 @@ impl<'ctx> ModuleContext<'ctx> {
             },
             mir::TypeKind::U32(_) => self.llvm.struct_type(&[], false).into(),
             mir::TypeKind::Generic(_) => self.llvm.ptr_type(AddressSpace::default()).into(),
-            mir::TypeKind::Evidence(_) => unreachable!("evidence is lowered before codegen"),
+            mir::TypeKind::Evidence(_) | mir::TypeKind::Capabilities(_) => unreachable!("evidence is lowered before codegen"),
             mir::TypeKind::Named(named) => self.named_struct_type(named.id, &named.name, typ).into(),
             mir::TypeKind::Apply(..) => unreachable!("type constructors are applied before codegen"),
         }
@@ -941,7 +941,11 @@ impl<'ctx> ModuleContext<'ctx> {
         Some(match prim {
             Prim::Binary(op, a, b) => self.codegen_binary(function, result_type, *op, a, b),
             Prim::Unary(op, value) => self.codegen_unary(result_type, *op, value),
-            Prim::LookupEvidence { .. } | Prim::RestEvidence { .. } | Prim::MakeEvidence(_) => {
+            Prim::LookupEvidence { .. }
+            | Prim::RestEvidence { .. }
+            | Prim::MakeEvidence(_)
+            | Prim::ReadCapabilities(_)
+            | Prim::EvidenceInto(_) => {
                 unreachable!("evidence remaining in LLVM codegen")
             },
             Prim::PackClosure { .. } | Prim::ClosureEnvironment(_) => {

@@ -2,7 +2,7 @@ import Std.Collections.Deque.push_back, empty
 import Std.Mem.forget
 
 effect Yield =
-    once yield: fn Unit -> Unit
+    yield: fn Unit -> Unit
 
 type Kept k =
    | Nothing
@@ -13,24 +13,7 @@ finish (kept: Kept k): Unit =
     | Nothing -> ()
     | Later k -> finish (k ())
 
-prints (): Unit can Yield, Print =
-    yield ()
-    println "resumed"
-
-// The handled code prints, so resume may not leave this function, which a parameter outlives
-stores_in_parameter queue =
-    handle prints ()
-    | yield () -> push_back queue resume
-
-store (slot: mut 's (Maybe t)) (value: t) {Drop t d}: Unit can Mutate 's, d =
-    slot := Maybe.Some value
-
-// Resuming runs the branch again, which refers to the parameter `slot` itself
-stores_capture_in_parameter slot =
-    handle yield ()
-    | yield () -> store slot resume
-
-// Nothing here performs an effect, but the body reads `n` after it is resumed
+// The body reads `n` after it is resumed
 returns_capture (n: Bool) =
     handle
         yield ()
@@ -54,6 +37,14 @@ keeps_capture (n: Bool): Unit =
             if n then Kept.Nothing else Kept.Nothing
         | yield () -> Kept.Later resume
     finish kept
+
+// Resume may outlive the function in a parameter, since whoever resumes it gives it the
+// handlers for what it prints
+stores_in_parameter queue =
+    handle
+        yield ()
+        println "resumed"
+    | yield () -> push_back queue resume
 
 // Both resumes go in one queue, so their handles share the queue's places. The second still
 // captures `y`, which the queue outlives
@@ -79,53 +70,36 @@ main () = ()
 // args: --check --no-color
 // expected exit status: 1
 // expected stderr:
-// examples/typechecking/resume_escapes.an:22:12
-// 21 | stores_in_parameter queue =
-//    |     // error: This holds a resume which would outlive the handlers of the effects it resumes into
-//    |     // note: this handle performs other effects, so its resume has to stay within the function or handle handling them
-// 22 |     handle prints ()
-//    |            ^^^^^^^^^
-// 23 |     | yield () -> push_back queue resume
-// 
-// examples/typechecking/resume_escapes.an:30:12
-// 29 | stores_capture_in_parameter slot =
-//    |     // error: This holds a resume which would outlive the handlers of the effects it resumes into
-//    |     // note: this handle performs other effects, so its resume has to stay within the function or handle handling them
-// 30 |     handle yield ()
-//    |            ^^^^^^^^
-// 31 |     | yield () -> store slot resume
-// 
-// examples/typechecking/resume_escapes.an:35:5
-// 33 | // Nothing here performs an effect, but the body reads `n` after it is resumed
+// examples/typechecking/resume_escapes.an:18:5
+// 16 | // The body reads `n` after it is resumed
 //    | // note: n is only valid until the end of this scope, and resuming runs code which refers to it
-// 34 | returns_capture (n: Bool) =
+// 17 | returns_capture (n: Bool) =
 //    |                  -
-// 35 |     handle	// error: This holds a resume which would outlive n, which its handle captures
+// 18 |     handle	// error: This holds a resume which would outlive n, which its handle captures
 //    |     ^^^^^^
-// 36 |         yield ()
+// 19 |         yield ()
 // 
-// examples/typechecking/resume_escapes.an:43:9
-// 41 |     kept = if true then
+// examples/typechecking/resume_escapes.an:26:9
+// 24 |     kept = if true then
 //    |         // note: m is only valid until the end of this scope, and resuming runs code which refers to it
-// 42 |         m = true
+// 25 |         m = true
 //    |         -
 //    |         // error: This holds a resume which would outlive m, which its handle captures
-// 43 |         handle
+// 26 |         handle
 //    |         ^^^^^^
-// 44 |             yield ()
+// 27 |             yield ()
 // 
-// examples/typechecking/resume_escapes.an:74:31
-// 68 |     if true then
+// examples/typechecking/resume_escapes.an:65:31
+// 59 |     if true then
 //    |         // note: y is only valid until the end of this scope, and resuming runs code which refers to it
-// 69 |         y = true
+// 60 |         y = true
 //    |         -
-// 70 |         k = handle
+// 61 |         k = handle
 // .. | 
-// 73 |             | yield () -> Kept.Later resume
+// 64 |             | yield () -> Kept.Later resume
 //    |         // error: This holds a resume which would outlive y, which its handle captures
-// 74 |         push_back (mut queue) k
+// 65 |         push_back (mut queue) k
 //    |                               ^
-// 75 |     forget queue
+// 66 |     forget queue
 // 
-// Found 5 errors and 0 warnings
-
+// Found 3 errors and 0 warnings

@@ -189,7 +189,7 @@ impl TypeChecker<'_, '_> {
 
     /// True if the given name holds a Copy reference a closure can copy in. A var is excluded since
     /// the closure must see later assignments to it.
-    fn is_copied_reference(&mut self, name: NameId) -> bool {
+    pub(super) fn is_copied_reference(&mut self, name: NameId) -> bool {
         let typ = self.name_types[&name].clone();
         typ.reference_element(&self.bindings).is_some()
             && !self.current_extended_context().is_mutable_name(name)

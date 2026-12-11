@@ -167,7 +167,7 @@ split_str (s: String) (separator: String) = move fn () can Emit String ->
 ///
 /// Shorthand for `s.split '\n'`
 #pub
-lines (s: String) = move fn () can Emit String ->
+lines (s: String) =
     split s '\n'
 
 /// Returns a substring into the given string. The given

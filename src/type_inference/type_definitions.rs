@@ -276,6 +276,9 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                         let location = cst_operation_type.location.clone();
                         self.compiler.accumulate(Diagnostic::EffectOperationWithEffectClause { location });
                     }
+                    // The resumed value may refer to anything the code resuming has, so a reference
+                    // in it has to name a place of the effect for the handled code to be held to it
+                    Self::reject_implicit_places(&function.return_type, self.compiler);
                     operation_type = self.set_effect_on_function_type(operation_type, effect);
                 },
                 _ => {

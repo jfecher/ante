@@ -121,8 +121,8 @@ main () =
 // drop 10
 // 1
 // drop 10
-// after
 // drop 2
+// after
 // 2
 // take 3
 // drop 3
@@ -145,8 +145,8 @@ main () =
 // drop 50
 // 7
 // drop 51
-// drop 50
 // drop 6
+// drop 50
 // 1
 // drop 60
 // drop 61
@@ -155,8 +155,8 @@ main () =
 // drop 7
 // drop 8
 // 9
-// drop 10
 // drop 9
+// drop 10
 // 10
 // take 11
 // drop 11

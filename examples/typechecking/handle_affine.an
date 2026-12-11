@@ -43,11 +43,18 @@ impl drop_resource: Drop Resource pure with
 //    |                 ^
 // 14 |         resume ()
 // 
+// examples/typechecking/handle_affine.an:14:9
+// 12 |         consume x
+// 13 |         consume r	// note: r was previously moved here
+//    |                 -
+// 14 |         resume ()	// error: This reference may refer to r which has already been moved
+//    |         ^^^^^^
+// 
 // examples/typechecking/handle_affine.an:29:7
 // 28 |     handle consume r
 //    |     // warning: This handles Emit Unit but the handled expression never performs it
 // 29 |     | emit () -> resume ()
 //    |       ^^^^
 // 
-// Found 1 error and 1 warning
+// Found 2 errors and 1 warning
 

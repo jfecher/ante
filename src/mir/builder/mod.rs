@@ -207,9 +207,10 @@ struct ImplContext<'a> {
 /// may land in
 type UnwindBlockKey = (DefinitionId, Vec<ExprId>, Vec<Value>);
 
-/// The key of [crate::name_resolution::builtin::Builtin::NonLocalReturn] in evidence
-fn non_local_return_key() -> EffectKey {
-    EffectKey { effect: crate::mir::types::EffectName::NonLocalReturn, args: Vec::new() }
+/// The key in evidence of [crate::name_resolution::builtin::Builtin::NonLocalReturn] for returning
+/// a value of the given type
+fn non_local_return_key(returned: Type) -> EffectKey {
+    EffectKey { effect: crate::mir::types::EffectName::NonLocalReturn, args: vec![returned] }
 }
 
 /// What a lambda is built as
@@ -291,7 +292,11 @@ struct Context<'local, Db> {
 
     /// Cache of methods already built for each [BuiltinDictionary]. These are keyed on the method
     /// type, impl data type, and number of generics in scope since each combination needs its own method.
-    builtin_methods: FxHashMap<(std::mem::Discriminant<BuiltinDictionary>, Type, Type, u32), DefinitionId>,
+    builtin_methods: FxHashMap<(std::mem::Discriminant<BuiltinDictionary>, Type, Type, Option<Type>, u32), DefinitionId>,
+
+    /// The type returned to each [cst::ReturnPoint] whose body is being built. Unlike the scope,
+    /// this is kept across the lambdas within the body, whose returns go to the innermost point.
+    returned_types: Vec<Type>,
 
     /// Every local captured by reference in some closure. This is computed lazily the first time
     /// a local is bound.
@@ -331,6 +336,7 @@ impl<'local, Db> Context<'local, Db> {
             global_variables: FxHashMap::default(),
             scope: Scope::default(),
             builtin_methods: Default::default(),
+            returned_types: Vec::new(),
             reference_captures: Default::default(),
             current_block: BlockId::ENTRY,
             current_function: None,
@@ -586,7 +592,7 @@ where
             cst::Expr::Definition(definition) => self.definition(definition, false),
             cst::Expr::MemberAccess(member_access) => self.member_access(member_access, expr),
             cst::Expr::Call(call) => self.call(call, expr),
-            cst::Expr::Lambda(lambda) => self.lambda(lambda, None, None, expr, false, LambdaKind::Closure),
+            cst::Expr::Lambda(lambda) => self.lambda(lambda, None, None, expr, false, LambdaKind::Closure, None),
             cst::Expr::If(if_) => self.if_(if_, expr),
             cst::Expr::Match(_) => self.match_(expr),
             cst::Expr::Is(_) => unreachable!("Expr::Is should be desugared during GetItem"),
@@ -766,7 +772,7 @@ where
         let value = match &self.context()[definition.rhs] {
             cst::Expr::Lambda(lambda) => {
                 let name = self.try_find_name(definition.pattern).map(|(name, _)| name);
-                self.lambda(lambda, name_id, name, definition.rhs, is_global, LambdaKind::Closure)
+                self.lambda(lambda, name_id, name, definition.rhs, is_global, LambdaKind::Closure, None)
             },
             _ => self.expression(definition.rhs),
         };
@@ -839,11 +845,10 @@ where
             return self.emit_effect_op_call(call.function, op_index, arguments, result_type, diverges, id);
         }
 
-        let callee = match self.direct_extern_callee(call.function) {
-            Some(function) => (function, None, None),
-            None => self.callee(call.function),
-        };
+        // A callee held elsewhere is read as it is called, so the arguments may still assign to it
+        let callee = (!self.is_place(call.function)).then(|| self.callee_or_extern(call.function));
         let arguments = mapvec(&call.arguments, |arg| self.expression(arg.expr));
+        let callee = callee.unwrap_or_else(|| self.callee_or_extern(call.function));
 
         // Check if an argument diverged
         if self.is_terminated() {
@@ -874,7 +879,8 @@ where
         let result = self.call_value(function, arguments, result_type);
 
         // A callee can only reach a handler case which exits through a capability it was given.
-        // A resume is given none, since what it resumes already holds those of its handle.
+        // Resuming runs the rest of the handled code, which can also reach one through the
+        // capabilities of its handle.
         let resume = self.current_function.as_ref().and_then(|function| function.resume);
         let resumes = resume.is_some_and(|(resume, _)| function == Value::Var(resume)) && {
             let effects = self.callee_effects(callee_expr);
@@ -970,9 +976,14 @@ where
         let landing = self.push_block_no_params();
         self.scope.return_points.push((frame, landing));
         // The point shadows the one around it, if any, which its landing returns to
-        let around = self.replace_non_local_return(Some(frame));
+        let record = self.push(Prim::MakeTuple(vec![frame]), types::non_local_return_record());
+        let capability = self.push(Prim::StackAlloc { value: record, immutable: true }, Type::POINTER);
+        let key = non_local_return_key(returned_type);
+        let around = self.replace_capability(key.clone(), Some(capability));
+        self.returned_types.push(returned_type);
         let value = self.expression(point.body);
-        self.replace_non_local_return(around);
+        self.returned_types.pop();
+        self.replace_capability(key, around);
         self.scope.return_points.pop();
         let end = self.push_block(vec![self.expr_type(expr)]);
         self.terminate_block(Terminator::jump(end, value));
@@ -992,7 +1003,10 @@ where
         if !non_local {
             return self.terminate_block(Terminator::Return(value));
         }
-        let frame = self.capability(&non_local_return_key());
+        let returned = *self.returned_types.last().expect("a non-local return is within a return point");
+        let capability = self.capability(&non_local_return_key(returned));
+        let record = self.push(Prim::Unary(UnaryOp::Deref, capability), types::non_local_return_record());
+        let frame = self.push(Prim::IndexTuple { tuple: record, index: 0 }, Type::POINTER);
         self.push(Prim::Store { pointer: frame, value }, Type::UNIT);
         match self.scope.return_points.last() {
             Some((_, landing)) => self.terminate_block(Terminator::Jump(*landing, None)),
@@ -1000,16 +1014,34 @@ where
         }
     }
 
-    /// Makes the frame the capability of [crate::name_resolution::builtin::Builtin::NonLocalReturn]
-    /// in scope, or removes it if there is none. Returns the previous one.
-    fn replace_non_local_return(&mut self, frame: Option<Value>) -> Option<Value> {
-        let key = non_local_return_key();
+    /// Makes the capability in scope for the given key the given one, or removes it if there is
+    /// none. Returns the previous one.
+    fn replace_capability(&mut self, key: EffectKey, capability: Option<Value>) -> Option<Value> {
         let capabilities = &mut self.scope.capabilities;
         let previous = capabilities.iter().position(|(existing, _)| *existing == key).map(|i| capabilities.remove(i).1);
-        if let Some(frame) = frame {
-            capabilities.push((key, frame));
+        if let Some(capability) = capability {
+            capabilities.push((key, capability));
         }
         previous
+    }
+
+    /// True if `expr` is a variable or a chain of fields of one. Evaluating one only reads the value
+    /// held there.
+    fn is_place(&self, expr: ExprId) -> bool {
+        match &self.context()[expr] {
+            cst::Expr::Variable(_) => true,
+            cst::Expr::TypeAnnotation(annotation) => self.is_place(annotation.lhs),
+            cst::Expr::MemberAccess(access) => self.is_place(access.object),
+            _ => false,
+        }
+    }
+
+    /// Evaluate a callee which may be an extern function called directly
+    fn callee_or_extern(&mut self, callee: ExprId) -> (Value, Option<Value>, Option<TCType>) {
+        match self.direct_extern_callee(callee) {
+            Some(function) => (function, None, None),
+            None => self.callee(callee),
+        }
     }
 
     /// Evaluate a callee, returning it along with the reference to its impl data it must be called
@@ -1135,7 +1167,8 @@ where
             let slot = evidence::slot_index(evidence::entries(&this.type_of_value(&evidence)), key.effect, 0)
                 .unwrap_or_else(|| panic!("effect operation: `{evidence:?}` holds no {key}"));
             let capability = this.lookup_slot(evidence, slot);
-            let method = this.index_capability_method(capability, op_index);
+            let record_type = this.convert_context().effect_capability_tuple_type_of(&effect);
+            let method = this.index_capability_method(capability, record_type, op_index);
             let result = this.push_call(Callee::Closure(method), params[..surface_count].to_vec(), return_type);
             this.terminate_block(Terminator::Return(result));
         });
@@ -1148,16 +1181,16 @@ where
         row.effects().next().unwrap_or_else(|| panic!("effect operation has an empty row")).clone()
     }
 
-    /// Returns the capability stored in slot `index` of the given evidence value
+    /// Returns the pointer to the capability in slot `index` of the given evidence value
     fn lookup_slot(&mut self, evidence: Value, index: usize) -> Value {
         let evidence_type = self.type_of_value(&evidence);
         let entries = evidence::entries(&evidence_type);
-        let EvidenceEntry::Capability { key, capability } = &entries[index] else {
+        let EvidenceEntry::Capability { key, .. } = &entries[index] else {
             panic!("lookup_slot: slot {index} of `{evidence:?}` is a row generic")
         };
         let prefix = evidence::prefix(entries, index);
         let lookup = Prim::LookupEvidence { evidence, key: key.clone(), prefix };
-        self.push(lookup, *capability)
+        self.push(lookup, Type::POINTER)
     }
 
     /// Returns the evidence for the row generic in slot `index` of the given evidence value
@@ -1360,11 +1393,21 @@ where
         };
         let impl_data_type = self.type_of_value(&impl_data);
 
+        // A dropped resume needs capabilities for everything resuming performs
+        let resume_effects = match builtin {
+            BuiltinDictionary::DropResume | BuiltinDictionary::DropResumeEnvironment => {
+                Some(self.dropped_resume_effects(expr))
+            },
+            _ => None,
+        };
+        let resume_evidence = resume_effects.as_ref().map(|effects| self.convert_context().evidence_type(effects));
+
         let name = Arc::new("builtin_method".to_string());
         let generics_count = self.generics_in_scope.len() as u32;
 
-        // The method depends on its own type and the impl data's type, so we cache one for each
-        let key = (std::mem::discriminant(&builtin), method_type, impl_data_type, generics_count);
+        // The method depends on its own type, the impl data's type and the effects of a dropped
+        // resume, so we cache one for each
+        let key = (std::mem::discriminant(&builtin), method_type, impl_data_type, resume_evidence, generics_count);
         if let Some(id) = self.builtin_methods.get(&key).copied() {
             let method = self.instantiate_in_scope(id, name, method_type);
             return self.push(Prim::MakeTuple(vec![method, impl_data]), target);
@@ -1386,10 +1429,18 @@ where
                         BuiltinDictionary::DropResume => this.push(Prim::ClosureEnvironment(params[1]), Type::POINTER),
                         _ => params[1],
                     };
+                    // The rest of the handled computation drops what it holds with the capabilities
+                    // of whoever drops resume. These may be for a wider row than resuming needs.
+                    if let Some(evidence) = params.get(2) {
+                        this.use_own_evidence(*evidence);
+                    }
+                    let evidence = this.build_evidence(resume_effects.as_ref().unwrap());
+                    let evidence = this.push(Prim::StackAlloc { value: evidence, immutable: true }, Type::POINTER);
+
                     // What resume points to starts with the code which abandons it
-                    let drop_type = Type::function(vec![Type::POINTER], Type::UNIT);
+                    let drop_type = Type::function(vec![Type::POINTER, Type::POINTER], Type::UNIT);
                     let drop = this.push(Prim::Unary(UnaryOp::Deref, environment), drop_type);
-                    this.push_call(Callee::Function(drop), vec![environment], Type::UNIT)
+                    this.push_call(Callee::Function(drop), vec![environment, evidence], Type::UNIT)
                 },
                 BuiltinDictionary::DropEnvironment(_) => {
                     let TypeKind::Function(function) = &parameters[1].kind() else {
@@ -1598,6 +1649,17 @@ where
             .unwrap_or_else(|| panic!("no capability for {key} in scope at this call site"))
     }
 
+    /// The effects of resuming the resume, or the resume environment, which the `Drop` dictionary
+    /// `dictionary` drops
+    fn dropped_resume_effects(&self, dictionary: ExprId) -> TCType {
+        let bindings = &self.types.bindings;
+        let TCType::Application(_, args) = self.types.result.maps.expr_types[&dictionary].follow(bindings) else {
+            unreachable!("a `Drop` dictionary has a trait type")
+        };
+        let effects = args[0].resume_effects(bindings).or_else(|| args[0].resume_env_effects(bindings));
+        effects.expect("only a resume or its environment is dropped this way")
+    }
+
     /// The effect the handler named `handler_name` discharges
     fn handled_effect(&self, handler_name: NameId) -> TCType {
         let h_tc_type = self.types.result.maps.name_types[&handler_name].follow_all(&self.types.bindings);
@@ -1644,9 +1706,10 @@ where
         })
     }
 
-    /// Extracts the `op_index`'th method out of a capability/dictionary tuple value.
-    fn index_capability_method(&mut self, cap_value: Value, op_index: u32) -> Value {
-        let cap_type = self.unfold(&self.type_of_value(&cap_value));
+    /// Extracts the `op_index`'th operation out of the capability record `capability` points to
+    fn index_capability_method(&mut self, capability: Value, record_type: Type, op_index: u32) -> Value {
+        let cap_value = self.push(Prim::Unary(UnaryOp::Deref, capability), record_type);
+        let cap_type = self.unfold(&record_type);
         let method_type = match &cap_type.kind() {
             TypeKind::Tuple(fields) => fields.get(op_index as usize).cloned().unwrap_or_else(|| {
                 panic!("ability method call: cap tuple has no slot {op_index} (cap_type = {cap_type})")
@@ -1660,10 +1723,10 @@ where
 
     /// Emits the `IndexTuple cap op_index` and closure call of an effect operation call
     fn emit_indexed_method_call(
-        &mut self, cap_value: Value, op_index: u32, arguments: Vec<Value>, result_type: Type, diverges: bool,
-        site: Option<ExprId>,
+        &mut self, capability: Value, record_type: Type, op_index: u32, arguments: Vec<Value>, result_type: Type,
+        diverges: bool, site: Option<ExprId>,
     ) -> Value {
-        let method = self.index_capability_method(cap_value, op_index);
+        let method = self.index_capability_method(capability, record_type, op_index);
         let value = self.call_value(method, arguments, result_type);
         // The case handling the operation may exit rather than resume us
         self.check_unwinding(site);
@@ -1678,8 +1741,9 @@ where
         site: ExprId,
     ) -> Value {
         let effect = self.effect_of_operation(&self.types.result.maps.expr_types[&callee_expr]);
-        let cap_value = self.capability_of(&effect);
-        self.emit_indexed_method_call(cap_value, op_index, arguments, result_type, diverges, Some(site))
+        let capability = self.capability_of(&effect);
+        let record_type = self.convert_context().effect_capability_tuple_type_of(&effect);
+        self.emit_indexed_method_call(capability, record_type, op_index, arguments, result_type, diverges, Some(site))
     }
 
     /// If `path` resolves to an effect operation declaration, return its [DefinitionId] and
@@ -1825,22 +1889,25 @@ where
         definition_id
     }
 
+    /// Build a lambda. The body and cases of a handle capture capabilities in their environment
+    /// unless the body runs in a coroutine. Whoever resumes it then gives them the capabilities to
+    /// use, as for any other closure. These are for `evidence_row`, which is everything the handle
+    /// performs.
     fn lambda(
         &mut self, lambda: &cst::Lambda, name_id: Option<NameId>, name: Option<Name>, expr: ExprId, is_global: bool,
-        kind: LambdaKind,
+        kind: LambdaKind, evidence_row: Option<&TCType>,
     ) -> Value {
         let name = name.unwrap_or_else(|| Arc::new("lambda".to_string()));
-        // The body and cases of a handle capture capabilities in their environment instead of
-        // taking evidence
-        let takes_evidence = kind == LambdaKind::Closure;
-        let signature = self.lambda_signature(expr, lambda, takes_evidence);
-        let LambdaSignature { effects, parameter_types, evidence_type, function_type: full_type } = signature;
-
+        let takes_evidence = kind == LambdaKind::Closure || evidence_row.is_some();
+        // Only a closure's environment is a chain of pairs, as its type says
+        let nested = kind == LambdaKind::Closure;
         let handled = match kind {
             LambdaKind::HandleBody(name) => Some((name, self.handled_effect(name))),
             _ => None,
         };
         let handled_key = handled.as_ref().map(|(_, effect)| self.convert_context().effect_key(effect));
+        let signature = self.lambda_signature(expr, lambda, takes_evidence, evidence_row);
+        let LambdaSignature { effects, parameter_types, evidence_type, function_type: full_type } = signature;
         let needed_capabilities =
             if takes_evidence { Vec::new() } else { self.needed_capabilities(&effects, handled_key.as_ref()) };
 
@@ -1896,6 +1963,14 @@ where
                 this.current_function().resume = Some((*resume, resume_use));
             }
             this.bind_parameters(&lambda.parameters, &parameters);
+            // The handled capability comes first so that a capability for the same effect in the
+            // evidence does not hide it
+            if let (Some((handler_name, _)), Some(key), Some(capability)) = (handled, handled_key, capability) {
+                this.scope.local_variables.insert(handler_name, capability);
+                // Evidence refers to each capability rather than holding a copy of it
+                let slot = this.push(Prim::StackAlloc { value: capability, immutable: true }, Type::POINTER);
+                this.scope.capabilities.push((key, slot));
+            }
             if takes_evidence {
                 this.bind_own_evidence(evidence_type);
             }
@@ -1907,18 +1982,13 @@ where
                 environment = Some(env);
                 let free_vars = free_vars.into_iter().flatten().copied().collect::<Vec<_>>().into_iter();
                 let evidence = forwarded_evidence_type.as_ref();
-                this.unpack_closure_environment(free_vars, &needed_capabilities, evidence, env, takes_evidence);
+                this.unpack_closure_environment(free_vars, &needed_capabilities, evidence, env, nested);
 
                 // Variables captured by reference are pointers to the original variable
                 this.scope.slot_locals.extend(by_reference.iter().copied());
                 for var in &copied_slots {
                     this.give_slot(*var);
                 }
-            }
-
-            if let (Some((handler_name, _)), Some(key), Some(capability)) = (handled, handled_key, capability) {
-                this.scope.local_variables.insert(handler_name, capability);
-                this.scope.capabilities.push((key, capability));
             }
 
             // Bind the self-reference so recursive calls within the body can resolve to Origin::Local.
@@ -1950,7 +2020,7 @@ where
             let TypeKind::Function(function) = full_type.kind() else { unreachable!("a lambda has a function type") };
             let environment = function.environment;
             let environment =
-                self.pack_closure_environment(expr, &free_vars, &captured_values, takes_evidence, environment);
+                self.pack_closure_environment(expr, &free_vars, &captured_values, nested, environment);
             value = self.push(Prim::PackClosure { function: value, environment }, full_type);
         }
         value
@@ -2317,7 +2387,7 @@ where
             TypeKind::Union(_) => unreachable!("Cannot match on a raw union type"),
             TypeKind::Function(_) => unreachable!("Cannot match on a function type"),
             TypeKind::Generic(_) => unreachable!("Cannot match on a generic type"),
-            TypeKind::Evidence(_) => unreachable!("Cannot match on evidence"),
+            TypeKind::Evidence(_) | TypeKind::Capabilities(_) => unreachable!("Cannot match on evidence"),
             TypeKind::Array { .. } => unreachable!("Cannot match on an array type"),
             TypeKind::U32(_) => unreachable!("Cannot match on a type-level integer"),
             TypeKind::Named(_) => unreachable!("the matched layout is unfolded"),
@@ -2395,22 +2465,24 @@ where
     fn handle(&mut self, handle: &cst::Handle, expr: ExprId) -> Value {
         let result_type = self.expr_type(expr);
 
+        // One branch using resume as a value puts the body in a coroutine, which decides how every
+        // case of this handle is compiled
+        let context = self.context();
+        let is_value = |pattern: &cst::HandlePattern| context.resume_is_value(pattern.resume_name);
+        let in_coroutine = handle.cases.iter().any(|(pattern, _)| is_value(pattern));
+        // The body and cases then take the capabilities for everything the handle performs
+        let effects = in_coroutine.then(|| self.types.result.maps.handle_effects[&handle.expression].clone());
+
         // The parser wraps the handled expression in `fn () -> <body>`. Built as a
         // [LambdaKind::HandleBody], it takes the capability as its first parameter.
         let body = match &self.context()[handle.expression] {
             cst::Expr::Lambda(body_lambda) => {
                 let body_lambda = body_lambda.clone();
                 let kind = LambdaKind::HandleBody(handle.handler_name);
-                self.lambda(&body_lambda, None, None, handle.expression, false, kind)
+                self.lambda(&body_lambda, None, None, handle.expression, false, kind, effects.as_ref())
             },
             _ => unreachable!("handle.expression should be a Lambda after parsing"),
         };
-
-        // One branch using resume as a value puts the body in a coroutine, which decides how every
-        // case of this handle is compiled
-        let context = self.context();
-        let is_value = |pattern: &cst::HandlePattern| context.resume_is_value(pattern.resume_name);
-        let in_coroutine = handle.cases.iter().any(|(pattern, _)| is_value(pattern));
         let mut cases = mapvec(&handle.cases, |(pattern, branch)| {
             let (effect_op, op_index) =
                 self.try_resolve_effect_op(pattern.function).expect("Couldn't find effect op in Mir handle");
@@ -2422,7 +2494,8 @@ where
             let handler = match &self.context()[*branch] {
                 cst::Expr::Lambda(branch_lambda) => {
                     let branch_lambda = branch_lambda.clone();
-                    self.lambda(&branch_lambda, None, None, *branch, false, LambdaKind::HandlerCase(resume_use))
+                    let kind = LambdaKind::HandlerCase(resume_use);
+                    self.lambda(&branch_lambda, None, None, *branch, false, kind, effects.as_ref())
                 },
                 _ => unreachable!("handler branch should be a Lambda after parsing"),
             };
@@ -2439,7 +2512,12 @@ where
         };
         let capability = self.new_var(body_type.parameters[0]);
         let mut arguments = vec![Value::Var(capability)];
-        arguments.extend(body_type.parameters[1..].iter().map(|_| Value::Unit));
+        let units = body_type.parameters.len() - 1 - in_coroutine as usize;
+        arguments.extend(std::iter::repeat_n(Value::Unit, units));
+        // A body in a coroutine starts with the capabilities of the handle
+        if let Some(effects) = &effects {
+            arguments.push(self.build_evidence(effects));
+        }
         let callee = Callee::new(body, body_type.environment().is_some());
         let result = self.new_var(result_type);
         let handle = Step::Handle { handle: HandleStep { result, capability, callee, arguments, cases }, unwind: None };
@@ -2642,7 +2720,7 @@ where
             return;
         };
 
-        let signature = self.lambda_signature(definition.rhs, lambda, true);
+        let signature = self.lambda_signature(definition.rhs, lambda, true, None);
         self.new_definition(id, name, generic_count, signature.function_type, |this| {
             let values = this.bind_lambda_parameters(&lambda.parameters, &signature.parameter_types);
             this.bind_own_evidence(signature.evidence_type);
@@ -2696,7 +2774,7 @@ where
         let cst::Expr::Lambda(lambda) = &self.context()[expr] else {
             unreachable!("impl methods are lambdas after type inference")
         };
-        let signature = self.lambda_signature(expr, lambda, true);
+        let signature = self.lambda_signature(expr, lambda, true, None);
         let full_type = types::method_field_type(signature.function_type);
 
         // The method is generic over the generics in scope
@@ -2729,12 +2807,16 @@ where
     /// The signature of the lambda `lambda`, which is the expression `expr`. Its function type takes
     /// the evidence after its parameters if `with_evidence` is set. A handler branch's trailing
     /// `resume` parameter is a coroutine primitive: C-shaped, no evidence.
-    fn lambda_signature(&self, expr: ExprId, lambda: &cst::Lambda, with_evidence: bool) -> LambdaSignature {
+    /// The evidence a lambda takes, if `with_evidence` is set, is for `evidence_row` if given and
+    /// for its own row otherwise
+    fn lambda_signature(
+        &self, expr: ExprId, lambda: &cst::Lambda, with_evidence: bool, evidence_row: Option<&TCType>,
+    ) -> LambdaSignature {
         let tc_function_type = match self.types.result.maps.expr_types[&expr].follow(&self.types.bindings) {
             TCType::Function(tc_function_type) => tc_function_type,
             _ => unreachable!("Lambda does not have a function type"),
         };
-        let own_row = self.convert_context().split_row(&tc_function_type.effects);
+        let own_row = self.convert_context().split_row(evidence_row.unwrap_or(&tc_function_type.effects));
         let parameter_types = mapvec(&lambda.parameters, |parameter| {
             self.convert_type(&self.types.result.maps.pattern_types[&parameter.pattern], None)
         });
@@ -2777,6 +2859,12 @@ where
     /// Push the evidence parameter and register the capability of each effect it holds
     fn bind_own_evidence(&mut self, evidence_type: Type) {
         let evidence = self.push_parameter(evidence_type);
+        self.use_own_evidence(evidence);
+    }
+
+    /// Register the capability of each effect the given evidence holds, making it this function's own
+    fn use_own_evidence(&mut self, evidence: Value) {
+        let evidence_type = self.type_of_value(&evidence);
         for (index, entry) in evidence::entries(&evidence_type).iter().enumerate() {
             // A body can't distinguish between several slots for the same effect. The first is the
             // nearest handler, so that is the only one we register.

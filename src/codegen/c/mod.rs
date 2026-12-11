@@ -730,7 +730,7 @@ impl Builder<'_> {
             TypeKind::Array { length, element } => return self.write_cached_array_type(*typ, length, element),
             TypeKind::Function(_) => unreachable!("a function type weaves in the name it declares"),
             TypeKind::Generic(_) => unreachable!("Generic found in C codegen"),
-            TypeKind::Evidence(_) => unreachable!("evidence is lowered before codegen"),
+            TypeKind::Evidence(_) | TypeKind::Capabilities(_) => unreachable!("evidence is lowered before codegen"),
             TypeKind::Named(named) => return self.write_named_type(*typ, named),
             TypeKind::Apply(..) => unreachable!("type constructors are applied before codegen"),
         };

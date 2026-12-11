@@ -115,6 +115,11 @@ impl ForallGenerics {
     pub fn kinds(&self) -> &[Kind] {
         &self.kinds
     }
+
+    /// True if these are the places a function type binds for each call of it
+    pub fn binds_call_places(&self) -> bool {
+        self.generics.iter().all(|generic| matches!(generic, Generic::Bound(_)))
+    }
 }
 
 impl std::ops::Deref for ForallGenerics {
@@ -218,8 +223,14 @@ impl Type {
     pub const CHAR: Type = Type::Primitive(PrimitiveType::Char);
     pub const NEVER: Type = Type::Primitive(PrimitiveType::Never);
 
-    /// The effect of returning to a return point
+    /// The constructor of the effect of returning to a return point
     pub const NON_LOCAL_RETURN: Type = Type::UserDefined(Origin::Builtin(Builtin::NonLocalReturn));
+
+    /// Returning a value of the given type to a return point. The type keeps code which returns
+    /// one type from being resumed under a return point expecting another.
+    pub fn non_local_return(returned: Type) -> Type {
+        Type::Application(Shared::new(Type::NON_LOCAL_RETURN), Shared::new(vec![returned]))
+    }
 
     pub const I8: Type = Type::Primitive(PrimitiveType::Int(IntegerKind::I8));
     pub const I16: Type = Type::Primitive(PrimitiveType::Int(IntegerKind::I16));
@@ -572,7 +583,8 @@ impl Type {
                         bindings = Cow::Owned(new_bindings);
                     }
                 }
-                Some(typ.substitute_opt(&bindings, bindings_in_scope).unwrap_or_else(|| (**typ).clone()))
+                let typ = typ.substitute_opt(&bindings, bindings_in_scope)?;
+                Some(Type::Forall(generics.clone(), Shared::new(typ)))
             },
             Type::Tuple(elements) => {
                 let new_elements =
@@ -647,6 +659,16 @@ impl Type {
         match self {
             Type::Forall(_, typ) => typ,
             other => other,
+        }
+    }
+
+    /// The function type this is, if it is one. A function type which binds the places of its
+    /// parameters is the same function to anything which only reads its parts.
+    pub fn as_function<'a>(&'a self, bindings: &'a TypeBindings) -> Option<&'a FunctionType> {
+        match self.follow(bindings) {
+            Type::Function(function) => Some(function),
+            Type::Forall(generics, body) if generics.binds_call_places() => body.as_function(bindings),
+            _ => None,
         }
     }
 
@@ -732,6 +754,21 @@ impl Type {
         .with_omissions(omissions)
         .with_local_place(local_place)
         .convert_with_kind(typ, expected)
+    }
+
+    /// Converts the annotated type of a lambda's parameter, where a function type binds the places
+    /// elided in its own parameters
+    pub(crate) fn from_cst_parameter_type(
+        typ: &cst::Type, resolve: &ResolutionResult, db: &DbHandle, next_id: &mut u32, local_kinds: &mut LocalKinds,
+        local_place: LocalPlace,
+    ) -> Type {
+        let mut visited = Vec::new();
+        let mut converter = TypeConverter::new(resolve, db, next_id, local_kinds, true, true, &mut visited)
+            .with_local_place(local_place);
+        match &typ.kind {
+            cst::TypeKind::Function(function) => converter.convert_parameter_function(function, None),
+            _ => converter.convert_with_kind(typ, Kind::Type),
+        }
     }
 
     /// Converts the type of a constructor expression. A constructor's type may omit any of its type
@@ -847,6 +884,10 @@ struct TypeConverter<'a, 'b> {
     /// What an elided place converts to here
     elided_place: ElidedPlace,
 
+    /// The places elided in the parameters of the parameter function type being converted, which
+    /// that function type binds
+    bound_places: Vec<Generic>,
+
     /// What each part left out of a type converts to
     omissions: Omissions,
 
@@ -866,6 +907,8 @@ enum Elision {
     Annotation,
     /// A top-level lambda's signature also names places after parameters and shares bare parameters' effects
     Signature,
+    /// A parameter's function type, which binds its elided parameter places
+    Bound,
 }
 
 /// What an elided place converts to
@@ -877,6 +920,9 @@ enum ElidedPlace {
     Parameter(Option<Type>),
     /// A place in a return type, which refers to the function's only input place
     Return(Type),
+    /// A place in a parameter of a function type which is itself a parameter's type. Each call of
+    /// that function picks it anew.
+    Bound,
 }
 
 impl<'a, 'b> TypeConverter<'a, 'b> {
@@ -893,6 +939,7 @@ impl<'a, 'b> TypeConverter<'a, 'b> {
             open_effects_by_default,
             visited,
             elided_place: ElidedPlace::Infer,
+            bound_places: Vec::new(),
             omissions: Omissions::Fresh,
             in_signature_parameter: false,
             local_place: None,
@@ -1057,6 +1104,11 @@ impl<'a, 'b> TypeConverter<'a, 'b> {
                     ElidedPlace::Infer => self.next_type_variable(),
                     ElidedPlace::Parameter(own) => own.take().unwrap_or_else(|| self.next_omitted()),
                     ElidedPlace::Return(place) => place.clone(),
+                    ElidedPlace::Bound => {
+                        let place = Generic::Bound(self.bound_places.len() as u32);
+                        self.bound_places.push(place);
+                        Type::Generic(place)
+                    },
                 };
                 if *unstable {
                     let none = TypeBindings::default();
@@ -1195,7 +1247,6 @@ impl<'a, 'b> TypeConverter<'a, 'b> {
     fn convert_function(
         &mut self, function: &cst::FunctionType, elision: Elision, implicit_effects: Option<Type>,
     ) -> Type {
-        // TODO: Places a callee provides (callback parameters, `can` clauses) need a `forall` on their function type
         let signature = elision == Elision::Signature;
 
         // Parameters without a `can` clause share the signature's row variable, or a fresh one
@@ -1207,12 +1258,14 @@ impl<'a, 'b> TypeConverter<'a, 'b> {
         });
 
         let outer_in_signature_parameter = self.in_signature_parameter;
-        self.in_signature_parameter |= elision != Elision::Infer;
+        self.in_signature_parameter |= matches!(elision, Elision::Annotation | Elision::Signature);
         let parameters = mapvec(&function.parameters, |param| {
             let typ = match &param.typ.kind {
-                cst::TypeKind::Function(bare) if signature && bare.effects.is_none() => {
-                    self.convert_function(bare, Elision::Infer, parameter_row.clone())
+                cst::TypeKind::Function(parameter) => {
+                    let shares_row = signature && parameter.effects.is_none();
+                    self.convert_parameter_function(parameter, parameter_row.clone().filter(|_| shares_row))
                 },
+                _ if elision == Elision::Bound => self.convert_with_place(&param.typ, ElidedPlace::Bound),
                 _ if elision != Elision::Infer => {
                     let place = ElidedPlace::Parameter(self.parameter_place(param));
                     self.convert_with_place(&param.typ, place)
@@ -1240,6 +1293,18 @@ impl<'a, 'b> TypeConverter<'a, 'b> {
         });
         let once = if function.once { Type::ONCE } else { Type::MANY };
         Type::Function(Shared::new(FunctionType { once, parameters, environment, return_type, effects }))
+    }
+
+    /// Convert the function type of a parameter, which binds the places elided in its own parameters
+    fn convert_parameter_function(&mut self, function: &cst::FunctionType, implicit_effects: Option<Type>) -> Type {
+        let outer = std::mem::take(&mut self.bound_places);
+        let function = self.convert_function(function, Elision::Bound, implicit_effects);
+        let generics = std::mem::replace(&mut self.bound_places, outer);
+        if generics.is_empty() {
+            return function;
+        }
+        let kinds = vec![Kind::Place; generics.len()];
+        Type::Forall(Shared::new(ForallGenerics { generics, kinds }), Shared::new(function))
     }
 
     /// Convert `typ` with `place` for its elided places
@@ -1445,7 +1510,7 @@ impl Type {
                 Builtin::Array => (Type::ARRAY, Kind::from_args(vec![Kind::U32, Kind::Type])),
                 Builtin::Never => (Type::NEVER, Kind::Type),
                 Builtin::Intrinsic => (Type::ERROR, Kind::Error),
-                Builtin::NonLocalReturn => (Type::NON_LOCAL_RETURN, Kind::Effect),
+                Builtin::NonLocalReturn => (Type::NON_LOCAL_RETURN, Kind::from_args_with_result(vec![Kind::Type], Kind::Effect)),
             },
             Some(origin @ Origin::TopLevelDefinition(type_name)) => {
                 let (item, ctx) = GetItem(type_name.top_level_item).get(db);
@@ -1522,7 +1587,7 @@ impl Type {
         let mut declared_substitutions = GenericSubstitutions::default();
         for (generic, kind) in generics.iter().zip(generics.kinds()) {
             match generic {
-                Generic::Named(_) => new_generics.push(*generic),
+                Generic::Named(_) | Generic::Bound(_) => new_generics.push(*generic),
                 // Elided generics stay rigid but are renumbered since each signature numbers them
                 // locally from zero and they would otherwise collide with those of other signatures.
                 Generic::Elided(_) => {
@@ -1712,7 +1777,7 @@ impl Type {
     /// True if any part of this type is the error type
     pub(crate) fn contains_error(&self, bindings: &TypeBindings) -> bool {
         let mut found = false;
-        self.for_each_subterm(bindings, &mut |typ, _| found |= typ.is_error());
+        self.for_each_subterm_under_binders(bindings, &mut |typ, _| found |= typ.is_error());
         found
     }
 
@@ -1806,6 +1871,42 @@ impl Type {
         }
     }
 
+    /// Walk every subterm of this type, including those within a [Type::Forall]
+    pub(crate) fn for_each_subterm_under_binders(
+        &self, bindings: &TypeBindings, f: &mut impl FnMut(&Type, &TypeBindings),
+    ) {
+        self.for_each_subterm(bindings, &mut |typ, bindings| {
+            f(typ, bindings);
+            if let Type::Forall(_, body) = typ {
+                body.for_each_subterm_under_binders(bindings, f);
+            }
+        });
+    }
+
+    /// Call `f` on each generic mentioned by the type of something a value of this type may hold.
+    /// The parameters of a function type are skipped since a function doesn't hold what it is
+    /// called with.
+    pub fn for_each_held_generic(&self, bindings: &TypeBindings, f: &mut impl FnMut(Generic)) {
+        match self.follow(bindings) {
+            Type::Generic(generic) => f(*generic),
+            Type::Function(function) => {
+                for part in [&function.environment, &function.return_type, &function.effects] {
+                    part.for_each_held_generic(bindings, f);
+                }
+            },
+            Type::Forall(_, body) | Type::PlaceProjection(body, ..) => body.for_each_held_generic(bindings, f),
+            Type::Application(constructor, args) => {
+                constructor.for_each_held_generic(bindings, f);
+                args.iter().for_each(|arg| arg.for_each_held_generic(bindings, f));
+            },
+            Type::Tuple(elements) => elements.iter().for_each(|element| element.for_each_held_generic(bindings, f)),
+            Type::Effects(entries) | Type::Places(entries) => {
+                entries.iter().flat_map(|entries| entries.iter()).for_each(|entry| entry.for_each_held_generic(bindings, f));
+            },
+            Type::Primitive(_) | Type::UserDefined(_) | Type::Variable(_) | Type::U32(_) | Type::Place(..) => (),
+        }
+    }
+
     /// Return the list of unbound type variables or generics within this type
     pub fn free_vars(&self, bindings: &TypeBindings) -> Vec<Generic> {
         let mut free_vars = Vec::new();
@@ -1841,15 +1942,8 @@ impl Type {
 
     /// True if an unbound type variable occurs anywhere within this type, effect rows included
     pub fn contains_unbound_variable(&self, bindings: &TypeBindings) -> bool {
-        fn go(typ: &Type, bindings: &TypeBindings, found: &mut bool) {
-            typ.for_each_subterm(bindings, &mut |typ, bindings| match typ {
-                Type::Variable(_) => *found = true,
-                Type::Forall(_, inner) => go(inner, bindings, found),
-                _ => (),
-            });
-        }
         let mut found = false;
-        go(self, bindings, &mut found);
+        self.for_each_subterm_under_binders(bindings, &mut |typ, _| found |= matches!(typ, Type::Variable(_)));
         found
     }
 
@@ -1861,19 +1955,10 @@ impl Type {
 
     /// Counts every occurrence of `target` within this type, unlike [Self::free_unification_vars] which dedups into a set.
     pub fn count_unification_var_occurrences(&self, target: TypeVariableId, bindings: &TypeBindings) -> usize {
-        fn go(typ: &Type, target: TypeVariableId, bindings: &TypeBindings, count: &mut usize) {
-            typ.for_each_subterm(bindings, &mut |typ, bindings| match typ {
-                Type::Variable(id) => {
-                    if *id == target {
-                        *count += 1;
-                    }
-                },
-                Type::Forall(_, inner) => go(inner, target, bindings, count),
-                _ => (),
-            });
-        }
         let mut count = 0;
-        go(self, target, bindings, &mut count);
+        self.for_each_subterm_under_binders(bindings, &mut |typ, _| {
+            count += usize::from(*typ == Type::Variable(target))
+        });
         count
     }
 
@@ -1907,6 +1992,16 @@ impl Type {
             (Type::UserDefined(Origin::TopLevelDefinition(name)), args) => Some((*name, args)),
             _ => None,
         }
+    }
+
+    /// True if this is an effect which declares no operations. There is nothing to handle in one, so
+    /// no evidence is passed for it.
+    pub(crate) fn is_effect_without_operations(&self, bindings: &TypeBindings, db: &impl DbGet<GetItem>) -> bool {
+        let Some((name, _)) = self.definition_head(bindings) else { return false };
+        let (item, _) = GetItem(name.top_level_item).get(db);
+        let cst::TopLevelItemKind::TypeDefinition(definition) = &item.kind else { return false };
+        definition.kind.is_effect()
+            && matches!(&definition.body, cst::TypeDefinitionBody::Struct(fields) if fields.is_empty())
     }
 
     /// If this is a trait dictionary type, return the trait along with its arguments if it is applied
@@ -2054,9 +2149,35 @@ impl Type {
     }
 
     /// The environment of the resume of a handler. This is [PrimitiveType::ResumeEnv] applied to
-    /// the places resume may not outlive.
-    pub(crate) fn resume_env(places: Type) -> Type {
-        Type::Application(Shared::new(Type::Primitive(PrimitiveType::ResumeEnv)), Shared::new(vec![places]))
+    /// the places resume may not outlive and the effects of resuming. Dropping resume instead
+    /// may perform the same effects, since the rest of the handled computation drops what it holds.
+    pub(crate) fn resume_env(places: Type, effects: Type) -> Type {
+        let constructor = Shared::new(Type::Primitive(PrimitiveType::ResumeEnv));
+        Type::Application(constructor, Shared::new(vec![places, effects]))
+    }
+
+    /// The effects of resuming, if this is the environment of a handler's resume
+    pub(crate) fn resume_env_effects(&self, bindings: &TypeBindings) -> Option<Type> {
+        match self.follow(bindings) {
+            Type::Application(constructor, args) if constructor.is_resume_env(bindings) => args.get(1).cloned(),
+            _ => None,
+        }
+    }
+
+    /// True if this is the resume of a handler
+    pub(crate) fn is_resume(&self, bindings: &TypeBindings) -> bool {
+        match self.follow(bindings) {
+            Type::Function(function) => function.environment.is_resume_env(bindings),
+            _ => false,
+        }
+    }
+
+    /// The effects of resuming, if this is the resume of a handler
+    pub(crate) fn resume_effects(&self, bindings: &TypeBindings) -> Option<Type> {
+        match self.follow(bindings) {
+            Type::Function(function) => function.environment.resume_env_effects(bindings),
+            _ => None,
+        }
     }
 
     /// True if this is the environment of a handler's resume
@@ -2196,7 +2317,7 @@ where
             Type::Generic(Generic::Named(origin)) => self.fmt_type_origin(*origin, f),
             Type::Generic(Generic::Inferred(id)) => write!(f, "g{id}"),
             Type::Generic(generic @ Generic::Elided(_)) if self.number_elided => write!(f, "{generic}"),
-            Type::Generic(Generic::Elided(_)) => write!(f, "{UNKNOWN_TYPE_STRING}"),
+            Type::Generic(Generic::Elided(_) | Generic::Bound(_)) => write!(f, "{UNKNOWN_TYPE_STRING}"),
             Type::Variable(id) => {
                 if let Some(binding) = self.bindings.get(id) {
                     self.fmt_type(binding, parenthesize, f)
@@ -2240,19 +2361,23 @@ where
                 self.fmt_type(&function.return_type, returns_fn, f)?;
                 self.fmt_effects_suffix(&function.effects, f)
             }),
-            // The places a resume may not outlive are only written if there are any
+            // The places a resume may not outlive are only written if there are any. The effects are
+            // those of the resume's own type.
             Type::Application(constructor, args)
-                if matches!(constructor.follow(self.bindings), Type::Primitive(PrimitiveType::ResumeEnv))
-                    && args.iter().all(|arg| match arg.follow_all(self.bindings) {
-                        Type::Places(places) => places
-                            .iter()
-                            .flat_map(|places| places.iter())
-                            .all(|place| matches!(place, Type::Variable(_))),
-                        Type::Variable(_) => true,
-                        _ => false,
-                    }) =>
+                if matches!(constructor.follow(self.bindings), Type::Primitive(PrimitiveType::ResumeEnv)) =>
             {
-                write!(f, "ResumeEnv")
+                let trivial = |arg: &Type| match arg.follow_all(self.bindings) {
+                    Type::Places(places) => {
+                        places.iter().flat_map(|places| places.iter()).all(|place| matches!(place, Type::Variable(_)))
+                    },
+                    Type::Variable(_) => true,
+                    _ => false,
+                };
+                write!(f, "ResumeEnv")?;
+                match args.first().filter(|places| !trivial(places)) {
+                    Some(places) => self.fmt_moded_place_arg(places, f),
+                    None => Ok(()),
+                }
             },
             Type::Application(constructor, args) => {
                 let constructor = constructor.follow(self.bindings);
@@ -2311,6 +2436,7 @@ where
                     }
                 })
             },
+            Type::Forall(generics, typ) if generics.binds_call_places() => self.fmt_type(typ, parenthesize, f),
             Type::Forall(generics, typ) => try_parenthesize(parenthesize, f, |f| {
                 write!(f, "forall")?;
                 for generic in generics.iter() {

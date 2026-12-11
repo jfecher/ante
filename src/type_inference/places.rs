@@ -146,16 +146,6 @@ fn uniform_mode(entries: &[Type]) -> Option<PlaceMode> {
     entries.all(|entry| entry_mode(entry) == Some(mode)).then_some(mode)
 }
 
-/// `entry` without any modifier, for rows where mutability is irrelevant like `Mutate 'p`
-fn without_mode(entry: Type) -> Type {
-    match entry {
-        Type::Place(place, PlaceAccess::Mode(_)) => Type::Place(place, PlaceAccess::Plain { mutable: true }),
-        Type::PlaceProjection(base, segments, Some(_)) if segments.is_empty() => base.as_ref().clone(),
-        Type::PlaceProjection(base, segments, Some(_)) => Type::PlaceProjection(base, segments, None),
-        other => other,
-    }
-}
-
 /// True if `a` and `b` are the same place, ignoring how each is accessed
 pub(super) fn same_place(a: &Type, b: &Type) -> bool {
     match (a, b) {
@@ -563,6 +553,9 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             self.absorb_into_projections(&mut m.b_leftover, &mut m.a_leftover, true, sides.1, new_bindings)?;
             self.bind_projections(&mut m.a_leftover, &m.b_leftover, sides.0, new_bindings)?;
         }
+        if self.settle_shared_ends(&mut m, mutability, false, new_bindings)? {
+            return self.place_subtype(a, b, mutability, new_bindings);
+        }
         self.row_subtype_generic(RowKind::Places, m, sides, new_bindings)
     }
 
@@ -690,7 +683,46 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         if m.a_open.is_empty() {
             self.bind_projections(&mut m.b_leftover, &[], sides.1, new_bindings)?;
         }
+        if self.settle_shared_ends(&mut m, mutability, true, new_bindings)? {
+            return self.place_unify(a, b, mutability, new_bindings);
+        }
         self.row_unify_generic(RowKind::Places, m, sides, new_bindings)
+    }
+
+    /// Settle each open end of the actual row which is the same variable as an open end of the
+    /// expected row under a different mode. Binding either end to the other would never finish.
+    ///
+    /// Where the actual end is already usable as the expected one, it is dropped as an end both
+    /// rows share, along with the expected end if `both` is set. Otherwise an end without a mode
+    /// has to take the mode of the other, so the variable is constrained to that mode. Both ends
+    /// are then the same, and this returns true for the rows to be matched again.
+    fn settle_shared_ends(
+        &self, m: &mut RowMatch, mutability: RowMode, both: bool, new_bindings: &mut TypeBindings,
+    ) -> Result<bool, ()> {
+        let mut index = 0;
+        while let Some(a_end) = m.a_open.get(index) {
+            let variable = end_variable(a_end);
+            let shares = |b_end: &Type| b_end != a_end && variable.is_some() && end_variable(b_end) == variable;
+            let Some(b_index) = m.b_open.iter().position(shares) else {
+                index += 1;
+                continue;
+            };
+            let b_end = &m.b_open[b_index];
+            if entry_mutability(a_end).subtype(entry_mutability(b_end), mutability) {
+                m.a_open.remove(index);
+                if both {
+                    m.b_open.remove(b_index);
+                }
+                continue;
+            }
+            let mode = match (entry_mode(a_end), entry_mode(b_end)) {
+                (None, Some(mode)) | (Some(mode), None) => mode,
+                _ => return Err(()),
+            };
+            self.constrain_place_variable(a_end, mode, new_bindings)?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// True if the unbound `variable` is itself an entry of `places`
@@ -716,11 +748,25 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// `Mutate places`
     pub(super) fn mutate_effect(&self, places: Type) -> Type {
         // Whether a mutated place is mutable was checked already
-        let none = TypeBindings::default();
-        let entries = mapvec(Type::canonicalize_places(&[places], &self.bindings, &none), without_mode);
-        let places = Type::places(&entries, &self.bindings, &none);
+        let places = self.without_modes(&places, &TypeBindings::default());
         let mutate = Type::UserDefined(Origin::TopLevelDefinition(self.mutate_name));
         Type::Application(Shared::new(mutate), Shared::new(vec![places]))
+    }
+
+    /// `places` with the mode of each place removed
+    pub(super) fn without_modes(&self, places: &Type, new_bindings: &TypeBindings) -> Type {
+        let entries = Type::canonicalize_places(std::slice::from_ref(places), &self.bindings, new_bindings);
+        Type::places(&mapvec(entries, |entry| self.without_mode(entry)), &self.bindings, new_bindings)
+    }
+
+    /// The place an entry names, without the mode it is accessed through
+    fn without_mode(&self, entry: Type) -> Type {
+        match entry {
+            Type::Place(place, PlaceAccess::Mode(_)) => self.place_entry(place),
+            Type::PlaceProjection(base, segments, Some(_)) if segments.is_empty() => base.as_ref().clone(),
+            Type::PlaceProjection(base, segments, Some(_)) => Type::PlaceProjection(base, segments, None),
+            other => other,
+        }
     }
 
     /// If `effect` is `Mutate 'p`, return `'p`
@@ -845,7 +891,10 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 // is borrow checked to close it though, since a drop within the body or a branch
                 // of a `handle` may still perform any effect of the row.
                 (None, Type::Variable(id)) if closed || self.loop_row_ends.contains(&id) => {
-                    self.effect_bounds.insert(id, function.effects.clone());
+                    let bounds = self.effect_bounds.entry(id).or_default();
+                    if !bounds.contains(&function.effects) {
+                        bounds.push(function.effects.clone());
+                    }
                     self.deferred_effect_defaults.push(id);
                 },
                 (None, entry) => kept.push(entry),
@@ -946,12 +995,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
     /// Collect the places of each resume environment within typ
     pub(super) fn collect_resume_places(&self, typ: &Type, out: &mut Vec<Type>) {
-        typ.for_each_subterm(&self.bindings, &mut |subterm, bindings| match subterm {
-            Type::Application(constructor, args) if constructor.is_resume_env(bindings) => {
+        typ.for_each_subterm_under_binders(&self.bindings, &mut |subterm, bindings| {
+            if let Type::Application(constructor, args) = subterm
+                && constructor.is_resume_env(bindings)
+            {
                 out.extend(args.first().cloned());
-            },
-            Type::Forall(_, body) => self.collect_resume_places(body, out),
-            _ => (),
+            }
         });
     }
 
@@ -1069,34 +1118,9 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         Type::places(&[self.place_entry(atom), fresh], &self.bindings, &TypeBindings::default())
     }
 
-    /// The variable for the places the resumes of the handle with this body may not outlive, along
-    /// with the effects the handle itself performs
-    pub(super) fn resume_site(&self, handle_body: ExprId) -> Option<(Type, Type)> {
+    /// The variable for the places the resumes of the handle with this body may not outlive
+    pub(super) fn resume_site(&self, handle_body: ExprId) -> Option<Type> {
         self.item.resume_sites.get(&handle_body).cloned()
-    }
-
-    pub(super) fn is_resume_site(&self, handle_body: ExprId) -> bool {
-        self.item.resume_sites.contains_key(&handle_body)
-    }
-
-    /// The place standing for the handlers the resumes of the handle with this body rely on, which
-    /// live as long as a variable declared at the given scope
-    pub(super) fn resume_place(&self, handle_body: ExprId, scope: ScopeDepth) -> Type {
-        self.place_entry(Place::anonymous(handle_body, scope))
-    }
-
-    /// True if nothing in the given effect row needs a handler. Mutating a place is not handled. An
-    /// effect variable only stands for effects if an item is generic over it, which takes its type
-    /// mentioning the variable more than once. Any other variable is made pure when the item is
-    /// generalized.
-    pub(super) fn performs_no_effects(&self, effects: &Type) -> bool {
-        let effects = self.collect_effects(effects, &TypeBindings::default());
-        effects.iter().all(|effect| match effect {
-            Type::Variable(id) => {
-                !self.item_types.values().any(|typ| typ.count_unification_var_occurrences(*id, &self.bindings) > 1)
-            },
-            effect => self.mutated_places(effect).is_some(),
-        })
     }
 
     /// Adds the entries to the places row which the given variable stands for. The variable may
@@ -1129,8 +1153,15 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         }
     }
 
+    /// True if the variable `id` decides the same places row as the variable `places`
+    pub(super) fn same_places_row(&self, id: TypeVariableId, places: &Type) -> bool {
+        let &Type::Variable(places) = places else { return false };
+        let owners = self.row_owners(places);
+        self.row_owners(id).iter().any(|owner| owners.contains(owner))
+    }
+
     /// The row entry for `atom`, mutable if it is rooted in a `var`
-    fn place_entry(&self, atom: Place) -> Type {
+    pub(super) fn place_entry(&self, atom: Place) -> Type {
         let access = PlaceAccess::Plain { mutable: self.place_root_is_mutable(&atom) };
         Type::Place(atom, access)
     }
@@ -1181,23 +1212,26 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         self.bindings.extend(new_bindings);
     }
 
-    /// Bind the unbound variable at the root of `entry` so every place it later grows to has `mode`
+    /// Bind the unbound variable at the root of `entry` so every place it later grows to has `mode`.
+    /// Returns the entry for those places without the mode.
     fn constrain_place_variable(
         &self, entry: &Type, mode: PlaceMode, new_bindings: &mut TypeBindings,
-    ) -> Result<(), ()> {
-        let base = match entry {
-            Type::PlaceProjection(base, ..) => base.as_ref(),
-            other => other,
+    ) -> Result<Type, ()> {
+        let (base, segments) = match entry {
+            Type::PlaceProjection(base, segments, _) => (base.as_ref(), segments.as_slice()),
+            other => (other, &[][..]),
         };
         let Type::Variable(id) = base.follow_two(&self.bindings, new_bindings) else { return Err(()) };
         let fresh = self.next_variable(Kind::Place);
-        let constrained = Type::PlaceProjection(Shared::new(fresh), Shared::new(Vec::new()), Some(mode));
+        let constrained = Type::PlaceProjection(Shared::new(fresh.clone()), Shared::new(Vec::new()), Some(mode));
         new_bindings.insert(id, Type::Places(Some(Shared::new(vec![constrained]))));
-        Ok(())
+        Ok(Type::project_place(&fresh, segments, &self.bindings, new_bindings))
     }
 
     /// Bind the open end `end` of a places row to `entries`. If `end` has a mode, each entry must be
     /// usable with it: for an `Expected` end the entries are actual places, otherwise they're expected.
+    /// The mode of the end then says how each entry is accessed, so what is under it is bound to
+    /// the entries without their own modes.
     pub(super) fn bind_places_end(
         &self, end: &Type, entries: &[Type], side: RowEnd, new_bindings: &mut TypeBindings,
     ) -> Result<(), ()> {
@@ -1208,31 +1242,28 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
         let mut flattened = Vec::new();
         Type::flatten_places_into(entries, &mut flattened, &self.bindings, new_bindings);
-        for entry in &flattened {
-            if is_unbound_place(entry) {
+        let mut bare = Vec::with_capacity(flattened.len());
+        for entry in flattened {
+            if is_unbound_place(&entry) {
                 // Anything may be used as read-only, and a mutable place may be used as anything
                 let unconstrained =
                     matches!((side, mode), (RowEnd::Expected, PlaceMode::Imm) | (RowEnd::Actual, PlaceMode::Mut));
-                if !unconstrained {
-                    self.constrain_place_variable(entry, mode, new_bindings)?;
-                }
+                let entry =
+                    if unconstrained { entry } else { self.constrain_place_variable(&entry, mode, new_bindings)? };
+                bare.push(entry);
                 continue;
             }
-            let (actual, expected) = match side {
-                RowEnd::Expected => (entry_mutability(entry), mode.mutability()),
-                RowEnd::Actual => (mode.mutability(), entry_mutability(entry)),
-                RowEnd::Exact => {
-                    if entry_mutability(entry) != mode.mutability() {
-                        return Err(());
-                    }
-                    continue;
-                },
+            let usable = match side {
+                RowEnd::Expected => entry_mutability(&entry).subtype(mode.mutability(), RowMode::Coercible),
+                RowEnd::Actual => mode.mutability().subtype(entry_mutability(&entry), RowMode::Coercible),
+                RowEnd::Exact => entry_mutability(&entry) == mode.mutability(),
             };
-            if !actual.subtype(expected, RowMode::Coercible) {
+            if !usable {
                 return Err(());
             }
+            bare.push(self.without_mode(entry));
         }
-        self.bind_row_end(RowKind::Places, base, &flattened, new_bindings)
+        self.bind_row_end(RowKind::Places, base, &bare, new_bindings)
     }
 
     /// Walk a field type and emit a `MissingExplicitPlace` diagnostic for
@@ -1293,6 +1324,15 @@ fn is_printed_place(entry: &Type) -> bool {
         Type::Place(..) | Type::Generic(_) => true,
         Type::PlaceProjection(base, ..) => matches!(base.as_ref(), Type::Generic(_)),
         _ => false,
+    }
+}
+
+/// The variable an open end of a places row is, whatever its mode
+fn end_variable(end: &Type) -> Option<TypeVariableId> {
+    match end {
+        Type::Variable(id) => Some(*id),
+        Type::PlaceProjection(base, ..) => end_variable(base),
+        _ => None,
     }
 }
 

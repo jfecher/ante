@@ -1,0 +1,57 @@
+// Handle bodies and branches capture what they use like closures do
+effect Tick =
+    tick: fn Unit -> Unit
+
+effect Yield =
+    yield: fn I32 -> Unit
+
+type Gen k =
+   | Done
+   | Next I32 (once fn Unit [k] -> Gen k)
+
+// The body reads `count` again after each resume
+counter () =
+    var count = 0
+    handle
+        tick ()
+        tick ()
+        println count
+    | tick () ->
+        count += 1
+        resume ()
+
+consume (s: String): Unit can Print = println s
+
+// A branch which never resumes runs at most once, after the body is gone
+fallback () =
+    x = "fallback"
+    handle
+        println x
+        fail ()
+    | fail () -> consume x
+
+numbers (): Unit can Yield =
+    yield 1
+    yield 2
+
+// Nothing here performs an effect besides the one handled, so the generator may leave
+generator () =
+    handle numbers (); Gen.Done
+    | yield x -> Gen.Next x resume
+
+sum_all (gen: Gen k): I32 =
+    match gen
+    | Done -> 0
+    | Next x k -> x + sum_all (k ())
+
+main () =
+    counter ()
+    fallback ()
+    println (sum_all (generator ()))
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 2
+// fallback
+// fallback
+// 3

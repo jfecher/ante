@@ -378,13 +378,15 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
     /// Types that are `Copy` without needing to find a `Copy` impl
     pub(super) fn is_trivially_copy(&self, typ: &Type) -> bool {
+        // A function is copied by copying what it captured
+        if let Some(function) = typ.as_function(&self.bindings) {
+            return self.is_trivially_copy_environment(&function.environment);
+        }
         match typ.follow(&self.bindings) {
             // TODO: Remove once traits are no longer passed by value
             typ if typ.impl_data_name(&self.bindings).is_some() => true,
             typ if typ.is_resume_env(&self.bindings) => false,
             Type::Primitive(_) => true,
-            // A function is copied by copying what it captured
-            Type::Function(function) => self.is_trivially_copy_environment(&function.environment),
             Type::Application(constructor, _) if constructor.is_reference_constructor(&self.bindings) => true,
             // TODO: Actually require abilities only capture `Copy` types
             typ if self.is_trait_or_effect(typ) => true,
@@ -440,10 +442,10 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         if self.is_trivially_copy(typ) {
             return true;
         }
-        match self.follow_type(typ).clone() {
+        match typ.as_function(&self.bindings).map(|function| function.environment.clone()) {
             // A function is copied by copying what it captured
-            Type::Function(function) => self.type_is_copy_in(&function.environment, location, in_scope),
-            _ => {
+            Some(environment) => self.type_is_copy_in(&environment, location, in_scope),
+            None => {
                 // Cache the result since we ask about the same types repeatedly: once per value,
                 // again when a `Drop` search falls back to `Copy`, and for each closure
                 // environment holding them

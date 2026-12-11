@@ -1,0 +1,86 @@
+// A resume stored in a value is given handlers for exactly the effects of its own row, whether
+// it is passed to a function, called or dropped
+
+effect Yield =
+    yield: fn I32 -> Unit
+
+effect Log =
+    log: fn String -> Unit
+
+effect Note =
+    note: fn String -> Unit
+
+type Gen k (e: effect) =
+   | Done
+   | Next I32 (once fn Unit [k] -> Gen k e can e)
+
+impl drop_gen {Drop k d}: Drop (Gen k e) d with
+    drop gen =
+        match gen
+        | Gen.Done -> ()
+        | Gen.Next _ k -> drop k
+
+type Loud = name: String
+
+impl drop_loud: Drop Loud Log with
+    drop loud = log "dropping ${loud.name}"
+
+counts (n: I32): Unit can Yield, Log =
+    _loud = Loud "counts"
+    log "counting ${n}"
+    yield n
+    log "finished"
+
+counter (n: I32) =
+    move handle
+        counts n
+        Gen.Done
+    | yield x -> Gen.Next x resume
+
+with_note (f: once fn Unit [env] -> a can Log, Note): a can Log, Note =
+    note "calling"
+    f ()
+
+// The row of the resume is that of the function it is passed to
+passed (): Unit can Print, Log, Note =
+    match counter 1
+    | Gen.Done -> println "done"
+    | Gen.Next x k ->
+        println "yielded ${x}"
+        drop (with_note k)
+        println "end"
+
+// Dropping the resume unwinds the body, which logs through the handler in scope where it is dropped
+dropped_in_closure (): Unit can Print, Log, Note =
+    match counter 2
+    | Gen.Done -> println "done"
+    | Gen.Next x k ->
+        println "yielded ${x}"
+        with_note fn () -> drop k
+        println "end"
+
+main () =
+    handle
+        handle
+            passed ()
+            dropped_in_closure ()
+        | log message ->
+            println "log: ${message}"
+            resume ()
+    | note message ->
+        println "note: ${message}"
+        resume ()
+
+// args: --delete-binary
+// expected stdout:
+// log: counting 1
+// yielded 1
+// note: calling
+// log: finished
+// log: dropping counts
+// end
+// log: counting 2
+// yielded 2
+// note: calling
+// log: dropping counts
+// end

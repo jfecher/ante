@@ -11,7 +11,7 @@ use crate::{
     },
     shared_arc::Shared,
     type_inference::{
-        TypeChecker,
+        HandlePart, TypeChecker,
         fresh_expr::ExtendedTopLevelContext,
         types::{PrimitiveType, Type},
     },
@@ -41,16 +41,23 @@ impl TypeChecker<'_, '_> {
             }
         }
 
-        let is_handle_lambda = self.item.handle_lambdas.contains(&id);
+        let handle_part = self.item.handle_lambdas.get(&id).copied();
+        let is_handle_lambda = handle_part.is_some();
         // Loop conditions and bodies run once per iteration so they can't own anything they move.
         // We leave their captures as references so that the borrow checker reports any such move as
         // a move in a loop.
-        let never_owns = is_move || is_handle_lambda || self.is_loop_part(id);
-        let moved = if never_owns || context.free_vars.is_empty() || self.is_impl_method(id) {
+        let never_owns = is_move || self.is_loop_part(id);
+        let mut moved = if never_owns || context.free_vars.is_empty() || self.is_impl_method(id) {
             BTreeSet::new()
         } else {
             self.moved_captures(id, &context.free_vars)
         };
+        // A branch of a handle may never run, in which case what it would move stays with the
+        // enclosing scope. So it moves its captures in place and only copies in the references it
+        // uses.
+        if handle_part == Some(HandlePart::Branch) {
+            moved.retain(|name| self.is_copied_reference(*name));
+        }
 
         // The captures the lambda may drop. These are the ones it captures by value and, for a loop
         // condition or body, the ones a return within it may drop.
@@ -113,11 +120,7 @@ impl TypeChecker<'_, '_> {
         let captures = self.lambda_free_vars(function, self_name);
 
         // The resume of a handle branch around the loop part may only be called there
-        let is_resume = |typ: &Type| match self.follow_type(typ) {
-            Type::Function(function) => function.environment.is_resume_env(&self.bindings),
-            _ => false,
-        };
-        let needs_drop = |typ: &Type| !self.is_trivially_copy(typ) && !is_resume(typ);
+        let needs_drop = |typ: &Type| !self.is_trivially_copy(typ) && !typ.is_resume(&self.bindings);
         let names = locals.defined_in_fn.into_iter().chain(captures.free_vars);
         let names = names.filter(|name| self.name_types.get(name).is_none_or(needs_drop));
         let names = names.collect();
@@ -132,7 +135,8 @@ impl TypeChecker<'_, '_> {
         &mut self, id: ExprId, free_vars: &BTreeSet<NameId>, is_move: bool, moved: &BTreeSet<NameId>,
     ) -> Type {
         let captures = mapvec(free_vars, |name| {
-            let typ = self.name_types[name].clone();
+            // Capturing a name uses it, so a function it holds is instantiated like at any other use
+            let typ = self.instantiate_unrecorded(self.name_types[name].clone()).0;
             if is_move || moved.contains(name) {
                 return typ;
             }
@@ -145,7 +149,7 @@ impl TypeChecker<'_, '_> {
         });
 
         // The body and branches of a `handle` run in place so they are never copied or dropped
-        if self.item.handle_lambdas.contains(&id) {
+        if self.item.handle_lambdas.contains_key(&id) {
             return make_env_type(captures.into_iter());
         }
         self.closure_environment_type(captures)
@@ -180,8 +184,9 @@ impl TypeChecker<'_, '_> {
         let context = self.current_extended_context();
         let free_vars = context.get_closure_environment(id).cloned().unwrap_or_default();
         let is_move = context.is_move_closure(id);
+        let moved = context.moved_captures(id).cloned().unwrap_or_default();
         let Some(Type::Function(function)) = self.expr_types.get(&id).cloned() else { return };
-        let env_type = self.environment_type(id, &free_vars, is_move, &BTreeSet::new());
+        let env_type = self.environment_type(id, &free_vars, is_move, &moved);
         self.unify_environment(&env_type, &function.environment, id);
     }
 
@@ -213,20 +218,18 @@ impl TypeChecker<'_, '_> {
         context
     }
 
-    /// How the given branch of a handle expression uses its resume variable, along with
-    /// each expression using it as a value
-    pub(super) fn handler_branch_resume_use(&self, resume_name: NameId, branch: ExprId) -> (BranchResume, Vec<ExprId>) {
+    /// How the given branch of a handle expression uses its resume variable
+    pub(super) fn handler_branch_resume_use(&self, resume_name: NameId, branch: ExprId) -> BranchResume {
         let cst::Expr::Lambda(lambda) = &self.current_extended_context()[branch] else { unreachable!() };
         let mut context = FreeVars { resume: Some(resume_name), ..FreeVars::default() };
         context.find_free_variables(lambda.body, self);
-        let resume_use = if !context.resume_values.is_empty() || context.resume_called_in_handle {
+        if context.resume_used_as_value {
             BranchResume::Value
         } else if context.resume_is_called {
             BranchResume::Called
         } else {
             BranchResume::Unused
-        };
-        (resume_use, context.resume_values)
+        }
     }
 }
 
@@ -271,12 +274,9 @@ pub(super) struct FreeVars {
     /// How many of those lambdas are closures rather than the body or a branch of a handle
     closure_depth: usize,
     resume_is_called: bool,
-    /// True if resume is called inside the body or a branch of a nested handle. These are
-    /// closures we call in place, so this is allowed wherever calling resume directly is, but
-    /// resume is still captured.
-    resume_called_in_handle: bool,
-    /// Each use of resume other than calling it directly in its branch or a nested handle
-    resume_values: Vec<ExprId>,
+    /// True if resume is used other than by calling it directly in its branch. A call inside the
+    /// body or a branch of a nested handle counts, since resume is captured there.
+    resume_used_as_value: bool,
 }
 
 impl FreeVars {
@@ -300,7 +300,7 @@ impl FreeVars {
             cst::Expr::Call(call) => {
                 if self.closure_depth == 0 && self.is_resume(call.function, checker) {
                     self.resume_is_called |= self.lambda_depth == 0;
-                    self.resume_called_in_handle |= self.lambda_depth != 0;
+                    self.resume_used_as_value |= self.lambda_depth != 0;
                 } else {
                     self.find_free_variables(call.function, checker);
                 }
@@ -427,7 +427,7 @@ impl FreeVars {
 
     fn find_free_variable(&mut self, path: PathId, expr: ExprId, checker: &TypeChecker) {
         if self.is_resume(expr, checker) {
-            self.resume_values.push(expr);
+            self.resume_used_as_value = true;
         }
         if let Some(Origin::Local(name)) = checker.path_origin(path)
             && self.check_name(name)

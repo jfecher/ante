@@ -145,8 +145,8 @@ main () =
 // drop 40
 // 1
 // drop 41
-// drop 40
 // drop 21
+// drop 40
 // 2
 // take 30
 // drop 30

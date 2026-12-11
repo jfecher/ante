@@ -32,7 +32,7 @@ use crate::{
     iterator_extensions::mapvec,
     name_resolution::{Origin, TraitMember},
     parser::{
-        cst::{self, Expr, KindAnnotation, Pattern, PlaceSegment},
+        cst::{self, Expr, KindAnnotation, Pattern},
         get_item::TraitDefinition,
         ids::{ExprId, NameId, NameStore, PathId, PatternId, TopLevelName},
     },
@@ -62,6 +62,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             frame_depth: None,
             reported_escapes: FxHashSet::default(),
             reported_resumes: FxHashSet::default(),
+            handles: Vec::new(),
             uses: Vec::new(),
             place_bindings: FxHashSet::default(),
             borrow_sites: Vec::new(),
@@ -88,7 +89,9 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         };
         // Top-level definitions are never dropped so we bind their names before entering any drop scope
         checker.record_name_depths_in_pattern(definition.pattern, depth, true);
-        checker.bind_resume_captures();
+        checker.tc.bind_lent_places();
+        checker.handles = checker.tc.handles_within(definition.rhs);
+        checker.tc.bind_resume_places(&checker.handles);
 
         // The drops we insert are type checked after their impls are already found, so there is
         // no need to request them here. See [super::value_impls]
@@ -153,6 +156,9 @@ pub(super) struct BorrowChecker<'a, 'local, 'inner> {
 
     /// Each handle whose resume was reported to escape, so that there is one error for each
     reported_resumes: FxHashSet<ExprId>,
+
+    /// Every handle in the item
+    handles: Vec<cst::Handle>,
 
     /// The first use of each holder of unstable references within each enclosing loop or lambda body
     uses: Vec<Uses>,
@@ -349,13 +355,17 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
                     if once {
                         self.check_once_callee_is_owned(call.function);
                     }
-                    self.walk_expr(call.function, depth, if once { usage } else { usage.without_move() });
                 } else if !once && !self.tc.is_deref_call(call.function) {
                     // Functions called through a reference are still owned by whatever holds them
                     self.own_temporary(call.function);
                 }
                 let in_place_count = self.finished_in_place.len();
                 self.walk_in_flight(call.arguments.iter().map(|argument| argument.expr), depth);
+                // A callee held elsewhere is only read once the arguments are evaluated, so they
+                // may still assign to it or use what it lends them
+                if in_place {
+                    self.walk_expr(call.function, depth, if once { usage } else { usage.without_move() });
+                }
                 let in_place = self.take_in_place(in_place_count);
                 let moved = self.balance_in_place(in_place, None);
                 if let Some((path, name)) = self.instantiated_callee(call.function) {
@@ -376,8 +386,8 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
                 }
             },
             Expr::TypeAnnotation(annotation) => self.walk_expr(annotation.lhs, depth, usage),
-            Expr::Constructor(constructor) => {
-                self.walk_in_flight(constructor.fields.iter().map(|(_, field)| *field), depth);
+            operands @ (Expr::Constructor(_) | Expr::ArrayLiteral(_)) => {
+                self.walk_in_flight(operands.held_operands().into_iter().flatten(), depth);
             },
             Expr::Handle(handle) => {
                 let moved = self.walk_handle(&handle, depth);
@@ -385,7 +395,6 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
                     self.drop_on_abort_excluding(expr, &moved, None, false);
                 }
             },
-            Expr::ArrayLiteral(elements) => self.walk_in_flight(elements.iter().copied(), depth),
             Expr::Variable(path) => self.walk_variable(path, expr, usage),
             Expr::Chain(chain) => self.walk_chain(&chain, depth, usage),
             Expr::Fallthrough if !self.diverged => self.fall_through(expr),
@@ -658,17 +667,19 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         }
     }
 
-    /// Error if a store through a parameter made it refer to another parameter or to a resume
-    /// made within the lambda. What a parameter refers to belongs to the caller, so it outlives both.
-    fn check_parameter_places(&mut self, parameters: &[cst::Parameter], body_depth: ScopeDepth) {
+    /// Error if a store through a parameter made it refer to another parameter. What a parameter
+    /// refers to belongs to the caller, so it outlives the other parameters.
+    ///
+    /// A handler branch's parameters may refer to its resume, which lends them what they point to.
+    fn check_parameter_places(&mut self, parameters: &[cst::Parameter], resume: Option<NameId>) {
         let mut names = Vec::new();
         let context = self.tc.current_extended_context();
         for parameter in parameters {
             parameter.pattern.for_each_variable(context, &mut |name| names.push(name));
         }
         let is_local = |atom: &Place| match atom.root {
-            PlaceRoot::Variable(name) => names.contains(&name),
-            PlaceRoot::Anonymous(origin, depth) => depth >= body_depth && self.tc.is_resume_site(origin),
+            PlaceRoot::Variable(name) => names.contains(&name) && Some(name) != resume,
+            PlaceRoot::Anonymous(..) => false,
         };
         let mut escapes = Vec::new();
         for name in &names {
@@ -807,24 +818,19 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
             return;
         }
         let location = location.locate(self.tc);
-        let resume = match atom.root {
-            PlaceRoot::Variable(_) => carrier.and_then(|carrier| self.resume_holding(carrier, &atom)),
-            PlaceRoot::Anonymous(origin, _) => self.tc.is_resume_site(origin).then_some(origin),
-        };
-        if let Some(handle) = resume {
-            if self.reported_resumes.insert(handle) {
-                let diagnostic = match atom.root {
-                    PlaceRoot::Variable(root) => {
-                        let name = self.tc.current_extended_context()[root].to_string();
-                        Diagnostic::ResumeOutlivesCapture { name, location, declared_at: root.locate(self.tc) }
-                    },
-                    PlaceRoot::Anonymous(..) => {
-                        Diagnostic::ResumeOutlivesHandlers { location, handle: handle.locate(self.tc) }
-                    },
-                };
-                self.tc.compiler.accumulate(diagnostic);
+        if let PlaceRoot::Variable(root) = atom.root {
+            let declared_at = root.locate(self.tc);
+            if let Some(handle) = carrier.and_then(|carrier| self.resume_holding(carrier, &atom)) {
+                if self.reported_resumes.insert(handle) {
+                    let name = self.tc.current_extended_context()[root].to_string();
+                    self.tc.compiler.accumulate(Diagnostic::ResumeOutlivesCapture { name, location, declared_at });
+                }
+                return;
             }
-            return;
+            if self.is_resume(root) {
+                self.tc.compiler.accumulate(Diagnostic::EscapingLentReference { location, operation: declared_at });
+                return;
+            }
         }
         let (name, declared_at) = match atom.root {
             PlaceRoot::Variable(root) => {
@@ -834,6 +840,11 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
             PlaceRoot::Anonymous(origin, _) => (None, origin.locate(self.tc)),
         };
         self.tc.compiler.accumulate(Diagnostic::EscapingReference { name, location, declared_at });
+    }
+
+    /// True if `name` is the resume of a handler branch
+    fn is_resume(&self, name: NameId) -> bool {
+        self.tc.name_types.get(&name).is_some_and(|typ| typ.is_resume(&self.tc.bindings))
     }
 
     /// If a value of the carrier type holds a resume which refers to atom, the body of that
@@ -847,10 +858,8 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
             if !entries.contains(&atom) {
                 return None;
             }
-            let mut handles = self.tc.item.resume_value_handles.keys().copied();
-            handles.find(|body| {
-                self.tc.resume_site(*body).is_some_and(|(site, _)| self.tc.place_entries(&site) == entries)
-            })
+            let mut sites = self.tc.item.resume_sites.iter();
+            sites.find(|(_, site)| self.tc.place_entries(site) == entries).map(|(body, _)| *body)
         })
     }
 
@@ -1557,66 +1566,11 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         }
     }
 
-    /// Decides what the resumes of the given handle may not outlive.
-    ///
-    /// Resuming continues the handled code, and runs the branches of this handle again. Both hold
-    /// on to the handlers they had when the operation was performed, and may only be run while
-    /// those are still in place. So if the handle performs any effect itself, its resumes are given
-    /// a place which lives as long as the code providing those handlers. That code is the innermost
-    /// function, closure, or body or branch of another handle around it. The escape check then
-    /// keeps them, and anything holding them, from leaving it.
-    ///
-    /// A handle which performs no effects relies on no handler, so its resume may go anywhere.
-    fn bind_resume_places(&mut self, handle: &cst::Handle, depth: ScopeDepth) {
-        let Some((places, effects)) = self.tc.resume_site(handle.expression) else { return };
-        let is_value = self.tc.item.resume_value_handles.contains_key(&handle.expression);
-        let scope = (is_value && !self.tc.performs_no_effects(&effects)).then(|| self.frame_depth.unwrap_or(depth));
-        let entry = scope.map(|scope| self.tc.resume_place(handle.expression, scope));
-        self.tc.bind_places(&places, entry.as_slice());
-    }
-
-    /// Resuming runs the body and branches of a handle again, so a resume which is a value refers
-    /// to everything they capture. This is done before the item is walked so that whatever holds
-    /// a resume refers to these places from the start.
-    fn bind_resume_captures(&mut self) {
-        let handles = mapvec(&self.tc.item.resume_value_handles, |(body, branches)| (*body, branches.clone()));
-        for (body, branches) in handles {
-            self.bind_new_resume_captures(body, &branches);
-        }
-    }
-
-    /// Bind the resume of the handle with this body to each of its captures. Walking the handle
-    /// may add captures for what it drops, so this runs again afterward. Rows are deduplicated, so
-    /// binding a capture twice changes nothing.
-    fn bind_new_resume_captures(&mut self, body: ExprId, branches: &[ExprId]) {
-        let Some((places, _)) = self.tc.resume_site(body) else { return };
-        let context = self.tc.current_extended_context();
-        // What the body owns is no longer where it was declared, so a branch using it is already
-        // a use of a moved value
-        let (owned, body_captures): (Vec<_>, Vec<_>) =
-            context.closure_captures(body).partition(|name| context.captures_by_value(body, *name));
-        let branch_captures = branches.iter().flat_map(|branch| context.closure_captures(*branch));
-        let branch_captures = branch_captures.filter(|name| !body_captures.contains(name) && !owned.contains(name));
-        let branch_captures = branch_captures.map(|name| self.tc.local_place(name));
-
-        // A suspended body may hold references into its captures, so it refers to them unstably.
-        // A branch reads its captures afresh each time it runs.
-        let body_captures = body_captures.iter().map(|name| {
-            let entry = self.tc.local_place(*name);
-            Type::project_place(&entry, &[PlaceSegment::Unstable], &self.tc.bindings, &TypeBindings::default())
-        });
-        let entries = body_captures.chain(branch_captures).collect::<Vec<_>>();
-        if !entries.is_empty() {
-            self.tc.bind_places(&places, &entries);
-        }
-    }
-
     /// Both the handled body and each branch are lambdas, so both go through walk_lambda, which
     /// records each branch's resume parameter in name_depths.
     ///
     /// Returns what the handle treats as moved when it unwinds.
     fn walk_handle(&mut self, handle: &cst::Handle, depth: ScopeDepth) -> Vec<Place> {
-        self.bind_resume_places(handle, depth);
         // The body and branches run in place
         let in_place_count = self.finished_in_place.len();
         let (mut body, body_completes) =
@@ -1625,24 +1579,16 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         self.record_move_captures(handle.expression, Some(handle.handler_name));
         // A branch which never resumes runs once the body unwinds to it, having moved whatever the
         // body may have moved by then
-        let handled = self.handled_effect(handle);
+        let handled = self.tc.handled_effect_head(handle);
         let body_moved = self.balance_handle_body(handled);
+        // A drop within the body which performs the handled effect suspends it there
+        self.bind_resume_places_of(handle);
 
         // A branch using resume as a value puts the body in a coroutine which resume owns, so
         // every resume of this handle which is not called has to be dropped. Otherwise each
         // resume is only a return address, which owns nothing.
-        let uses = mapvec(&handle.cases, |(pattern, branch)| {
-            let (resume_use, values) = self.tc.handler_branch_resume_use(pattern.resume_name, *branch);
-            // Only an operation declared `once` gives its handlers resume as a value
-            if self.tc.resume_kind(pattern.function) == cst::ResumeKind::Scoped {
-                for value in values {
-                    let operation = self.tc.current_extended_context()[pattern.function].last_name().to_string();
-                    let location = value.locate(self.tc);
-                    self.tc.compiler.accumulate(Diagnostic::ResumeUsedAsValue { operation, location });
-                }
-            }
-            resume_use
-        });
+        let uses =
+            mapvec(&handle.cases, |(pattern, branch)| self.tc.handler_branch_resume_use(pattern.resume_name, *branch));
         let in_coroutine = uses.contains(&BranchResume::Value);
         for ((pattern, _), resume_use) in handle.cases.iter().zip(&uses) {
             if *resume_use == BranchResume::Value {
@@ -1707,22 +1653,23 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         for (_, branch) in &handle.cases {
             self.tc.bind_handle_environment(*branch);
         }
-        if let Some(branches) = self.tc.item.resume_value_handles.get(&handle.expression).cloned() {
-            self.bind_new_resume_captures(handle.expression, &branches);
-        }
+        // Walking the handle may have added captures for what it drops
+        self.bind_resume_places_of(handle);
         moved
+    }
+
+    /// Add what the resumes of the given handle have come to refer to, which every handle holding
+    /// one of its resumes then refers to as well
+    fn bind_resume_places_of(&mut self, handle: &cst::Handle) {
+        if self.tc.bind_handle_resume_places(handle) {
+            self.tc.bind_resume_places(&self.handles);
+        }
     }
 
     /// Each variable the given lambda captures by value
     fn captures_by_value(&self, lambda: ExprId) -> Vec<NameId> {
         let context = self.tc.current_extended_context();
         context.closure_captures(lambda).filter(|name| context.captures_by_value(lambda, *name)).collect()
-    }
-
-    /// The head of the effect the given handle handles
-    fn handled_effect(&self, handle: &cst::Handle) -> Option<Origin> {
-        let effect = self.tc.name_types.get(&handle.handler_name)?;
-        self.tc.effect_heads(effect).into_iter().next().flatten()
     }
 
     /// Walk a lambda's body. Returns what it moved and mutated outside of itself along with
@@ -1793,7 +1740,7 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         }
         let diverged = self.diverged;
         self.walk_and_check_escapes(lambda.body, body_depth, Use::Move);
-        self.check_parameter_places(&lambda.parameters, body_depth);
+        self.check_parameter_places(&lambda.parameters, resume);
         self.exit_drop_scope(lambda.body);
         if !runs_in_place && let Some(Some(part)) = self.loop_parts.pop() {
             // The branch a jump leaves never reaches its end, so merge its state in here

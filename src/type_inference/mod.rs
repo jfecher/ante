@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     cell::{Cell, OnceCell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     rc::Rc,
     sync::Arc,
 };
@@ -60,6 +60,7 @@ mod moved_captures;
 pub mod patterns;
 mod places;
 mod recursive_types;
+mod resume_places;
 pub(crate) mod row;
 pub(crate) mod type_body;
 mod type_definitions;
@@ -172,6 +173,9 @@ pub struct TypeMaps {
     pub path_types: FxHashMap<PathId, Type>,
     pub expr_types: FxHashMap<ExprId, Type>,
     pub pattern_types: FxHashMap<PatternId, Type>,
+    /// The effects each `handle` performs itself, keyed by the handle's body. Resuming the body
+    /// performs these.
+    pub handle_effects: FxHashMap<ExprId, Type>,
 }
 
 /// The TypeChecker is responsible for checking for type errors inside of an
@@ -192,6 +196,7 @@ struct TypeChecker<'local, 'inner> {
     path_types: FxHashMap<PathId, Type>,
     pattern_types: FxHashMap<PatternId, Type>,
     expr_types: FxHashMap<ExprId, Type>,
+    handle_effects: FxHashMap<ExprId, Type>,
 
     bindings: TypeBindings,
 
@@ -312,8 +317,10 @@ struct TypeChecker<'local, 'inner> {
 
     /// Maps each open effect row that reached the boundary of a function with a closed row to that
     /// closed row. Anything the open row is later bound to must fit within the closed row, which we
-    /// check when binding it. See [Self::check_effect_bound].
-    effect_bounds: FxHashMap<TypeVariableId, Type>,
+    /// check when binding it. See [Self::check_effect_bound]. A row that reached several such
+    /// boundaries, as when a closure and the function it is in both perform it, has to fit within
+    /// each of their rows.
+    effect_bounds: FxHashMap<TypeVariableId, Vec<Type>>,
 
     /// The top-level main function, its effects, and its pattern, if the SCC defines a valid one
     main: Option<(TopLevelName, Type, PatternId)>,
@@ -388,24 +395,35 @@ struct ItemState {
     impl_: Option<ImplState>,
 
     /// The body and each branch of every `handle` in the item
-    handle_lambdas: FxHashSet<ExprId>,
+    handle_lambdas: FxHashMap<ExprId, HandlePart>,
 
     /// The locals each loop condition or body containing a return captures so that the return can
     /// drop them
     loop_return_captures: FxHashMap<ExprId, Vec<NameId>>,
 
     /// Maps the body of each handle in the item to the variable for the places its resumes may not
-    /// outlive, and to the effects the handle expression itself performs. The borrow checker binds
-    /// the variable.
-    resume_sites: FxHashMap<ExprId, (Type, Type)>,
-
-    /// Maps the body of each handle in the item whose resume is a value to its branches
-    resume_value_handles: FxHashMap<ExprId, Vec<ExprId>>,
+    /// outlive. The borrow checker binds the variable.
+    resume_sites: FxHashMap<ExprId, Type>,
 
     /// What each generic of the item is instantiated to at each use of the item within its own
     /// body. Only the places differ from the item's own generics, so the borrow checker reads
     /// these while Mir treats such a use as sharing the item's generics.
     place_instantiations: FxHashMap<PathId, Vec<Type>>,
+
+    /// Each place a handler branch is lent by the operation it handles, along with that branch's
+    /// resume. The borrow checker binds these.
+    lent_places: Vec<(Type, NameId)>,
+
+    /// Each argument checked against a function type binding places, with the rigid places it was
+    /// given for them and the first type variable created after
+    opened_binders: Vec<(ExprId, Vec<Generic>, u32)>,
+}
+
+/// Which lambda of a `handle` an expression is
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HandlePart {
+    Body,
+    Branch,
 }
 
 /// The function a return returns from
@@ -474,6 +492,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             path_types: Default::default(),
             expr_types: Default::default(),
             pattern_types: Default::default(),
+            handle_effects: Default::default(),
             item_types: Default::default(),
             declared_types: Default::default(),
             current_item: None,
@@ -773,7 +792,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                     held.insert(*id);
                 }
             }
-            typ.for_each_subterm(&self.bindings, &mut |typ, bindings| {
+            typ.for_each_subterm_under_binders(&self.bindings, &mut |typ, bindings| {
                 if let Type::Function(function) = typ
                     && let Type::Variable(id) = function.environment.follow(bindings)
                 {
@@ -827,11 +846,13 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         self.path_types = maps.path_types;
         self.expr_types = maps.expr_types;
         self.pattern_types = maps.pattern_types;
+        self.handle_effects = maps.handle_effects;
     }
 
     /// Finishes the current item, adding all bindings to the relevant entry in
     /// `self.finished_items`, clearing them out in preparation for resolving the next item.
     fn finish_item(&mut self) -> TypeMaps {
+        self.check_opened_binders();
         self.current_item = None;
         self.take_type_maps()
     }
@@ -843,6 +864,47 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             path_types: std::mem::take(&mut self.path_types),
             expr_types: std::mem::take(&mut self.expr_types),
             pattern_types: std::mem::take(&mut self.pattern_types),
+            handle_effects: std::mem::take(&mut self.handle_effects),
+        }
+    }
+
+    /// An argument checked against a function type which binds places must accept any place for
+    /// them, so it is checked with rigid places nothing outside the argument may come to refer to
+    pub(super) fn open_binder(&mut self, expected: &Type, argument: ExprId) -> Type {
+        let forall @ Type::Forall(generics, _) = self.follow_type(expected) else { return expected.clone() };
+        let rigid = mapvec(generics.iter(), |_| Generic::Elided(self.next_type_variable_id()));
+        let opened = forall.apply_type(&mapvec(&rigid, |place| Type::Generic(*place)), &self.bindings);
+        self.item.opened_binders.push((argument, rigid, self.next_type_variable_id.get()));
+        opened
+    }
+
+    /// Report each opened binder whose rigid places reached a type variable that already existed
+    fn check_opened_binders(&mut self) {
+        let opened = std::mem::take(&mut self.item.opened_binders);
+        if opened.is_empty() {
+            return;
+        }
+        let mut first_variables = FxHashMap::default();
+        for (index, (_, rigid, first)) in opened.iter().enumerate() {
+            first_variables.extend(rigid.iter().map(|place| (*place, (index, *first))));
+        }
+        let mut escaped = BTreeSet::new();
+        for (variable, value) in self.bindings.iter() {
+            value.for_each_held_generic(&self.bindings, &mut |generic| {
+                if let Some((index, first)) = first_variables.get(&generic)
+                    && variable.0 < *first
+                {
+                    escaped.insert(*index);
+                }
+            });
+        }
+        let mut reported = FxHashSet::default();
+        for index in escaped {
+            let argument = opened[index].0;
+            if reported.insert(argument) {
+                let location = argument.locate(self);
+                self.compiler.accumulate(Diagnostic::CallPlaceEscapes { location });
+            }
         }
     }
 
@@ -1472,6 +1534,22 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     fn try_function_row_coercion(&mut self, actual: &Type, expected: &Type, expr: ExprId, kind: TypeErrorKind) -> bool {
         let Some((actual_fn, expected_fn)) = self.function_row_candidates(actual, expected) else { return false };
 
+        // A resume is given the capabilities of its own row and nothing can adapt it to another,
+        // so both rows need to match slot for slot
+        if self.is_resume_env(&actual_fn.environment) || self.is_resume_env(&expected_fn.environment) {
+            let (actual_row, expected_row) = (actual_fn.effects.clone(), expected_fn.effects.clone());
+            let mut bindings = TypeBindings::default();
+            if self.subtype(actual, expected, Variance::Covariant, RowMode::Exact, &mut bindings).is_ok() {
+                self.bindings.extend(bindings);
+            } else if !self.unify(actual, expected, kind.clone(), expr) {
+                return true;
+            }
+            if !self.effect_rows_identical(&actual_row, &expected_row) {
+                self.report_function_part(FunctionPart::Effects, &actual_row, &expected_row, kind, expr);
+            }
+            return true;
+        }
+
         // A re-check of a coerced expression must keep its coerced environment
         let already_coerced = self.current_extended_context().get_function_coercion(expr).is_some();
         if !already_coerced && self.effect_rows_identical(&actual_fn.effects, &expected_fn.effects) {
@@ -1489,10 +1567,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             // `unify` already found the actual row within the expected one. If the reverse holds as
             // well then both rows have the same effects, although not necessarily in the same
             // slots.
-            let same_effects =
-                self.try_unify(&expected_fn.effects, &actual_fn.effects).map(|b| self.bindings.extend(b));
+            let none = TypeBindings::default();
+            let actual_row = Type::effects(&self.evidence_entries(&actual_fn.effects), &self.bindings, &none);
+            let expected_row = Type::effects(&self.evidence_entries(&expected_fn.effects), &self.bindings, &none);
+            let same_effects = self.try_unify(&expected_row, &actual_row).map(|b| self.bindings.extend(b));
             let mut bindings = TypeBindings::default();
-            let same_slots = self.row_unify(&actual_fn.effects, &expected_fn.effects, &mut bindings);
+            let same_slots = self.row_unify(&actual_row, &expected_row, &mut bindings);
             if same_effects.is_ok() && same_slots.is_ok() {
                 self.bindings.extend(bindings);
             } else if same_effects.is_ok() && self.is_top_level_function(expr) {
@@ -1540,11 +1620,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         else {
             return None;
         };
-        let compatible = actual_fn.parameters.len() == expected_fn.parameters.len()
-            // `resume` can't be wrapped in an evidence adapter, see [PrimitiveType::ResumeEnv]
-            && !self.is_resume_env(&expected_fn.environment)
-            && !self.is_resume_env(&actual_fn.environment);
-        compatible.then_some((actual_fn, expected_fn))
+        (actual_fn.parameters.len() == expected_fn.parameters.len()).then_some((actual_fn, expected_fn))
     }
 
     /// True if `env` is the environment of a handler's `resume`
@@ -1552,29 +1628,17 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         env.is_resume_env(&self.bindings)
     }
 
-    /// What the operation the path refers to lets its handlers do with resume
-    pub(super) fn resume_kind(&self, path: PathId) -> cst::ResumeKind {
-        let Some(Origin::EffectOperation { name, index }) = self.path_origin(path) else {
-            return cst::ResumeKind::Scoped;
-        };
-        let crate::incremental::RawItem(item, _) =
-            crate::incremental::GetItemRaw(name.top_level_item).get(self.compiler);
-        match &item.kind {
-            cst::TopLevelItemKind::EffectDefinition(effect) => {
-                effect.body.get(index as usize).map_or(cst::ResumeKind::Scoped, |operation| operation.resume)
-            },
-            _ => cst::ResumeKind::Scoped,
-        }
-    }
-
     /// True if both rows have the same entries in the same order and the same open effect end.
     /// Ids are ignored since unification links them. Order matters since it fixes the evidence layout.
     fn effect_rows_identical(&self, a: &Type, b: &Type) -> bool {
-        let no_bindings = TypeBindings::default();
-        let a = self.collect_effects(a, &no_bindings);
-        let b = self.collect_effects(b, &no_bindings);
-        a.len() == b.len()
-            && a.iter().zip(b.iter()).all(|(a, b)| a.follow_all(&self.bindings) == b.follow_all(&self.bindings))
+        self.evidence_entries(a) == self.evidence_entries(b)
+    }
+
+    /// The entries of a row which evidence is passed for, in the order it is passed
+    fn evidence_entries(&self, row: &Type) -> Vec<Type> {
+        let mut entries = self.collect_and_merge_effects(row, &mut TypeBindings::default());
+        entries.retain(|entry| !entry.is_effect_without_operations(&self.bindings, self.compiler));
+        entries
     }
 
     /// Wrap the expression's type in the given expected reference type. `expected` is a full reference
@@ -1826,6 +1890,14 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                     );
                     let element_variance = if read_only || never { variance } else { Variance::Invariant };
                     self.subtype(&a_args[1], &b_args[1], element_variance, RowMode::Exact, new_bindings)
+                } else if let Some(a_places) = self.mutated_places(a)
+                    && let Some(b_places) = self.mutated_places(b)
+                {
+                    // The places of a Mutate have no mode. A place variable in one may still have
+                    // been bound to a place with a mode through the place of a reference.
+                    let a_places = self.without_modes(&a_places, new_bindings);
+                    let b_places = self.without_modes(&b_places, new_bindings);
+                    self.relate_places(&a_places, &b_places, RowMode::Exact, Variance::Invariant, new_bindings)
                 } else {
                     // A trait dictionary may only be adapted to wider effect args where the adaptation is
                     // recorded for the Mir builder.
@@ -1836,15 +1908,30 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                     Ok(())
                 }
             },
-            (Type::Forall(a_generics, a_body), Type::Forall(b_generics, b_body)) => {
-                if a_generics.len() != b_generics.len() {
+            (Type::Forall(a_generics, _), Type::Forall(b_generics, _)) => {
+                if a_generics.kinds() != b_generics.kinds() {
                     return Err(());
                 }
-                for (a_generic, b_generic) in a_generics.iter().zip(b_generics.iter()) {
-                    let (a_generic, b_generic) = (a_generic.as_type(), b_generic.as_type());
-                    self.subtype(&a_generic, &b_generic, Variance::Invariant, RowMode::Exact, new_bindings)?;
-                }
-                self.subtype(a_body, b_body, Variance::Invariant, RowMode::Exact, new_bindings)
+                let first_new = self.next_type_variable_id.get();
+                let shared = mapvec(a_generics.iter(), |_| Type::Generic(Generic::Elided(self.next_type_variable_id())));
+                let a = a.apply_type(&shared, &self.bindings);
+                let b = b.apply_type(&shared, &self.bindings);
+                self.subtype(&a, &b, variance, row_mode, new_bindings)?;
+
+                // The shared generics stand for whatever either type binds, so a variable from
+                // outside the two types can't be bound to something holding one
+                let none = TypeBindings::default();
+                let escapes = new_bindings.iter().any(|(variable, value)| {
+                    let mut held = false;
+                    if variable.0 < first_new {
+                        let value = value.follow_all_two(&self.bindings, new_bindings);
+                        value.for_each_held_generic(&none, &mut |generic| {
+                            held |= shared.contains(&Type::Generic(generic))
+                        });
+                    }
+                    held
+                });
+                if escapes { Err(()) } else { Ok(()) }
             },
             (Type::UserDefined(a), Type::UserDefined(b)) => {
                 if a == b {
@@ -2102,6 +2189,23 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         self.from_cst_type_with_local_kinds(typ, kinds::Kind::Type, implicit, implicit, &mut local_kinds)
     }
 
+    /// Like [Self::from_cst_type] for the annotated type of a lambda's parameter
+    fn from_cst_parameter_type(&mut self, typ: &cst::Type) -> Type {
+        let mut local_kinds = LocalKinds::default();
+        let converted = self.with_next_id(|next_id| {
+            Type::from_cst_parameter_type(
+                typ,
+                self.current_resolve(),
+                self.compiler,
+                next_id,
+                &mut local_kinds,
+                Some(&|name| self.local_place(name)),
+            )
+        });
+        self.record_kinds(&converted, &kinds::Kind::Type);
+        converted
+    }
+
     /// Build an initial [LocalKinds] map seeded from the explicit kind annotations on
     /// `generics`. Unannotated parameters default to [Kind::Type].
     pub(crate) fn local_kinds_from_generics(generics: &cst::Generics) -> LocalKinds {
@@ -2356,7 +2460,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         if effects_allowed {
             for end in self.collect_effects(&main_effects, &TypeBindings::default()) {
                 if let Type::Variable(end) = end {
-                    self.effect_bounds.insert(end, io.clone());
+                    self.effect_bounds.entry(end).or_default().push(io.clone());
                     self.deferred_effect_defaults.push(end);
                 }
             }

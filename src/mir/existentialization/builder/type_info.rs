@@ -89,7 +89,7 @@ impl FunctionBuilder<'_> {
             TypeKind::Generic(generic) => Op::Value(self.generic_word(generic.0, 2)),
             TypeKind::Primitive(primitive) => Op::Const(FxBuildHasher.hash_one(primitive)),
             TypeKind::U32(n) => self.combine(Op::Const(1), Op::Const(*n as u64)),
-            TypeKind::Evidence(_) => unreachable!("evidence is lowered to tuples before existentialization"),
+            TypeKind::Evidence(_) | TypeKind::Capabilities(_) => unreachable!("evidence is lowered to tuples before existentialization"),
             TypeKind::Tuple(fields) => self.combine_all(3 ^ fields.len() as u64, fields.iter()),
             TypeKind::Union(variants) => self.combine_all(4 ^ variants.len() as u64, variants.iter()),
             TypeKind::Array { length, element } => self.combine_all(5 ^ 2, [length, element]),

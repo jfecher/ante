@@ -174,7 +174,8 @@ impl mir::Definition {
             for expr in resumes {
                 let Expr::Call { callee, arguments, .. } = &mut self.exprs[expr] else { unreachable!() };
                 *callee = Callee::Resume;
-                // Resume is pure, so the evidence it is called with is empty and can be left out
+                // Outside a coroutine the handled code keeps the capabilities of its handle. In one,
+                // the case passes its own evidence once it is lowered.
                 arguments.truncate(1);
             }
         }

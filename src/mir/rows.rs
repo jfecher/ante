@@ -101,10 +101,13 @@ struct Specialization {
 
 /// Returns the row generics of each definition. These are the generics which its own types splice
 /// evidence into, along with the row generics of any generic definition it refers to without
-/// instantiating, since such a definition shares its generics.
+/// instantiating, since such a definition shares its generics. A generic is also a row generic
+/// when it is passed as a row to a definition this one instantiates.
 fn row_generics(program: &Program) -> FxHashMap<DefinitionId, Vec<u32>> {
     let mut generics: FxHashMap<DefinitionId, FxHashSet<u32>> = FxHashMap::default();
-    let mut referrers: FxHashMap<DefinitionId, Vec<DefinitionId>> = FxHashMap::default();
+    // Maps each generic definition to those using it, along with the bindings they instantiate it
+    // with. A use without bindings shares the generics of the user.
+    let mut referrers: FxHashMap<DefinitionId, Vec<(DefinitionId, Option<&[Type]>)>> = FxHashMap::default();
 
     for (id, definition) in &program.definitions {
         let mut own = FxHashSet::default();
@@ -120,12 +123,18 @@ fn row_generics(program: &Program) -> FxHashMap<DefinitionId, Vec<u32>> {
             continue;
         }
         for expr in definition.reachable_exprs() {
+            // An extern has no row generics to pass on
+            if let Expr::Let { value: Prim::Instantiate(target, bindings), .. } = &definition.exprs[expr]
+                && program.is_generic(*target)
+            {
+                referrers.entry(*target).or_default().push((*id, Some(bindings.as_slice())));
+            }
             definition.exprs[expr].for_each_value(|value| {
                 if let Value::Definition(referenced) = value
                     && referenced != id
                     && program.is_generic(*referenced)
                 {
-                    referrers.entry(*referenced).or_default().push(*id);
+                    referrers.entry(*referenced).or_default().push((*id, None));
                 }
             });
         }
@@ -133,10 +142,24 @@ fn row_generics(program: &Program) -> FxHashMap<DefinitionId, Vec<u32>> {
 
     let mut grown: Vec<DefinitionId> = referrers.keys().copied().collect();
     while let Some(referenced) = grown.pop() {
-        for id in referrers.get(&referenced).into_iter().flatten() {
-            let [Some(own), Some(inherited)] = generics.get_disjoint_mut([id, &referenced]) else { unreachable!() };
+        for (id, bindings) in referrers.get(&referenced).into_iter().flatten() {
+            let inherited: Vec<u32> = match bindings {
+                None => generics[&referenced].iter().copied().collect(),
+                Some(bindings) => {
+                    let mut passed = Vec::new();
+                    for row in &generics[&referenced] {
+                        let Some(binding) = bindings.get(*row as usize) else { continue };
+                        match binding.kind() {
+                            TypeKind::Generic(generic) => passed.push(generic.0),
+                            _ => for_each_generic(binding, true, &mut |generic| passed.push(generic)),
+                        }
+                    }
+                    passed
+                },
+            };
+            let own = generics.get_mut(id).expect("every definition has an entry");
             let count = own.len();
-            own.extend(inherited.iter().copied());
+            own.extend(inherited);
             if own.len() != count {
                 grown.push(*id);
             }

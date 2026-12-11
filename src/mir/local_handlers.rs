@@ -310,9 +310,11 @@ impl Carriers {
 
     fn binding_carries(&self, resolver: Resolver, var: Var, value: &Prim) -> bool {
         match value {
-            Prim::Unary(UnaryOp::Transmute, value) => self.carries(resolver, *value),
+            Prim::Unary(UnaryOp::Transmute, value) | Prim::StackAlloc { value, .. } => self.carries(resolver, *value),
             // A projection carries the capability only if what it projects out does
-            Prim::IndexTuple { tuple: operand, .. } | Prim::LookupEvidence { evidence: operand, .. } => {
+            Prim::IndexTuple { tuple: operand, .. }
+            | Prim::LookupEvidence { evidence: operand, .. }
+            | Prim::Unary(UnaryOp::Deref, operand) => {
                 let resolved = resolver.resolve(Value::Var(var));
                 self.carries(resolver, if resolved != Value::Var(var) { resolved } else { *operand })
             },

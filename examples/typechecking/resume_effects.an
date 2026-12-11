@@ -1,7 +1,7 @@
 // Calling `resume` performs whatever its `handle` performs, since resuming runs the rest of the
 // handled code. A function holding one can only be called where those effects are allowed.
 effect Ask =
-    once ask: fn Unit -> I64
+    ask: fn Unit -> I64
 
 call_pure (f: once fn Unit [env] -> a is pure): a is pure = f ()
 
@@ -18,6 +18,13 @@ hidden (): I64 can Fail =
     handle asks ()
     | ask () -> call_pure fn () -> resume 1
 
+// Dropping resume abandons the rest of the handled code, whose drops may perform the same effects
+dropped_hidden (): I64 can Fail =
+    handle asks ()
+    | ask () -> call_pure fn () ->
+        drop resume
+        0
+
 // args: --check --no-color
 // expected exit status: 1
 // expected stderr:
@@ -27,5 +34,10 @@ hidden (): I64 can Fail =
 //    |            ^^^^^^^
 // 19 |     | ask () -> call_pure fn () -> resume 1
 // 
-// Found 1 error and 0 warnings
-
+// examples/typechecking/resume_effects.an:23:12
+// 22 | dropped_hidden (): I64 can Fail =
+// 23 |     handle asks ()	// error: This can perform Fail but that is not allowed here
+//    |            ^^^^^^^
+// 24 |     | ask () -> call_pure fn () ->
+// 
+// Found 2 errors and 0 warnings

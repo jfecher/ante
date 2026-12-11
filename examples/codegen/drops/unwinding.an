@@ -9,7 +9,7 @@ effect Ask =
     ask: fn Unit -> I64
 
 effect Get =
-    once get: fn Unit -> I64
+    get: fn Unit -> I64
 
 effect Stop =
     stop: fn I64 -> I64

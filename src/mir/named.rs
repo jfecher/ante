@@ -255,7 +255,7 @@ impl TypeTable {
                 layout
             },
             TypeKind::Generic(_) | TypeKind::Apply(..) => panic!("the layout of `{typ}` depends on a generic"),
-            TypeKind::Evidence(_) => panic!("evidence has no layout until it is lowered: `{typ}`"),
+            TypeKind::Evidence(_) | TypeKind::Capabilities(_) => panic!("evidence has no layout until it is lowered: `{typ}`"),
         }
     }
 
@@ -281,7 +281,7 @@ impl TypeTable {
                 zero_sized
             },
             TypeKind::Generic(_) | TypeKind::Apply(..) => panic!("the size of `{typ}` depends on a generic"),
-            TypeKind::Evidence(_) => panic!("evidence has no size until it is lowered: `{typ}`"),
+            TypeKind::Evidence(_) | TypeKind::Capabilities(_) => panic!("evidence has no size until it is lowered: `{typ}`"),
         }
     }
 
@@ -335,7 +335,7 @@ fn collect_layout_generics(types: &TypeTable, typ: &Type, generics: &mut Vec<Gen
                 collect_layout_generics(types, environment, generics, visited);
             }
         },
-        TypeKind::Evidence(_) => (),
+        TypeKind::Evidence(_) | TypeKind::Capabilities(_) => (),
         TypeKind::Named(_) if visited.insert(*typ) => {
             collect_layout_generics(types, &types.unfold(typ), generics, visited);
         },

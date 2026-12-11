@@ -5,9 +5,9 @@ import Std.Collections.Deque.empty, push_back, pop_front, is_empty
 import Std.Mem.forget
 
 effect Async =
-    once suspend: fn Unit -> Unit
-    once spawn: fn (fn Unit -> Unit can Async, Print) -> Unit
-    once ticks: fn Unit -> I64
+    suspend: fn Unit -> Unit
+    spawn: fn (fn Unit -> Unit can Async, Print) -> Unit
+    ticks: fn Unit -> I64
 
 type Job k =
    | Start (fn Unit -> Unit can Async, Print)
@@ -42,8 +42,8 @@ worker (name: String) (n: I64): Unit can Async, Print =
     println "${name}: done"
 
 effect Give a =
-    once give: fn a -> Unit
-    once peek: fn Unit -> a
+    give: fn a -> Unit
+    peek: fn Unit -> a
 
 type Given k a =
    | Done

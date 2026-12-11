@@ -6,7 +6,7 @@ impl drop_tag: Drop Tag Print with
         println t.id
 
 effect Yield =
-    once yield: fn Unit -> Unit
+    yield: fn Unit -> Unit
 
 type Kept k =
    | Nothing

@@ -223,19 +223,19 @@ where
 
     /// Converts an effect in a row to the key used to refer to it within evidence
     pub(super) fn effect_key(&self, effect: &TCType) -> EffectKey {
-        if is_non_local_return(effect, self.type_bindings) {
-            return EffectKey { effect: EffectName::NonLocalReturn, args: Vec::new() };
+        if let Some(args) = non_local_return_args(effect, self.type_bindings) {
+            return self.effect_key_of(EffectName::NonLocalReturn, Some(args));
         }
         let Some((name, args)) = effect.definition_head(self.type_bindings) else {
             panic!("effect_key: not an effect type: {effect:?}");
         };
-        self.effect_key_of(name, args)
+        self.effect_key_of(EffectName::Declared(name), args)
     }
 
-    /// The identity of the effect `name` applied to `args` within evidence
-    pub(super) fn effect_key_of(&self, name: TopLevelName, args: Option<&[TCType]>) -> EffectKey {
+    /// The identity of the effect `effect` applied to `args` within evidence
+    pub(super) fn effect_key_of(&self, effect: EffectName, args: Option<&[TCType]>) -> EffectKey {
         let args = mapvec(args.unwrap_or(&[]), |arg| self.convert_type(arg, None));
-        EffectKey { effect: EffectName::Declared(name), args }
+        EffectKey { effect, args }
     }
 
     /// Resolves a row into its concrete effects and its open ends.
@@ -262,16 +262,9 @@ where
             TCType::Variable(_) => (),
             other if other.is_error() => (),
             // No reason to carry capabilities for effects with no operations
-            effect if self.effect_has_no_operations(effect) => (),
+            effect if effect.is_effect_without_operations(self.type_bindings, self.compiler) => (),
             effect => items.push(RowItem::Effect(effect.clone())),
         }
-    }
-
-    /// True if `effect` refers to an effect definition with zero operations.
-    fn effect_has_no_operations(&self, effect: &TCType) -> bool {
-        let Some((name, _)) = effect.definition_head(self.type_bindings) else { return false };
-        let (item, _) = GetItem(name.top_level_item).get(self.compiler);
-        matches!(Self::type_definition(&item), Some(definition) if Self::is_empty_effect(definition))
     }
 
     fn type_definition(item: &TopLevelItem) -> Option<&TypeDefinition> {
@@ -388,9 +381,8 @@ where
 
     /// Resolves an entry of an effect row to its capability tuple type
     pub(super) fn effect_capability_tuple_type_of(&self, effect: &TCType) -> Type {
-        // The capability is the return point being returned to
-        if is_non_local_return(effect, self.type_bindings) {
-            return Type::POINTER;
+        if non_local_return_args(effect, self.type_bindings).is_some() {
+            return non_local_return_record();
         }
         let Some((name, args)) = effect.definition_head(self.type_bindings) else {
             panic!("effect_capability_tuple_type_of: not an effect type: {effect:?}");
@@ -434,7 +426,7 @@ where
                             return Type::evidence(Vec::new());
                         }
                         let capability = self.effect_capability_tuple_type(id, args);
-                        let key = self.effect_key_of(id, args);
+                        let key = self.effect_key_of(EffectName::Declared(id), args);
                         return Type::evidence(vec![EvidenceEntry::Capability { key, capability }]);
                     }
                 }
@@ -445,7 +437,7 @@ where
             Origin::TypeResolution | Origin::ArgumentResolution => {
                 unreachable!("Types should never be Origin::TypeResolution or ArgumentResolution")
             },
-            Origin::Builtin(builtin) => self.convert_builtin_type(builtin),
+            Origin::Builtin(builtin) => self.convert_builtin_type(builtin, args),
         }
     }
 
@@ -584,7 +576,7 @@ where
         }
     }
 
-    fn convert_builtin_type(&self, builtin: Builtin) -> Type {
+    fn convert_builtin_type(&self, builtin: Builtin, args: Option<&[TCType]>) -> Type {
         match builtin {
             Builtin::Unit => Type::UNIT,
             Builtin::Char => Type::CHAR,
@@ -597,8 +589,8 @@ where
             Builtin::Intrinsic => unreachable!("Builtin::Intrinsic is not a type"),
             // An effect used as a type is the evidence of the row holding just that effect
             Builtin::NonLocalReturn => {
-                let key = EffectKey { effect: EffectName::NonLocalReturn, args: Vec::new() };
-                Type::evidence(vec![EvidenceEntry::Capability { key, capability: Type::POINTER }])
+                let key = self.effect_key_of(EffectName::NonLocalReturn, args);
+                Type::evidence(vec![EvidenceEntry::Capability { key, capability: non_local_return_record() }])
             },
         }
     }
@@ -649,7 +641,20 @@ pub(super) fn method_field_type(method: Type) -> Type {
     }
 }
 
-/// True if the effect is [Builtin::NonLocalReturn]
-fn is_non_local_return(effect: &TCType, bindings: &crate::type_inference::types::TypeBindings) -> bool {
-    *effect.follow(bindings) == TCType::NON_LOCAL_RETURN
+/// The capability record of [Builtin::NonLocalReturn], which holds the frame of the return point
+/// being returned to
+pub(super) fn non_local_return_record() -> Type {
+    Type::tuple(vec![Type::POINTER])
+}
+
+/// The arguments of the effect if it is [Builtin::NonLocalReturn], which are the type returned
+fn non_local_return_args<'a>(
+    effect: &'a TCType, bindings: &'a crate::type_inference::types::TypeBindings,
+) -> Option<&'a [TCType]> {
+    match effect.follow(bindings) {
+        TCType::Application(constructor, args) if *constructor.follow(bindings) == TCType::NON_LOCAL_RETURN => {
+            Some(args.as_slice())
+        },
+        _ => None,
+    }
 }

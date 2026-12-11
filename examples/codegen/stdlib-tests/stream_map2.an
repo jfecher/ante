@@ -1,0 +1,66 @@
+// map2 pulls one element from the second stream for each element of the first, starting the
+// second stream only once the first has produced an element.
+import Std.Stream.map2, zip, iota
+
+type Tag = id: U32
+
+impl drop_tag: Drop Tag Print with
+    drop tag =
+        print "drop "
+        println tag.id
+
+tags (start: U32) (n: U32) = move fn () can Emit Tag, Print ->
+    println "start ${start}"
+    for i in 0 .. n do
+        emit (Tag (start + i))
+    println "end ${start}"
+
+none () = move fn () can Emit U32 -> ()
+
+main () =
+    // The second stream never starts
+    for pair in zip (none ()) (tags 10 3) do
+        (a, b) = pair
+        println "pair ${a} ${b.id}"
+
+    // The second stream is dropped while suspended, after the first stream ends
+    for pair in zip (tags 0 2) (tags 10 3) do
+        (a, b) = pair
+        println "pair ${a.id} ${b.id}"
+
+    // The first stream outlasts the second
+    for pair in zip (tags 20 3) (tags 30 2) do
+        (a, b) = pair
+        println "pair ${a.id} ${b.id}"
+
+    // An effectful function
+    var total = 0
+    for x in map2 (iota 3) (iota 3) (fn a b -> total += a * b; a + b) do
+        println x
+    println total
+
+// args: --delete-binary --no-color
+// expected stdout:
+// start 0
+// start 10
+// pair 0 10
+// drop 10
+// drop 0
+// pair 1 11
+// drop 11
+// drop 1
+// end 0
+// start 20
+// start 30
+// pair 20 30
+// drop 30
+// drop 20
+// pair 21 31
+// drop 31
+// drop 21
+// end 30
+// drop 22
+// 0
+// 2
+// 4
+// 5

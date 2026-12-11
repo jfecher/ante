@@ -76,7 +76,7 @@ impl Eraser {
                 return_type: self.erase(types, &function.return_type),
             }),
             TypeKind::Primitive(_) | TypeKind::U32(_) => unreachable!("handled above"),
-            TypeKind::Generic(_) | TypeKind::Apply(..) | TypeKind::Evidence(_) => {
+            TypeKind::Generic(_) | TypeKind::Apply(..) | TypeKind::Evidence(_) | TypeKind::Capabilities(_) => {
                 unreachable!("`{typ}` is lowered before zero-sized values are erased")
             },
         };

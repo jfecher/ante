@@ -1,5 +1,5 @@
 effect Yield =
-    once yield: fn Unit -> Unit
+    yield: fn Unit -> Unit
 
 type Kept k =
    | Nothing
@@ -15,7 +15,7 @@ consume (_s: String): Unit = ()
 store (slot: mut 's Bool) (value: Bool): Unit can Mutate 's =
     slot := value
 
-// error: reassigned after the handle, while kept still holds its resume
+// ok: the body reads n again when resumed, like a closure capturing it would
 assigns_after (): Unit =
     var n = true
     kept = handle
@@ -45,7 +45,7 @@ assigns_after_last_use (): Unit =
     finish kept
     n := false
 
-// error: mutated through a reference after the handle
+// ok: the body holds no reference into n while suspended
 mutates_after (): Unit =
     var n = true
     kept = handle
@@ -65,7 +65,7 @@ moves_after (): Unit =
     consume s
     finish kept
 
-// error: the resume refers to s, which the body moved before suspending
+// ok: the body moves s, so it owns it like a closure would
 moves_within (): Unit =
     s = "hi"
     kept = handle
@@ -75,7 +75,7 @@ moves_within (): Unit =
         | yield () -> Kept.Later resume
     finish kept
 
-// ok: the body owns s
+// ok: the body owns everything it captures
 moves_owned (): Unit =
     s = "hi"
     kept = move handle
@@ -85,7 +85,7 @@ moves_owned (): Unit =
         | yield () -> Kept.Later resume
     finish kept
 
-// error: the loop reassigns n before the handle on its next iteration
+// ok: each kept reads n again when resumed
 loops (): Unit =
     var n = true
     var kept = Kept.Nothing
@@ -138,55 +138,12 @@ main () = ()
 // args: --check --no-color
 // expected exit status: 1
 // expected stderr:
-// examples/typechecking/resume_invalidation.an:26:12
-// 24 |         | yield () -> Kept.Later resume
-// 25 |     n := false	// note: kept may be invalidated by this mutation
-//    |     ----------
-// 26 |     finish kept	// error: kept may have been invalidated by an earlier mutation
-//    |            ^^^^
-// 
-// examples/typechecking/resume_invalidation.an:56:12
-// 54 |         | yield () -> Kept.Later resume
-// 55 |     store (mut n) false	// note: kept may be invalidated by this mutation
-//    |     -------------------
-// 56 |     finish kept	// error: kept may have been invalidated by an earlier mutation
-//    |            ^^^^
-// 
 // examples/typechecking/resume_invalidation.an:66:12
 // 64 |         | yield () -> Kept.Later resume
 // 65 |     consume s	// note: s was previously moved here
 //    |             -
 // 66 |     finish kept	// error: This reference may refer to s which has already been moved
 //    |            ^^^^
-// 
-// examples/typechecking/resume_invalidation.an:75:34
-// 71 |     kept = handle
-// 72 |             consume s	// note: s was previously moved here
-//    |                     -
-// 73 |             yield ()
-// 74 |             Kept.Nothing
-//    |         // error: This reference may refer to s which has already been moved
-// 75 |         | yield () -> Kept.Later resume
-//    |                                  ^^^^^^
-// 76 |     finish kept
-// 
-// examples/typechecking/resume_invalidation.an:95:16
-// 93 |     while i < 3 do
-// 94 |         n := not n	// note: kept may be invalidated by this mutation
-//    |         ----------
-// 95 |         finish kept	// error: kept may have been invalidated by an earlier mutation
-//    |                ^^^^
-// 96 |         kept := handle
-// 
-// examples/typechecking/resume_invalidation.an:101:12
-//  93 |     while i < 3 do
-//  94 |         n := not n	// note: kept may be invalidated by this mutation
-//     |         ----------
-//  95 |         finish kept
-// ... | 
-// 100 |         i += 1
-// 101 |     finish kept	// error: kept may have been invalidated by an earlier mutation
-//     |            ^^^^
 // 
 // examples/typechecking/resume_invalidation.an:134:12
 // 132 |         | yield () -> if s == "hi" then Kept.Later resume else Kept.Nothing
@@ -195,4 +152,5 @@ main () = ()
 // 134 |     finish kept	// error: This reference may refer to s which has already been moved
 //     |            ^^^^
 // 
-// Found 7 errors and 0 warnings
+// Found 2 errors and 0 warnings
+

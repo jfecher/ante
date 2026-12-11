@@ -100,9 +100,16 @@ pub(crate) enum ResumeUse {
     /// This case is like [ResumeUse::Scoped], but another case of the same handle is a
     /// [ResumeUse::Value], so the body runs in a coroutine
     Driven,
-    /// The case uses resume as a value which may be stored or captured. Only an operation declared
-    /// `once` allows this. The body of the handle runs in a coroutine, which the resume value owns.
+    /// The case uses resume as a value which may be stored or captured. The body of the handle
+    /// runs in a coroutine, which the resume value owns.
     Value,
+}
+
+impl ResumeUse {
+    /// True if the body of the case's handle runs in a coroutine
+    pub(crate) fn in_coroutine(self) -> bool {
+        self != ResumeUse::Scoped
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -410,6 +417,10 @@ pub(crate) enum Prim {
         prefix: Type,
     },
     MakeEvidence(Vec<EvidenceItem>),
+    /// Copies each capability the evidence points to, giving [TypeKind::Capabilities] for its type
+    ReadCapabilities(Value),
+    /// Evidence pointing to each capability held by the [TypeKind::Capabilities] the pointer points to
+    EvidenceInto(Value),
 
     /// A stack slot holding the value, marked immutable if it is never stored to afterward
     StackAlloc {
@@ -748,6 +759,8 @@ macro_rules! visit_prim_values {
             | Prim::ClosureEnvironment(a)
             | Prim::LookupEvidence { evidence: a, .. }
             | Prim::RestEvidence { evidence: a, .. }
+            | Prim::ReadCapabilities(a)
+            | Prim::EvidenceInto(a)
             | Prim::StackAlloc { value: a, .. }
             | Prim::StackAllocBytes(a)
             | Prim::AllocShared(a)
@@ -942,6 +955,8 @@ impl Prim {
             | Prim::MakeEvidence(_)
             | Prim::LookupEvidence { .. }
             | Prim::RestEvidence { .. }
+            | Prim::ReadCapabilities(_)
+            | Prim::EvidenceInto(_)
             | Prim::PackClosure { .. }
             | Prim::ClosureEnvironment(_)
             | Prim::Instantiate(..)

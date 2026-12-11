@@ -1,0 +1,22 @@
+type Box = x: I32
+
+// The resumed reference may point to anything of whoever resumes, so its place has to be named
+// on the effect for the handled code to be held to it
+effect Ask =
+    ask: fn Unit -> ref Box
+
+effect Named 'b =
+    named: fn Unit -> ref 'b Box
+
+main () = ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/operation_result_place.an:6:21
+// 5 | effect Ask =
+//   |     // error: A reference in this position requires an explicit `'a` place
+// 6 |     ask: fn Unit -> ref Box
+//   |                     ^^^
+// 
+// Found 1 error and 0 warnings

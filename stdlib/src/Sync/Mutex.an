@@ -32,11 +32,11 @@ of (value: t): Mutex t =
 ///
 /// This may deadlock 
 #pub
-with_lock (m: ref Mutex t) (f: once fn (mut t) => r): r =
+with_lock (m: ref Mutex t) (f: once fn (mut 'v t) => r): r =
     pthread_mutex_lock m.raw
 
     // We have to use an unsafe conversion for the internal mutability here
-    ref_to_mut: fn (ref t) -> mut t = transmute
+    ref_to_mut: fn (ref t) -> mut 'v t = transmute
     result = f (ref_to_mut m.value)
 
     pthread_mutex_unlock m.raw

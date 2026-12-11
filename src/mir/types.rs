@@ -204,6 +204,10 @@ pub enum TypeKind {
     /// capabilities once every row generic is substituted.
     Evidence(Vec<EvidenceEntry>),
 
+    /// The capabilities which evidence of the given type points to, held by value. It is lowered
+    /// to a tuple of them along with the evidence.
+    Capabilities(Type),
+
     /// A user-defined type, whose body is kept once in the program's [super::named::TypeTable].
     /// A type holding itself does so through its name.
     Named(NamedType),
@@ -269,6 +273,9 @@ impl Display for EffectName {
 /// One slot of an effect row's evidence
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum EvidenceEntry {
+    /// The slot holds a pointer to a capability of type `capability`. Every copy of the evidence
+    /// then refers to the same capability, which a resumed coroutine relies on to use the
+    /// capabilities of whoever resumed it.
     Capability {
         key: EffectKey,
         capability: Type,
@@ -397,6 +404,7 @@ impl TypeKind {
             },
             TypeKind::Named(named) => all(&named.args) | HAS_NAMED,
             TypeKind::Apply(_, args) => all(args) | HAS_GENERICS,
+            TypeKind::Capabilities(evidence) => evidence.0.flags,
         }
     }
 }
@@ -493,6 +501,10 @@ impl Type {
     /// The evidence type of entries which are already in canonical order
     pub(crate) fn canonical_evidence(entries: Vec<EvidenceEntry>) -> Type {
         TypeKind::Evidence(entries).into()
+    }
+
+    pub(crate) fn capabilities(evidence: Type) -> Type {
+        TypeKind::Capabilities(evidence).into()
     }
 
     /// Rebuilds evidence entries with substitute applied to each, splicing in the evidence each
@@ -626,6 +638,7 @@ impl Type {
                 try_map_each(&named.args, f).map(|args| Type::named(named.id, named.name.clone(), args))
             },
             TypeKind::Apply(generic, args) => try_map_each(args, f).map(|args| TypeKind::Apply(*generic, args).into()),
+            TypeKind::Capabilities(evidence) => f(evidence).map(Type::capabilities),
         }
     }
 
@@ -649,6 +662,7 @@ impl Type {
                 EvidenceEntry::Rest { .. } => false,
             }),
             TypeKind::Named(NamedType { args, .. }) | TypeKind::Apply(_, args) => args.iter().any(f),
+            TypeKind::Capabilities(evidence) => f(evidence),
         }
     }
 
@@ -859,7 +873,7 @@ fn is_atom(t: &Type) -> bool {
         },
         TypeKind::Named(named) => named.args.is_empty() || named.is_pair(),
         TypeKind::Evidence(entries) => entries.is_empty(),
-        TypeKind::Function(_) | TypeKind::Array { .. } | TypeKind::Apply(..) => false,
+        TypeKind::Function(_) | TypeKind::Array { .. } | TypeKind::Apply(..) | TypeKind::Capabilities(_) => false,
     }
 }
 
@@ -933,6 +947,7 @@ impl Display for TypeKind {
                 write!(f, "{{{}}}", variants.join(" | "))
             },
             TypeKind::Array { length, element } => write!(f, "Array {length} {}", Argument(element)),
+            TypeKind::Capabilities(evidence) => write!(f, "Capabilities {}", Argument(evidence)),
             TypeKind::U32(n) => write!(f, "{n}"),
             TypeKind::Named(named) if named.is_pair() => {
                 let elements = mapvec(named.pair_elements(), |element| Element(&element).to_string());

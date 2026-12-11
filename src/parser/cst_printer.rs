@@ -1118,10 +1118,6 @@ impl<'a> CstDisplay<'a> {
     fn fmt_declaration(
         &self, declaration: &Declaration, context: &impl IdStore, f: &mut Formatter,
     ) -> std::fmt::Result {
-        match declaration.resume {
-            crate::parser::cst::ResumeKind::Scoped => (),
-            crate::parser::cst::ResumeKind::Once => write!(f, "once ")?,
-        }
         self.fmt_name(declaration.name, context, f)?;
         write!(f, ": ")?;
         self.fmt_type(&declaration.typ, context, f)

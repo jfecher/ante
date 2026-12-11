@@ -13,6 +13,13 @@
 //! of the function containing it.
 //! - The capability, the slot for the body's result and what their closures point to are built
 //!   on the coroutine's own stack.
+//! - The other capabilities the body uses are those of whoever is driving it. The drive loop
+//!   copies them into the coroutine's state each time it resumes the body, and the evidence of the
+//!   body points into that state, so code suspended in the body uses those of the next resume
+//!   once it runs again. Copying them each time also keeps up with a driver whose own
+//!   capabilities change, which happens when it runs in the body of another coroutine.
+//! - A case is given the evidence of the drive loop running it. Calling or dropping resume
+//!   replaces the capabilities in the state and may free it, so a case never reads those.
 //! - The coroutine belongs to whichever drive loop is running it, which frees it once the body
 //!   finishes. While a case holds resume it belongs to that instead, and dropping resume calls
 //!   the function at the start of the state it points to.
@@ -34,10 +41,10 @@ use super::{
     Callee, ContId, ContKind, Definition, DefinitionId, DefinitionKind, Expr, ExprId, GenericBindings, IntConstant,
     Prim, Type, TypeKind, UnaryOp, Value,
     edit::{
-        Binding, bind, call, call_value, free, function_value, instantiate, is_null, load_field, malloc,
+        Binding, bind, call, call_value, field_pointer, free, function_value, instantiate, is_null, load_field, malloc,
         new_definition, null_pointer, pointers_equal, runtime, store_field, undefined,
     },
-    handlers::{Case, Context, Lowering, case_function, pack_operation, resume_signature, split_case_type},
+    handlers::{Case, CaseSignature, Context, Lowering, case_function, pack_operation},
     resolve::{Lets, Resolver},
 };
 
@@ -92,16 +99,35 @@ enum Operation {
 
 /// The state of a coroutine, which every resume of its handle points to. It holds the function
 /// dropping a resume, the coroutine, the result slot of the operation the body is suspended
-/// in, where to tell the drive loop running the case that it resumed in tail position, then each
-/// case the drive loop runs.
+/// in, where to tell the drive loop running the case that it resumed in tail position, a pointer
+/// to its capabilities, each case the drive loop runs, then the capabilities for the given evidence.
 ///
-/// The last two of the fixed fields are set each time an operation is passed to a case.
-fn resume_state_type(handler_types: &[Type]) -> Type {
-    Type::tuple(state_header().into_iter().chain(handler_types.iter().cloned()).collect())
+/// The result slot and where to tell the drive loop are set each time an operation is passed to
+/// a case.
+fn resume_state_type(handler_types: &[Type], evidence: Type) -> Type {
+    let handlers = handler_types.iter().cloned();
+    Type::tuple(state_header().into_iter().chain(handlers).chain([Type::capabilities(evidence)]).collect())
 }
 
-fn state_header() -> [Type; 4] {
-    [drop_type(), Type::POINTER, Type::POINTER, Type::POINTER]
+fn state_header() -> [Type; 5] {
+    [drop_type(), Type::POINTER, Type::POINTER, Type::POINTER, Type::POINTER]
+}
+
+/// The pointer to the capabilities of the coroutine with the given state
+pub(super) fn cell(d: &mut Definition, b: &mut Bindings, state: Value) -> Value {
+    load_field(d, b, state, &state_header_type(), state::CELL, Type::POINTER)
+}
+
+/// The evidence made of the capabilities held by the coroutine with the given state
+fn state_evidence(d: &mut Definition, b: &mut Bindings, state: Value, evidence_type: Type) -> Value {
+    let cell = cell(d, b, state);
+    bind(d, b, evidence_type, Prim::EvidenceInto(cell))
+}
+
+/// Make the capabilities of the given evidence those of the coroutine whose cell this is
+fn store_capabilities(d: &mut Definition, b: &mut Bindings, cell: Value, evidence: Value, evidence_type: Type) {
+    let capabilities = bind(d, b, Type::capabilities(evidence_type), Prim::ReadCapabilities(evidence));
+    bind(d, b, Type::UNIT, Prim::Store { pointer: cell, value: capabilities });
 }
 
 /// The fields of a coroutine's state which do not depend on its handle. A case only knows these.
@@ -109,10 +135,11 @@ fn state_header_type() -> Type {
     Type::tuple(state_header().to_vec())
 }
 
-/// The type of the code dropping a resume, given the state resume points to. The drop
-/// method the builder provides for resume reads it from the start of that state.
+/// The type of the code dropping a resume, given the state resume points to and a pointer to
+/// the evidence of whoever drops it. The drop method the builder provides for resume reads it
+/// from the start of that state.
 pub(super) fn drop_type() -> Type {
-    Type::function(vec![Type::POINTER], Type::UNIT)
+    Type::function(vec![Type::POINTER, Type::POINTER], Type::UNIT)
 }
 
 mod state {
@@ -120,7 +147,8 @@ mod state {
     pub(super) const COROUTINE: u32 = 1;
     pub(super) const RESULT_SLOT: u32 = 2;
     pub(super) const RESUMED: u32 = 3;
-    pub(super) const HANDLERS: u32 = 4;
+    pub(super) const CELL: u32 = 4;
+    pub(super) const HANDLERS: u32 = 5;
 }
 
 /// The handle expression to lower
@@ -140,22 +168,26 @@ pub(super) fn lower_handle(
     let Handle { expr: handle, further, body, exit, capability_type } = handle;
     let generic_count = definition.generic_count;
     let result_type = definition.parameter_type(exit);
-    let Expr::Call { callee, .. } = definition.exprs[body] else { unreachable!("the body of a `handle` is a call") };
+    let Expr::Call { callee, ref arguments, .. } = definition.exprs[body] else {
+        unreachable!("the body of a `handle` is a call")
+    };
     let (body_value, body_is_closure) = callee.function().unwrap();
+    // The body starts with the capabilities of the handle
+    let handle_evidence = *arguments.last().unwrap();
+    let evidence_type = *case_function(body_type).parameters.last().unwrap();
 
     let driven: Vec<Driven> = cases
         .iter()
         .filter(|case| case.info.lowering() == Lowering::Reify)
         .map(|case| {
-            let (function, argument_types, operation_result) = split_case_type(&case.case_type);
-            let resume = resume_signature(&case.case_type);
+            let signature = CaseSignature::new(&case.case_type, case.info.resume_use);
             Driven {
                 handler: case.handler,
                 handler_type: case.case_type,
-                is_closure: function.environment().is_some(),
-                argument_types,
-                operation_result,
-                resume_parameters: resume.parameters.clone(),
+                is_closure: signature.function.environment().is_some(),
+                argument_types: signature.arguments().to_vec(),
+                operation_result: signature.operation_result(),
+                resume_parameters: signature.resume.parameters.clone(),
             }
         })
         .collect();
@@ -168,8 +200,8 @@ pub(super) fn lower_handle(
         value
     });
     let handler_types = mapvec(&driven, |case| case.handler_type);
-    let state_type = resume_state_type(&handler_types);
-    let drive_type = Type::function(vec![Type::POINTER], result_type);
+    let state_type = resume_state_type(&handler_types, evidence_type);
+    let drive_type = Type::function(vec![Type::POINTER, evidence_type], result_type);
     let drive_id = next_definition_id();
     let resumes = mapvec(&driven, |case| {
         let resume = resume_function(case, drive_id, &drive_type, &result_type, generic_count);
@@ -177,21 +209,32 @@ pub(super) fn lower_handle(
         context.new_definitions.push(resume);
         value
     });
-    let drop = resume_drop_function(drive_id, &drive_type, &result_type, generic_count);
+    let drop = resume_drop_function(drive_id, &drive_type, &result_type, evidence_type, generic_count);
     let drop_value = (drop.id, drop.typ);
     context.new_definitions.push(drop);
-    let drive = drive_function(drive_id, &driven, &resumes, &result_type, generic_count);
+    let drive = drive_function(drive_id, &driven, &resumes, &result_type, evidence_type, generic_count);
     context.new_definitions.push(drive);
 
     let mut bindings = Vec::new();
     let b = &mut bindings;
 
+    // The state lives as long as the coroutine, which resume may keep alive past this function
+    let size = bind(definition, b, Type::USZ, Prim::SizeOf(state_type));
+    let state = malloc(definition, b, size);
+    let drop = function_value(definition, b, drop_value.0, drop_value.1);
+    store_field(definition, b, state, &state_type, state::DROP, drop);
+    for (index, case) in driven.iter().enumerate() {
+        store_field(definition, b, state, &state_type, state::HANDLERS + index as u32, case.handler);
+    }
+    let cell = field_pointer(definition, b, state, &state_type, state::HANDLERS + driven.len() as u32);
+    store_field(definition, b, state, &state_type, state::CELL, cell);
+
     // The body wrapper may be generic, and so need type information C cannot pass when starting
     // the coroutine. So every coroutine starts in one shared entry function, which calls the
     // wrapper it finds at the start of the user data.
     let wrapper_type = Type::function(vec![Type::POINTER], Type::UNIT);
-    let mut user_data_types = vec![wrapper_type, *body_type];
-    let mut user_data = vec![body_value];
+    let mut user_data_types = vec![wrapper_type, *body_type, Type::POINTER];
+    let mut user_data = vec![body_value, state];
 
     let mut next_wrapper = wrappers.iter();
     let operations = mapvec(cases, |case| {
@@ -213,7 +256,7 @@ pub(super) fn lower_handle(
     });
 
     let user_data_type = Type::tuple(user_data_types);
-    let body = Body { typ: body_type, is_closure: body_is_closure, result_type: &result_type };
+    let body = Body { typ: body_type, is_closure: body_is_closure, result_type: &result_type, evidence_type };
     let body_wrapper = body_wrapper(&user_data_type, &operations, &capability_type, body, generic_count);
     let wrapper = function_value(definition, b, body_wrapper.id, wrapper_type);
     context.new_definitions.push(body_wrapper);
@@ -225,21 +268,13 @@ pub(super) fn lower_handle(
     let user_data = bind(definition, b, Type::POINTER, Prim::StackAlloc { value: user_data, immutable: false });
     let entry = bind(definition, b, Type::POINTER, Prim::Unary(UnaryOp::Transmute, entry));
     let coroutine = runtime(definition, b, "mco_coro_init", vec![entry, user_data], Type::POINTER);
-
-    // The state lives as long as the coroutine, which resume may keep alive past this function
-    let size = bind(definition, b, Type::USZ, Prim::SizeOf(state_type));
-    let state = malloc(definition, b, size);
-    let drop = function_value(definition, b, drop_value.0, drop_value.1);
-    store_field(definition, b, state, &state_type, state::DROP, drop);
     store_field(definition, b, state, &state_type, state::COROUTINE, coroutine);
-    for (index, case) in driven.iter().enumerate() {
-        store_field(definition, b, state, &state_type, state::HANDLERS + index as u32, case.handler);
-    }
     let drive = function_value(definition, b, drive_id, drive_type);
 
     // The coroutine is the drive loop's from here on. The body or a case may unwind past this
     // handle, which continues unwinding as for any other call.
-    let result = call_value(definition, b, result_type, Callee::Function(drive), vec![state], Some(further));
+    let arguments = vec![state, handle_evidence];
+    let result = call_value(definition, b, result_type, Callee::Function(drive), arguments, Some(further));
     let done = definition.push(Expr::Jump { cont: exit, arguments: vec![result] });
     definition.replace(handle, bindings, done);
 }
@@ -281,11 +316,13 @@ struct Body<'a> {
     typ: &'a Type,
     is_closure: bool,
     result_type: &'a Type,
+    /// The type of the evidence the body takes last
+    evidence_type: Type,
 }
 
 /// `fn (coroutine: Pointer) -> Unit`, where the coroutine starts. Builds the capability from the
-/// coroutine's user data, calls the body with it, then suspends with the result as the
-/// coroutine's last message.
+/// coroutine's user data, calls the body with it and evidence pointing into the coroutine's
+/// state, then suspends with the result as the coroutine's last message.
 ///
 /// Everything it allocates is on the coroutine's stack, which lives as long as the body may run.
 /// The user data is only valid as the coroutine starts, so it is copied out first. It suspends
@@ -311,19 +348,20 @@ fn body_wrapper(
         bind(d, b, fields[index as usize], Prim::IndexTuple { tuple: user_data, index })
     };
     let body_value = field(d, &mut b);
+    let state = field(d, &mut b);
 
     // The operations run by the drive loop find the coroutine through their environment
     let coroutine_slot = bind(d, &mut b, Type::tuple(vec![Type::POINTER]), Prim::MakeTuple(vec![coroutine]));
     let coroutine_slot = bind(d, &mut b, Type::POINTER, Prim::StackAlloc { value: coroutine_slot, immutable: false });
     let operations = mapvec(operations, |operation| match operation {
         Operation::Direct { function, generics, function_type, has_environment } => {
-            // Such a case neither exits nor pushes frames, so it only finds its environment here.
-            // The wrapper shares the generics of the handle's definition, which the case's are
-            // given in terms of.
+            // Such a case neither exits nor pushes frames, so it only finds its environment and
+            // the state holding its capabilities here. The wrapper shares the generics of the
+            // handle's definition, which the case's are given in terms of.
             let function = instantiate(d, &mut b, *function, generics.clone(), *function_type);
             let environment = if *has_environment { field(d, &mut b) } else { Value::Unit };
             let none = null_pointer(d, &mut b);
-            pack_operation(d, &mut b, function, environment, none, none, *function_type)
+            pack_operation(d, &mut b, function, environment, state, none, *function_type)
         },
         Operation::Driven { wrapper, wrapper_type } => {
             let function = function_value(d, &mut b, *wrapper, *wrapper_type);
@@ -333,9 +371,11 @@ fn body_wrapper(
     let capability = bind(d, &mut b, *capability_type, Prim::MakeTuple(operations));
     let result_slot = bind(d, &mut b, Type::POINTER, Prim::StackAllocUninit(*body.result_type));
 
-    // The body takes its capability then the unit argument of the lambda it was written as
-    let unit_arguments = case_function(body.typ).parameters.len() - 1;
-    let arguments = std::iter::once(capability).chain(std::iter::repeat_n(Value::Unit, unit_arguments)).collect();
+    // The body takes its capability, the unit argument of the lambda it was written as, then its
+    // evidence
+    let evidence = state_evidence(d, &mut b, state, body.evidence_type);
+    let units = std::iter::repeat_n(Value::Unit, case_function(body.typ).parameters.len() - 2);
+    let arguments = std::iter::once(capability).chain(units).chain([evidence]).collect();
     let callee = Callee::new(body_value, body.is_closure);
     let result = call_value(d, &mut b, *body.result_type, callee, arguments, None);
     bind(d, &mut b, Type::UNIT, Prim::Store { pointer: result_slot, value: result });
@@ -373,42 +413,42 @@ pub(super) fn coroutine_entry() -> Definition {
 /// loop means an operation performed while dropping is handled like any other.
 ///
 /// If that unwinds to some handle in turn, a case run on the way exited one. The unwound
-/// continuation is then jumped to with its target instead.
+/// expression is then run with its target instead.
+///
+/// The marker is set here rather than by a capability the drive loop is given, so it is also read
+/// back here once the drive loop returns.
 fn abandon(
-    d: &mut Definition, drive: Value, result_type: &Type, coroutine: Value, state: Value, then: ExprId,
+    d: &mut Definition, drive: Value, result_type: &Type, coroutine: Value, drive_arguments: Vec<Value>, then: ExprId,
     unwound: impl FnOnce(&mut Definition, Value) -> ExprId,
 ) -> ExprId {
-    let after = d.new_cont(ContKind::Join, Vec::new());
-    d.conts[after].body = Some(then);
-
-    let target = d.new_var(Type::POINTER);
-    let landed = d.new_cont(ContKind::Join, vec![target]);
-    let target = Value::Var(target);
-    let mut b = Vec::new();
-    let finished = pointers_equal(d, &mut b, target, coroutine);
-    let done = d.push(Expr::Jump { cont: after, arguments: Vec::new() });
-    let further = unwound(d, target);
-    let branch = d.push(Expr::If { condition: finished, then: done, else_: further });
-    d.conts[landed].body = Some(d.prepend(b, branch));
-
     let mut b = Vec::new();
     let marker = bind(d, &mut b, Type::POINTER, Prim::UnwindMarker);
     bind(d, &mut b, Type::UNIT, Prim::Store { pointer: marker, value: coroutine });
-    call_value(d, &mut b, *result_type, Callee::Function(drive), vec![state], Some(landed));
-    let done = d.push(Expr::Jump { cont: after, arguments: Vec::new() });
-    let run = d.prepend(b, done);
-    d.push(Expr::LetCont { conts: vec![after, landed], rest: run })
+    call_value(d, &mut b, *result_type, Callee::Function(drive), drive_arguments, None);
+
+    let target = bind(d, &mut b, Type::POINTER, Prim::Unary(UnaryOp::Deref, marker));
+    let none = null_pointer(d, &mut b);
+    bind(d, &mut b, Type::UNIT, Prim::Store { pointer: marker, value: none });
+    let finished = pointers_equal(d, &mut b, target, coroutine);
+    let further = unwound(d, target);
+    let branch = d.push(Expr::If { condition: finished, then, else_: further });
+    d.prepend(b, branch)
 }
 
-/// `fn (state: Pointer) -> Unit`, the code dropping the resume of one handle. It runs when
-/// resume is dropped instead of called and ends the coroutine, which frees the state with it.
-fn resume_drop_function(drive: DefinitionId, drive_type: &Type, result_type: &Type, generic_count: u32) -> Definition {
+/// `fn (state: Pointer) (evidence: Pointer) -> Unit`, the code dropping the resume of one handle.
+/// It runs when resume is dropped instead of called and ends the coroutine, which frees the state
+/// with it. The body drops what it holds with the capabilities of whoever drops resume.
+fn resume_drop_function(
+    drive: DefinitionId, drive_type: &Type, result_type: &Type, evidence_type: Type, generic_count: u32,
+) -> Definition {
+    let parameters = vec![Type::POINTER, Type::POINTER];
     let (mut definition, parameters) =
-        new_definition("handle_resume_drop", generic_count, vec![Type::POINTER], Type::NO_CLOSURE_ENV, Type::UNIT);
+        new_definition("handle_resume_drop", generic_count, parameters, Type::NO_CLOSURE_ENV, Type::UNIT);
     let d = &mut definition;
     let state = parameters[0];
 
     let mut b = Vec::new();
+    let evidence = bind(d, &mut b, evidence_type, Prim::Unary(UnaryOp::Deref, parameters[1]));
     // Read before the drive loop frees the state
     let coroutine = load_field(d, &mut b, state, &state_header_type(), state::COROUTINE, Type::POINTER);
     let drive = function_value(d, &mut b, drive, *drive_type);
@@ -416,14 +456,14 @@ fn resume_drop_function(drive: DefinitionId, drive_type: &Type, result_type: &Ty
     // Whoever drops resume goes on afterward even if a case run on the way exits some handle
     let done = |d: &mut Definition| d.push(Expr::Jump { cont: ContId::RETURN, arguments: vec![Value::Unit] });
     let then = done(d);
-    let ended = abandon(d, drive, result_type, coroutine, state, then, |d, _| done(d));
+    let ended = abandon(d, drive, result_type, coroutine, vec![state, evidence], then, |d, _| done(d));
     d.body = d.prepend(b, ended);
     definition
 }
 
-/// `resume: fn operation_result [Pointer] -> result`. Its environment points to the state of
-/// its coroutine. It stores its argument into the performer's result slot then drives the
-/// coroutine again.
+/// `resume: fn operation_result evidence [Pointer] -> result`. Its environment points to the
+/// state of its coroutine. It stores its argument into the performer's result slot, then drives
+/// the coroutine again with the evidence of its caller.
 fn resume_function(
     case: &Driven, drive: DefinitionId, drive_type: &Type, result_type: &Type, generic_count: u32,
 ) -> Definition {
@@ -438,40 +478,45 @@ fn resume_function(
     bind(d, &mut b, Type::UNIT, Prim::Store { pointer: result_slot, value });
 
     let drive = function_value(d, &mut b, drive, *drive_type);
-    let result = call(d, &mut b, *result_type, drive, vec![state]);
+    let result = call(d, &mut b, *result_type, drive, vec![state, parameters[1]]);
     d.body = d.returning(b, result);
     definition
 }
 
-/// `fn (state: Pointer) -> result`, which resumes the body's coroutine until it finishes or a
-/// case exits, running the case named by each message it suspends with.
+/// `fn (state: Pointer) evidence -> result`, which resumes the body's coroutine until it finishes
+/// or a case exits, running the case named by each message it suspends with. The evidence is that
+/// of whoever is driving the body, which the body goes on with and each case is run with.
 ///
 /// It owns the coroutine, which it ends along with its state before returning unless it hands
 /// both to a resume. A case which returns having resumed in tail position hands them back,
 /// and the loop goes on.
 fn drive_function(
-    id: DefinitionId, cases: &[Driven], resumes: &[(DefinitionId, Type)], result_type: &Type, generic_count: u32,
+    id: DefinitionId, cases: &[Driven], resumes: &[(DefinitionId, Type)], result_type: &Type, evidence_type: Type,
+    generic_count: u32,
 ) -> Definition {
+    let parameters = vec![Type::POINTER, evidence_type];
     let (mut definition, parameters) =
-        new_definition("handle_drive", generic_count, vec![Type::POINTER], Type::NO_CLOSURE_ENV, *result_type);
+        new_definition("handle_drive", generic_count, parameters, Type::NO_CLOSURE_ENV, *result_type);
     definition.id = id;
     let d = &mut definition;
-    let state = parameters[0];
+    let (state, evidence) = (parameters[0], parameters[1]);
     let header = d.new_cont(ContKind::Loop, Vec::new());
 
     // The state may be freed by the time a case returns, so nothing is read from it after that
     let handler_types = mapvec(cases, |case| case.handler_type);
-    let state_type = resume_state_type(&handler_types);
+    let state_type = resume_state_type(&handler_types, evidence_type);
     let mut entry = Vec::new();
     let coroutine = load_field(d, &mut entry, state, &state_type, state::COROUTINE, Type::POINTER);
+    let cell = cell(d, &mut entry, state);
     let handlers = mapvec(handler_types.iter().enumerate(), |(i, handler_type)| {
         load_field(d, &mut entry, state, &state_type, state::HANDLERS + i as u32, *handler_type)
     });
     let resumed = Prim::StackAlloc { value: Value::Bool(false), immutable: false };
     let resumed = bind(d, &mut entry, Type::POINTER, resumed);
 
-    // The body suspended with a message
+    // The body goes on with the capabilities its driver has by now, then suspends with a message
     let mut resume = Vec::new();
+    store_capabilities(d, &mut resume, cell, evidence, evidence_type);
     runtime(d, &mut resume, "mco_coro_resume", vec![coroutine], Type::UNIT);
     let message = runtime(d, &mut resume, "mco_coro_get_message", vec![coroutine], Type::POINTER);
     let fields = bind(d, &mut resume, message_type(), Prim::Unary(UnaryOp::Deref, message));
@@ -517,7 +562,7 @@ fn drive_function(
         store_field(d, &mut b, state, &state_type, state::RESUMED, resumed);
         let function = function_value(d, &mut b, *resume, *resume_type);
         let resume = bind(d, &mut b, *resume_type, Prim::PackClosure { function, environment: state });
-        handler_arguments.push(resume);
+        handler_arguments.extend([resume, evidence]);
         let result = call_value(d, &mut b, *result_type, callee, handler_arguments, None);
 
         // A case which resumed in tail position left the rest to this loop
@@ -560,21 +605,18 @@ impl Definition {
     /// that it resumed, and returns to it. The result of the case is then whatever that loop
     /// goes on to return.
     pub(super) fn reify_resume(&mut self) {
-        let function = case_function(&self.typ);
-        let resume_type = *function.parameters.last().unwrap();
+        let CaseSignature { function, resume_index, .. } = self.case_signature();
+        let resume_type = function.parameters[resume_index];
         let resume_var = self.new_var(resume_type);
-        self.parameters.insert(function.parameters.len() - 1, resume_var);
+        self.parameters.insert(resume_index, resume_var);
         let resume = Value::Var(resume_var);
 
-        // Since resume is pure, calling it as a closure passes it empty evidence
-        let evidence_type = resume_signature(&self.typ).parameters.get(1).cloned();
+        // The case's evidence holds the capabilities resume goes on with
+        let evidence = Value::Var(self.parameters[resume_index + 1]);
         let call_resume = |definition: &mut Definition, expr, result, mut arguments: Vec<Value>, unwind, rest| {
-            let mut b = Vec::new();
-            if let Some(typ) = evidence_type {
-                arguments.push(bind(definition, &mut b, typ, Prim::MakeEvidence(Vec::new())));
-            }
-            b.push(Binding::Call(result, Callee::Closure(resume), arguments, unwind));
-            definition.replace(expr, b, rest);
+            arguments.push(evidence);
+            let call = Binding::Call(result, Callee::Closure(resume), arguments, unwind);
+            definition.replace(expr, vec![call], rest);
         };
 
         let return_type = function.return_type;

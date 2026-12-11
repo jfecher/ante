@@ -256,7 +256,11 @@ impl<'a> Rewriter<'a> {
                 TypeKind::Array { length, .. } => Some(usz_value(self.builder.array_length(length))),
                 _ => panic!("ArrayLen of the non-array `{array}`"),
             },
-            Prim::LookupEvidence { .. } | Prim::RestEvidence { .. } | Prim::MakeEvidence(_) => {
+            Prim::LookupEvidence { .. }
+            | Prim::RestEvidence { .. }
+            | Prim::MakeEvidence(_)
+            | Prim::ReadCapabilities(_)
+            | Prim::EvidenceInto(_) => {
                 unreachable!("evidence is lowered to tuples before existentialization")
             },
             Prim::Extern(name) => Some(self.extern_symbol(name, &typ)),

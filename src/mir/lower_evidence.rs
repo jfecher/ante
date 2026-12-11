@@ -1,11 +1,12 @@
 //! Lowers [TypeKind::Evidence] and the evidence primitives to plain tuples. This requires every row
 //! generic to already be substituted, either by monomorphization or by row specialization.
 //!
-//! After this pass, evidence is a tuple holding the capability of each slot in the same order as
-//! its type, so each slot is just an index into the tuple.
+//! After this pass, evidence is a tuple holding a pointer to the capability of each slot in the
+//! same order as its type, so each slot is just an index into the tuple. The capabilities of
+//! evidence held by value are a tuple of them in the same order.
 
 use super::{
-    Definition, EvidenceItem, Expr, Prim, Program, Type, TypeKind, Value,
+    Definition, EvidenceItem, Expr, Prim, Program, Type, TypeKind, UnaryOp, Value,
     edit::{Binding, bind},
 };
 use crate::{
@@ -25,7 +26,14 @@ fn lower_definition(definition: &mut Definition) {
     // Primitives are rewritten first since they index into the still-unlowered evidence types
     for id in definition.reachable_exprs() {
         let Expr::Let { var, value, rest } = &mut definition.exprs[id] else { continue };
-        if !matches!(value, Prim::LookupEvidence { .. } | Prim::RestEvidence { .. } | Prim::MakeEvidence(_)) {
+        if !matches!(
+            value,
+            Prim::LookupEvidence { .. }
+                | Prim::RestEvidence { .. }
+                | Prim::MakeEvidence(_)
+                | Prim::ReadCapabilities(_)
+                | Prim::EvidenceInto(_)
+        ) {
             continue;
         }
         let (var, rest) = (*var, *rest);
@@ -45,10 +53,10 @@ fn lower_definition(definition: &mut Definition) {
                 let held = value_type(definition, evidence);
                 let prefix = evidence::entries(&prefix);
                 let result = evidence::entries(&result);
-                let slots = mapvec(Type::evidence_capabilities(result).enumerate(), |(i, (key, capability))| {
+                let slots = mapvec(Type::evidence_capabilities(result).enumerate(), |(i, (key, _))| {
                     let ahead = count(prefix, key.effect) + count(&result[..i], key.effect);
                     let slot = slot(evidence, &held, key.effect, ahead);
-                    bind(definition, &mut before, *capability, slot)
+                    bind(definition, &mut before, Type::POINTER, slot)
                 });
                 Prim::MakeTuple(slots)
             },
@@ -60,15 +68,33 @@ fn lower_definition(definition: &mut Definition) {
                         EvidenceItem::Splice(spliced) => {
                             let held = value_type(definition, spliced);
                             let capabilities = Type::evidence_capabilities(evidence::entries(&held));
-                            for (index, (key, capability)) in capabilities.enumerate() {
+                            for (index, (key, _)) in capabilities.enumerate() {
                                 let slot = Prim::IndexTuple { tuple: spliced, index: index as u32 };
-                                slots.push((key.effect, bind(definition, &mut before, *capability, slot)));
+                                slots.push((key.effect, bind(definition, &mut before, Type::POINTER, slot)));
                             }
                         },
                     }
                 }
                 evidence::sort_by_effect(&mut slots, |(effect, _)| Some(*effect));
                 Prim::MakeTuple(mapvec(slots, |(_, value)| value))
+            },
+            Prim::ReadCapabilities(evidence) => {
+                let held = value_type(definition, evidence);
+                let capabilities = Type::evidence_capabilities(evidence::entries(&held));
+                Prim::MakeTuple(mapvec(capabilities.enumerate(), |(index, (_, capability))| {
+                    let slot = Prim::IndexTuple { tuple: evidence, index: index as u32 };
+                    let slot = bind(definition, &mut before, Type::POINTER, slot);
+                    bind(definition, &mut before, *capability, Prim::Unary(UnaryOp::Deref, slot))
+                }))
+            },
+            Prim::EvidenceInto(capabilities) => {
+                let evidence = definition.vars[var].typ;
+                let struct_type = lower_type(&Type::capabilities(evidence));
+                let slots = evidence::entries(&evidence).iter().enumerate();
+                Prim::MakeTuple(mapvec(slots, |(index, _)| {
+                    let field = Prim::GetFieldPtr { struct_ptr: capabilities, struct_type, index: index as u32 };
+                    bind(definition, &mut before, Type::POINTER, field)
+                }))
             },
             _ => continue,
         };
@@ -102,8 +128,10 @@ fn lower_type(typ: &Type) -> Type {
         return *typ;
     }
     match typ.kind() {
-        TypeKind::Evidence(entries) => {
-            Type::tuple(mapvec(Type::evidence_capabilities(entries), |(_, capability)| lower_type(capability)))
+        TypeKind::Evidence(entries) => Type::tuple(mapvec(Type::evidence_capabilities(entries), |_| Type::POINTER)),
+        TypeKind::Capabilities(evidence) => {
+            let capabilities = Type::evidence_capabilities(evidence::entries(evidence));
+            Type::tuple(mapvec(capabilities, |(_, capability)| lower_type(capability)))
         },
         _ => typ.map_children(lower_type),
     }
