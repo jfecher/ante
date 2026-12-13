@@ -25,6 +25,12 @@ type Entry k v =
     occupied: Bool
     tombstone: Bool
 
+/// A key and a mutable borrow of the map that will be searched for it.
+#pub
+type MapEntry 'm k v h =
+    map: mut 'm HashMap k v h
+    key: k
+
 /// Returns the length of this HashMap
 #pub
 len (m: ref HashMap k v): Usz = m.len
@@ -285,6 +291,19 @@ values (m: ref 'm HashMap k v) = move fn () can Emit (ref 'm! v) ->
 value_copies (m: ref HashMap k v) {Copy v} =
     values m |> map copy
 
+/// Borrows the map and takes ownership of `key`. The lookup is deferred
+/// until `or_insert`.
+#pub
+entry (map: mut 'm HashMap k v h) (key: k): MapEntry 'm k v h =
+    MapEntry map key
+
+/// Consumes the entry and searches for its key once.
+/// Returns a reference to the existing value, or inserts `value` and returns
+/// a reference to it if the key is absent.
+#pub
+or_insert (entry: MapEntry 'm k v h) (value: v) {Eq k e} {Drop k d} {Drop v d}: ref 'm! v can Panic, e, d, Mutate 'm =
+    get_or_insert entry.map entry.key value
+
 /// Return the existing value at `key`, or insert `default` and return it.
 #pub
 get_or_insert (m: mut 'm HashMap k v) (key: k) (default: v) {Eq k e} {Drop k d} {Drop v d}: ref 'm! v can Panic, e, d, Mutate 'm =
@@ -355,6 +374,10 @@ impl clone_hashmap {Clone k} {Clone v}: Clone (HashMap k v) with
         HashMap map.hasher map.len map.tombstones map.capacity new_memory
 
 impl drop_entry {Drop k d} {Drop v d}: Drop (Entry k v) d with
+    drop _ = ()
+
+#pub
+impl drop_map_entry {Drop k d}: Drop (MapEntry 'm k v h) d with
     drop _ = ()
 
 #pub
