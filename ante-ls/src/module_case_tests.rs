@@ -21,17 +21,17 @@ use crate::{
     rename::{rename_symbol, symbol_at},
 };
 
-struct Project {
+pub(super) struct Project {
     _directory: TempDir,
     root: PathBuf,
-    db: Db,
+    pub(super) db: Db,
     roots: CrateRoots,
 }
 
 impl Project {
     /// Create a project on disk named `P` with the given `src`-relative files, then open each
     /// file in the editor. Files are opened in order, so pass the file under test last.
-    fn new(files: &[(&str, &str)]) -> Project {
+    pub(super) fn new(files: &[(&str, &str)]) -> Project {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
         std::fs::write(root.join("ante.toml"), "name = \"P\"\n").unwrap();
@@ -65,7 +65,7 @@ impl Project {
         Url::from_file_path(self.path(path)).unwrap()
     }
 
-    fn file(&self, path: &str) -> SourceFileId {
+    pub(super) fn file(&self, path: &str) -> SourceFileId {
         file_id_for_path(&self.roots, &self.path(path))
     }
 
@@ -83,7 +83,7 @@ impl Project {
         messages.collect()
     }
 
-    fn assert_no_diagnostics(&self) {
+    pub(super) fn assert_no_diagnostics(&self) {
         let diagnostics = self.diagnostics();
         assert!(diagnostics.is_empty(), "expected no diagnostics, found: {diagnostics:#?}");
     }

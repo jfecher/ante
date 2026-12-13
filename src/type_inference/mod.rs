@@ -636,8 +636,13 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// Returns the [Origin] of the given [PathId]. May return [None] if there
     /// was an error during name resolution.
     fn path_origin(&self, path: PathId) -> Option<Origin> {
-        let origin = self.current_resolve().path_origins.get(&path).copied();
-        origin.or_else(|| self.current_extended_context().path_origin(path))
+        match self.current_resolve().path_origins.get(&path).copied() {
+            // A callee resolved by its first argument has its final origin in the extended context
+            origin @ (Some(Origin::ArgumentResolution) | None) => {
+                self.current_extended_context().path_origin(path).or(origin)
+            },
+            origin => origin,
+        }
     }
 
     /// Returns the `String` type defined in the Prelude, caching it for subsequent calls.

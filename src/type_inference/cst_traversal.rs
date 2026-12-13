@@ -750,7 +750,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let mut call = Cow::Borrowed(call);
 
         // E.g. `push v 3` where `push` is only defined in the module declaring `v`'s type
-        let first_argument = self.try_resolve_by_first_argument(&mut call, call_expr);
+        let first_argument = self.try_resolve_by_first_argument(&call);
 
         let index_method = self.index_method(call.function);
         let method_type = self.rewrite_trait_method_callee(call.function, &call.arguments);
@@ -969,14 +969,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     }
 
     /// If a call's function was not found by name, look it up in the module declaring the type of the
-    /// first explicit argument, then rewrite the callee to refer to what was found.
+    /// first explicit argument, then remember what was found as the callee's origin.
     ///
     /// Returns the first argument and its type if it was inferred.
-    fn try_resolve_by_first_argument(
-        &mut self, call: &mut Cow<cst::Call>, call_expr: ExprId,
-    ) -> Option<(ExprId, Type)> {
+    fn try_resolve_by_first_argument(&mut self, call: &cst::Call) -> Option<(ExprId, Type)> {
         let Expr::Variable(path) = self.resolved_expr(call.function).into_owned() else { return None };
-        if self.current_resolve().path_origins.get(&path) != Some(&Origin::ArgumentResolution) {
+        if self.path_origin(path) != Some(Origin::ArgumentResolution) {
             return None;
         }
 
@@ -1009,17 +1007,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let (item, _) = GetItem(id.top_level_item).get(self.compiler);
         let origin = origin_of_top_level_definition(id, &item.kind);
 
-        // A fresh path so later lookups of its origin see the resolved one rather than the resolver's
-        let callee_path = cst::Path::ident(name, location.clone());
-        let callee_type = self.next_type_variable();
-        let callee_path = self.push_path(callee_path, callee_type.clone(), location.clone());
-        let context = self.current_extended_context_mut();
-        context.insert_path_origin(callee_path, origin);
-        context.insert_path_origin(path, origin);
-        let callee = self.push_expr(Expr::Variable(callee_path), callee_type, location);
-
-        call.to_mut().function = callee;
-        self.current_extended_context_mut().insert_expr(call_expr, Expr::Call((**call).clone()));
+        self.current_extended_context_mut().insert_path_origin(path, origin);
         Some((first, first_type))
     }
 
