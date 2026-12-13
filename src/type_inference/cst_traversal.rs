@@ -800,7 +800,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             Some(call_expr),
             TypeErrorKind::Callee,
         );
-        coercion_errors += self.type_errors_reported.get() - errors_before;
         self.request_temporary_impls(call.function, false);
         // Matching the callee against the expected function type leaves the call's row open
         // through a fresh end only that row holds. Left open, each call would add an end to the
@@ -811,6 +810,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 self.try_default_effect_to_pure(id, call_expr.locate(self));
             }
         }
+        coercion_errors += self.type_errors_reported.get() - errors_before;
 
         // FIXME: This is a hack. Type inference benefits if we can push down more expected types by
         // binding the return, which can affect argument types, but it can also lead to coercion errors.
@@ -859,9 +859,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 explicit_implicits.push((expected_arg_type.typ, actual));
             }
         }
-        if coercion_errors != 0 {
-            self.item.calls_with_type_errors.insert(call.function);
-        }
         self.request_in_flight_impls(call.arguments.iter().map(|argument| argument.expr));
 
         // FIXME: Another related hack. Try to bind the return type now, this time if it has no unbound
@@ -874,6 +871,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             self.bindings.extend(bindings);
         }
 
+        errors_before = self.type_errors_reported.get();
         self.propagate_call_effects(&effects_var, implicits_before_call, &explicit_implicits, call.function);
 
         // Ideally we only coerce on call arguments, but this is currently needed.
@@ -881,7 +879,14 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         // A function returned to be called immediately, e.g. `(make_fn ()) x`, never needs a wider
         // effect row since it is given the evidence for its own effects by the outer call.
         let widen_row = position == ExprPosition::Value;
-        self.coerce_with(&actual_return_type, expected, call_expr, None, TypeErrorKind::CallReturn, widen_row)
+        let result =
+            self.coerce_with(&actual_return_type, expected, call_expr, None, TypeErrorKind::CallReturn, widen_row);
+
+        coercion_errors += self.type_errors_reported.get() - errors_before;
+        if coercion_errors != 0 {
+            self.item.calls_with_type_errors.insert(call.function);
+        }
+        result
     }
 
     /// If `function` names the method of `Extract` or `Insert`, return it

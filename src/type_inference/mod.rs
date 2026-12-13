@@ -366,8 +366,7 @@ struct ItemState {
     /// Failed implicit searches by destination
     failed_implicit_searches: FxHashMap<ExprId, implicits::ImplicitError>,
 
-    /// The callee of each call whose callee or arguments failed to type check. The implicits such a
-    /// call requests take their types from those arguments, so they may be wrong as a result.
+    /// The callee of each call which reported a type error, so its implicits may be wrong as a result
     calls_with_type_errors: FxHashSet<ExprId>,
 
     /// Cache of whether each fully known type is `Copy` with the local implicits in scope. This is

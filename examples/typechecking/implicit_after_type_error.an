@@ -19,6 +19,12 @@ undefined_argument () = foo nope 2i32
 
 too_many_arguments () = foo 1i32 2i32 3i32
 
+// The 'no implicit found for Stream .. Panic' from the `for` call is not helpful
+// here and obfuscates the actual error, so it should be hidden.
+effect_error (n: Usz): Unit =
+    for _ in n do
+        panic "no"
+
 main () = ()
 
 // args: --check --no-color
@@ -48,5 +54,11 @@ main () = ()
 // 20 | too_many_arguments () = foo 1i32 2i32 3i32	// error: Expected 2 arguments but found 3
 //    |                         ^^^
 // 
-// Found 5 errors and 0 warnings
+// examples/typechecking/implicit_after_type_error.an:24:5
+// 23 | effect_error (n: Usz): Unit =
+// 24 |     for _ in n do	// error: This can perform Panic but no effects are allowed here
+//    |     ^^^^^^^^^^^^^
+// 25 |         panic "no"
+// 
+// Found 6 errors and 0 warnings
 
