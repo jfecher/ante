@@ -14,9 +14,9 @@ use crate::util::byte_range_to_lsp_range;
 ///
 /// Two kinds of quick-fix are offered:
 ///
-/// 1. For each `NameNotInScope` diagnostic whose span overlaps the cursor or
-///    selection, suggest an `import` for every module in any crate that exports
-///    that name.
+/// 1. For each `NameNotInScope`, `NameNotInArgumentModule` or `ArgumentTypeMustBeKnown`
+///    diagnostic whose span overlaps the cursor or selection, suggest an import for
+///    every module in any crate that exports that name.
 /// 2. For each `NoImplicitFound` diagnostic whose span overlaps the cursor,
 ///    surface the compiler's pre-computed `suggestions` list as one action per
 ///    candidate import path.
@@ -33,19 +33,14 @@ pub fn code_actions_at(
     let parse = Parse(file_id).get(compiler);
     let existing_imports = &parse.cst.imports;
 
-    // `NameNotInScope` actions need a crate-graph-wide `exports_index`, so we
+    // Missing name actions need a crate-graph-wide `exports_index`, so we
     // collect those misses and emit their actions in a second pass once we know
     // the index is worth computing. `NoImplicitFound` already carries its
     // suggestions, so we handle those inline as we iterate.
     let mut missing: Vec<(String, Option<LspDiagnostic>)> = Vec::new();
 
     for diag in diagnostics.iter() {
-        let location = match diag {
-            AnteDiagnostic::NameNotInScope { location, .. } | AnteDiagnostic::NoImplicitFound { location, .. } => {
-                location
-            },
-            _ => continue,
-        };
+        let location = diag.location();
         if location.file_id != file_id {
             continue;
         }
@@ -53,9 +48,11 @@ pub fn code_actions_at(
             continue;
         }
         match diag {
-            AnteDiagnostic::NameNotInScope { name, .. } => {
-                let lsp_diag = find_matching_lsp_diagnostic(client_diagnostics, name.as_str());
-                missing.push((name.to_string(), lsp_diag));
+            AnteDiagnostic::NameNotInScope { name, .. }
+            | AnteDiagnostic::NameNotInArgumentModule { name, .. }
+            | AnteDiagnostic::ArgumentTypeMustBeKnown { name, .. } => {
+                let link_diag = find_lsp_diagnostic_by_span(client_diagnostics, &location.span, rope);
+                missing.push((name.to_string(), link_diag));
             },
             AnteDiagnostic::NoImplicitFound { suggestions, .. } => {
                 if suggestions.is_empty() {
@@ -136,17 +133,29 @@ fn range_overlaps(a_start: usize, a_end: usize, b_start: usize, b_end: usize) ->
     a_start <= b_end && b_start <= a_end
 }
 
-fn find_matching_lsp_diagnostic(diagnostics: &[LspDiagnostic], name: &str) -> Option<LspDiagnostic> {
-    let needle = format!("`{name}`");
-    diagnostics.iter().find(|d| d.source.as_deref() == Some("ante-ls") && d.message.contains(&needle)).cloned()
-}
-
-/// Find the client-side LSP diagnostic whose range matches `span`. Used by
-/// `NoImplicitFound` (whose rendered message has no single name in backticks,
-/// so the name-based heuristic does not apply).
+/// Find the client-side LSP diagnostic whose range matches `span`.
 fn find_lsp_diagnostic_by_span(
     diagnostics: &[LspDiagnostic], span: &Span, rope: &ropey::Rope,
 ) -> Option<LspDiagnostic> {
     let range = byte_range_to_lsp_range(span.start.byte_index, span.end.byte_index, rope).ok()?;
     diagnostics.iter().find(|d| d.source.as_deref() == Some("ante-ls") && d.range == range).cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::module_case_tests::Project;
+
+    #[test]
+    fn missing_argument_resolved_function_offers_imports() {
+        let source = "main () =\n    v: Vec String = Vec.new ()\n    join v\n";
+        let project = Project::new(&[("main.an", source)]);
+        let uri = project.uri("main.an");
+        let cursor = source.find("join").unwrap();
+
+        let actions =
+            code_actions_at(&project.db, project.file("main.an"), cursor, cursor, &uri, &source.into(), &[]);
+        let titles: Vec<_> = actions.iter().map(|action| action.title.as_str()).collect();
+        assert!(titles.contains(&"Import `join` from Std.String"), "{titles:?}");
+    }
 }

@@ -61,7 +61,7 @@ impl Project {
         self.root.join("src").join(path)
     }
 
-    fn uri(&self, path: &str) -> Url {
+    pub(super) fn uri(&self, path: &str) -> Url {
         Url::from_file_path(self.path(path)).unwrap()
     }
 

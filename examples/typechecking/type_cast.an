@@ -6,8 +6,8 @@ main () =
     // No Cast impl from String to U8
     _d = U8 "hello"
 
-    // No Cast impl from Bool to U8
-    _e = U8 true
+    // No Cast impl from Bool to F64
+    _e = F64 true
 
 // args: -e ast-t --no-color
 // expected exit status: 1
@@ -17,7 +17,7 @@ main () =
 //     (_b: I64) = (cast_same: Cast I64 I64 pure cast_same).cast ((cast_i32_i64: Cast I32 I64 pure cast_i32_i64).cast 42: I64): I64
 //     (_c: I32) = (cast_u8_i32: Cast U8 I32 pure cast_u8_i32).cast 42_U8: I32
 //     (_d: U8) = (error).cast "hello": U8
-//     (_e: U8) = (error).cast true: U8
+//     (_e: F64) = (error).cast true: F64
 
 // expected stderr:
 // examples/typechecking/type_cast.an:7:10
@@ -26,9 +26,9 @@ main () =
 //   |          ^^^^^^^^^^
 // 
 // examples/typechecking/type_cast.an:10:10
-//  9 |     // No Cast impl from Bool to U8
-// 10 |     _e = U8 true	// error: No implicit found for type Cast Bool U8 _ required by cast
-//    |          ^^^^^^^
+//  9 |     // No Cast impl from Bool to F64
+// 10 |     _e = F64 true	// error: No implicit found for type Cast Bool F64 _ required by cast
+//    |          ^^^^^^^^
 // 
 // Found 2 errors and 0 warnings
 

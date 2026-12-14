@@ -246,7 +246,7 @@ impl LanguageServer for Backend {
         };
 
         // Convert the full LSP range (not just the start) to a byte range so we can
-        // match any NameNotInScope diagnostic that overlaps the cursor or selection.
+        // match any missing name diagnostic that overlaps the cursor or selection.
         let Ok(rope_range) = lsp_range_to_rope_range(params.range, &ctx.rope) else {
             return Ok(None);
         };
