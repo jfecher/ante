@@ -235,7 +235,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                     return self.item_to_constructor(&item.0, top_level_name.local_name_id, path);
                 },
                 Origin::Local(_) => unreachable!("Origin::Local used in path_to_constructor"),
-                Origin::TypeResolution => {
+                Origin::TypeResolution(_) => {
                     // The type checker should hold the origin of paths that require type resolution
                     origin = self.current_extended_context().path_origin(path)?;
                 },
@@ -1005,7 +1005,7 @@ impl<'tc, 'local, 'db> MatchCompiler<'tc, 'local, 'db> {
                     }
                 },
                 Origin::Local(_)
-                | Origin::TypeResolution
+                | Origin::TypeResolution(_)
                 | Origin::ArgumentResolution
                 | Origin::TraitMember(_)
                 | Origin::EffectOperation { .. } => {
@@ -1096,7 +1096,7 @@ impl<'tc, 'local, 'db> MatchCompiler<'tc, 'local, 'db> {
             Origin::TraitMember(_) | Origin::EffectOperation { .. } => {
                 unreachable!("Ability member used as a type in classify_type_origin")
             },
-            Origin::TypeResolution | Origin::ArgumentResolution => {
+            Origin::TypeResolution(_) | Origin::ArgumentResolution => {
                 unreachable!(
                     "Origin::TypeResolution or ArgumentResolution encountered in classify_type_origin, should be unreachable in a type position"
                 )

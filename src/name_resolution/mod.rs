@@ -16,7 +16,7 @@ use crate::{
     diagnostics::{Diagnostic, Location, NameKind},
     incremental::{
         self, DbHandle, ExportedDefinitions, ExportedTypes, GetCrateGraph, GetItem, ModuleFile, Resolve, Submodules,
-        VisibleDefinitions, VisibleDefinitionsResult,
+        VisibleDefinitions, VisibleDefinitionsResult, VisibleVariants,
     },
     iterator_extensions::mapvec,
     lexer::token::Token,
@@ -138,8 +138,9 @@ pub enum Origin {
     EffectOperation { name: TopLevelName, index: u32 },
     /// This name comes from a local binding (parameter, let-binding, match-binding, etc)
     Local(NameId),
-    /// This name did not resolve, try to perform type based resolution on it during type inference
-    TypeResolution,
+    /// This name did not resolve, try to perform type based resolution on it during type inference.
+    /// Holds the only visible variant of this name, if there is exactly one in scope.
+    TypeResolution(Option<TopLevelName>),
     /// This callee did not resolve. During type inference it is looked up in the module declaring
     /// the type of the call's first explicit argument.
     ArgumentResolution,
@@ -172,7 +173,7 @@ impl Origin {
             Origin::TopLevelDefinition(..) | Origin::Local(_) => true,
             Origin::TraitMember(_)
             | Origin::EffectOperation { .. }
-            | Origin::TypeResolution
+            | Origin::TypeResolution(_)
             | Origin::ArgumentResolution => false,
             Origin::Builtin(builtin) => matches!(builtin, Builtin::Unit | Builtin::Char),
         }
@@ -540,7 +541,7 @@ impl<'local, 'inner> Resolver<'local, 'inner> {
         // If the name is capitalized we delay until type inference to auto-import variants
         let first_char = name.chars().next().unwrap();
         if deferral != Deferral::None && first_char.is_ascii_uppercase() && namespace == Namespace::Local {
-            Ok(Origin::TypeResolution)
+            Ok(Origin::TypeResolution(self.find_variant(name).flatten()))
         } else if let Some(origin) = self.lookup_builtin_name(name) {
             Ok(origin)
         // Ad-hoc check to define `intrinsic` only within the stdlib for compiler intrinsics
@@ -633,17 +634,35 @@ impl<'local, 'inner> Resolver<'local, 'inner> {
                     origin = origin_of_top_level_definition(name, &item.kind);
                 }
                 if !self.is_valid_for_position(origin, is_type) {
-                    let name = self.context[path].components.last().unwrap().0.clone();
-                    let location = self.context.path_location(path).clone();
-                    // Only types and values can be linked, so `origin` must be the other one
-                    let actual = NameKind::of_position(!is_type);
-                    let expected = NameKind::of_position(is_type);
-                    self.emit_diagnostic(Diagnostic::UnexpectedNameKind { name, actual, expected, location });
+                    if let Some(variant) = self.variant_shadowed_by_type(path, deferral) {
+                        origin = variant;
+                    } else {
+                        let name = self.context[path].components.last().unwrap().0.clone();
+                        let location = self.context.path_location(path).clone();
+                        // Only types and values can be linked, so `origin` must be the other one
+                        let actual = NameKind::of_position(!is_type);
+                        let expected = NameKind::of_position(is_type);
+                        self.emit_diagnostic(Diagnostic::UnexpectedNameKind { name, actual, expected, location });
+                    }
                 }
                 self.path_links.insert(path, origin);
             },
             Err(diagnostic) => self.emit_diagnostic(diagnostic),
         }
+    }
+
+    /// The variant named `name` visible in this file or `Some(None)` if there are several
+    fn find_variant(&self, name: &Name) -> Option<Option<TopLevelName>> {
+        VisibleVariants(self.item.source_file).get(self.compiler).get(name).copied()
+    }
+
+    /// A value sharing its name with a union type is deferred to any visible variant of that name
+    fn variant_shadowed_by_type(&self, path: PathId, deferral: Deferral) -> Option<Origin> {
+        let [(name, _)] = self.context[path].components.as_slice() else { return None };
+        if deferral == Deferral::None {
+            return None;
+        }
+        self.find_variant(name).map(Origin::TypeResolution)
     }
 
     /// Link a global whose name is expected to be in `self.names_in_global_scope`
@@ -736,7 +755,7 @@ impl<'local, 'inner> Resolver<'local, 'inner> {
     fn is_valid_for_position(&self, origin: Origin, is_type: bool) -> bool {
         match origin {
             // TypeResolution is always a value (deferred enum/struct constructor), never a type
-            Origin::TypeResolution | Origin::ArgumentResolution => !is_type,
+            Origin::TypeResolution(_) | Origin::ArgumentResolution => !is_type,
             // Local names (type vars or value bindings) are accepted in either position
             Origin::Local(_) => true,
             Origin::TraitMember(_) | Origin::EffectOperation { .. } => !is_type,

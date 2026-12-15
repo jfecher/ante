@@ -2465,7 +2465,7 @@ where
                     write!(f, "#name-not-in-context")
                 }
             },
-            Origin::TypeResolution => write!(f, "TypeResolution"),
+            Origin::TypeResolution(_) => write!(f, "TypeResolution"),
             Origin::ArgumentResolution => write!(f, "ArgumentResolution"),
             Origin::Builtin(builtin) => write!(f, "{builtin}"),
         }

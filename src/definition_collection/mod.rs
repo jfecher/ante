@@ -10,6 +10,7 @@ use crate::{
         self, AllDefinitions, AllTypes, DbHandle, Definitions, ExportedDefinitions, ExportedTypes, GetCrateGraph,
         GetImports, IsImplicitItem, LocalExportedDefinitions, LocalExportedTypes, ModuleFile, Parse, Submodules,
         TypeDefinitions, TypeMembers, ValidateExports, VisibleDefinitions, VisibleDefinitionsResult, VisibleTypes,
+        VisibleVariants,
     },
     name_resolution::namespace::SourceFileId,
     parser::{
@@ -254,6 +255,32 @@ fn resolve_submodule_imports(import: &Import, visible: &mut VisibleDefinitionsRe
             None => push_no_such_file_error(import, item_location.clone(), db),
         }
     }
+}
+
+pub fn visible_variants_impl(context: &VisibleVariants, db: &DbHandle) -> Arc<BTreeMap<Name, Option<TopLevelName>>> {
+    incremental::enter_query();
+    let visible = VisibleDefinitions(context.0).get(db);
+    let mut variants = BTreeMap::new();
+    let mut add = |members: &Definitions| {
+        for (name, variant) in members {
+            let entry = variants.entry(name.clone()).or_insert(Some(*variant));
+            if *entry != Some(*variant) {
+                *entry = None;
+            }
+        }
+    };
+    visible.type_members.values().for_each(&mut add);
+
+    for typ in VisibleTypes(context.0).get(db).values() {
+        let id = typ.top_level_item;
+        if !visible.type_members.contains_key(&id)
+            && let Some(members) = ExportedDefinitions(id.source_file).get(db).type_members.get(&id)
+        {
+            add(members);
+        }
+    }
+    incremental::exit_query();
+    Arc::new(variants)
 }
 
 pub fn visible_types_impl(context: &VisibleTypes, db: &DbHandle) -> Arc<TypeDefinitions> {

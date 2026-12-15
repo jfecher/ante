@@ -1,0 +1,48 @@
+import Std.EarlyReturn.with_early_return, early_return
+
+type Trilean = | Yes | No | Maybe
+type Answer = | Yes | Never
+
+// The expected type of `No` is unknown until the handler is checked
+unknown_expected (b: Bool): Trilean =
+    with_early_return do
+    if b then early_return No
+    Yes
+
+// `Maybe` is also a type in the prelude
+shadowed_known (): Trilean = Maybe
+
+shadowed_unknown (b: Bool): Trilean =
+    with_early_return do
+    if b then early_return Maybe
+    No
+
+pattern (t: ref Trilean): Bool = t is Maybe
+
+// The expected type still takes priority
+expected_first (): Answer = Yes
+
+ambiguous (b: Bool): Trilean =
+    with_early_return do
+    if b then early_return Yes
+    No
+
+type_as_value () = Answer
+
+still_a_type (m: Maybe I32): Maybe I32 = m
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/nameresolution/variant_fallback.an:27:28
+// 26 |     with_early_return do
+// 27 |     if b then early_return Yes	// error: `Yes` not found in scope
+//    |                            ^^^
+// 28 |     No
+// 
+// examples/nameresolution/variant_fallback.an:30:20
+// 30 | type_as_value () = Answer	// error: Answer is a type, not a value
+//    |                    ^^^^^^
+// 
+// Found 2 errors and 0 warnings
+

@@ -54,11 +54,11 @@ main () = ()
 // 20 | too_many_arguments () = foo 1i32 2i32 3i32	// error: Expected 2 arguments but found 3
 //    |                         ^^^
 // 
-// examples/typechecking/implicit_after_type_error.an:24:5
-// 23 | effect_error (n: Usz): Unit =
-// 24 |     for _ in n do	// error: This can perform Panic but no effects are allowed here
+// examples/typechecking/implicit_after_type_error.an:25:5
+// 24 | effect_error (n: Usz): Unit =
+// 25 |     for _ in n do	// error: This can perform Panic but no effects are allowed here
 //    |     ^^^^^^^^^^^^^
-// 25 |         panic "no"
+// 26 |         panic "no"
 // 
 // Found 6 errors and 0 warnings
 

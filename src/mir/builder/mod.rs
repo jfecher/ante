@@ -707,7 +707,7 @@ where
                 .global_variables
                 .get(&origin)
                 .unwrap_or_else(|| panic!("No cached variable for {} with origin {origin}", self.context()[path_id])),
-            Some(Origin::TypeResolution | Origin::ArgumentResolution) => {
+            Some(Origin::TypeResolution(_) | Origin::ArgumentResolution) => {
                 unreachable!("Unresolved TypeResolution or ArgumentResolution origin found")
             },
             Some(Origin::EffectOperation { .. }) => unreachable!("Effect operations are handled above"),

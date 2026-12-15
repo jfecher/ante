@@ -73,6 +73,7 @@ pub struct DbStorage {
     parse_results: HashMapStorage<Parse>,
     visible_definitions: HashMapStorage<VisibleDefinitions>,
     visible_types: HashMapStorage<VisibleTypes>,
+    visible_variants: HashMapStorage<VisibleVariants>,
     visible_implicits: HashMapStorage<VisibleImplicits>,
     implicit_keys: HashMapStorage<GetImplicitKey>,
     all_definitions: HashMapStorage<AllDefinitions>,
@@ -348,6 +349,12 @@ pub struct VisibleDefinitionsResult {
 #[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VisibleTypes(pub SourceFileId);
 define_intermediate!(600, VisibleTypes -> Arc<TypeDefinitions>, DbStorage, definition_collection::visible_types_impl);
+
+///////////////////////////////////////////////////////////////////////////////////////////////////
+/// Maps each variant name visible in a file to its variant, or `None` if several share the name.
+#[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisibleVariants(pub SourceFileId);
+define_intermediate!(650, VisibleVariants -> Arc<BTreeMap<Name, Option<TopLevelName>>>, DbStorage, definition_collection::visible_variants_impl);
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 /// Returns any global implicits visible to the given item in the context.

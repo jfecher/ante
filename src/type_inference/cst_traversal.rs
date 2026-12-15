@@ -384,7 +384,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
                 if let Some(name) = name {
                     let mut origin = self.path_origin(*path);
-                    if let Some(Origin::TypeResolution) = origin {
+                    if let Some(Origin::TypeResolution(_)) = origin {
                         origin = self.current_extended_context().path_origin(*path);
                     }
                     if let Some(Origin::TopLevelDefinition(variant_name)) = origin {
@@ -580,7 +580,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 };
                 typ
             },
-            Some(Origin::TypeResolution) => self.resolve_type_resolution(path, expected),
+            Some(Origin::TypeResolution(fallback)) => self.resolve_type_resolution(path, expected, fallback),
             // Callees are resolved by `try_resolve_by_first_argument`, so this path is not a callee
             Some(Origin::ArgumentResolution) => self.issue_name_not_in_scope_error(path),
             Some(Origin::Builtin(builtin)) => self.check_builtin(builtin, path),
@@ -670,12 +670,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         (typ.apply_type(&bindings, &self.bindings), Some(bindings))
     }
 
-    fn resolve_type_resolution(&mut self, path: PathId, expected: &Type) -> Type {
+    fn resolve_type_resolution(&mut self, path: PathId, expected: &Type, fallback: Option<TopLevelName>) -> Type {
         let path_value = &self.current_context()[path];
         assert_eq!(path_value.components.len(), 1, "Only single-component paths should have Origin::TypeResolution");
         let name = path_value.last_ident();
 
-        let Some(id) = self.try_find_type_namespace_for_type_resolution(expected, name) else {
+        let Some(id) = self.try_find_type_namespace_for_type_resolution(expected, name).or(fallback) else {
             return self.issue_name_not_in_scope_error(path);
         };
 

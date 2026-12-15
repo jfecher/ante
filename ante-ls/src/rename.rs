@@ -142,7 +142,7 @@ fn symbol_at_inner(compiler: &Db, file_id: SourceFileId, byte_offset: usize) -> 
             | Origin::EffectOperation { name, .. },
         ) => RenameTarget::top_level(name),
         Some(Origin::Builtin(_)) => return Err(RenameError::ExternalCrate),
-        Some(Origin::TypeResolution | Origin::ArgumentResolution) | None => return Err(RenameError::NoSymbol),
+        Some(Origin::TypeResolution(_) | Origin::ArgumentResolution) | None => return Err(RenameError::NoSymbol),
     };
 
     Ok(SymbolAtCursor { target, cursor_span, old_name })
@@ -151,7 +151,7 @@ fn symbol_at_inner(compiler: &Db, file_id: SourceFileId, byte_offset: usize) -> 
 /// Paths with a type-directed resolution get their final origin from the type checker
 fn origin_with_type_fallback(resolved: Option<Origin>, fallback: impl FnOnce() -> Option<Origin>) -> Option<Origin> {
     match resolved {
-        Some(Origin::TypeResolution | Origin::ArgumentResolution) | None => fallback(),
+        Some(Origin::TypeResolution(_) | Origin::ArgumentResolution) | None => fallback(),
         other => other,
     }
 }
@@ -298,7 +298,7 @@ pub fn collect_reference_locations(compiler: &Db, target: &RenameTarget) -> Vec<
             if !is_field {
                 let references_target =
                     item.id == name.top_level_item || resolve.referenced_items.contains(&name.top_level_item);
-                let has_type_resolution = resolve.path_origins.values().any(|o| *o == Origin::TypeResolution);
+                let has_type_resolution = resolve.path_origins.values().any(|o| matches!(o, Origin::TypeResolution(_)));
                 // Callees resolved by their first argument's type are only known after type checking
                 let may_resolve_by_argument = resolve.argument_resolved_names.contains(target_name);
                 if !references_target && !has_type_resolution && !may_resolve_by_argument {

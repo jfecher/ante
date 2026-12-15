@@ -60,7 +60,7 @@ fn origin_item(origin: Origin) -> Option<TopLevelId> {
         Origin::TopLevelDefinition(name)
         | Origin::EffectOperation { name, .. }
         | Origin::TraitMember(TraitMember { name, .. }) => Some(name.top_level_item),
-        Origin::Local(_) | Origin::TypeResolution | Origin::ArgumentResolution | Origin::Builtin(_) => None,
+        Origin::Local(_) | Origin::TypeResolution(_) | Origin::ArgumentResolution | Origin::Builtin(_) => None,
     }
 }
 
