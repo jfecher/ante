@@ -1,4 +1,4 @@
-import Std.Rc.type
+import Std.Sync.Arc.type
 
 type Box t = x: t
 type Pair a b = first: a, second: b
@@ -26,17 +26,17 @@ type Variant = | Self (Variant.Self) | Other Char
 type ContainsMutual = x: MutualA
 
 // Each of these are fine since they store themselves behind a pointer
-type InRc = | C1 Char | C2 (Rc InRc)
+type InRc = | C1 Char | C2 (Arc InRc)
 type InPtr = | PNil | PCons I32 (Ptr InPtr)
 shared type Shared = | SNil | SCons I32 Shared
 type InVec t = | Leaf | Node (Vec (InVec t))
-type RcList t = | RNil | RCons t (Rc (RcList t))
+type RcList t = | RNil | RCons t (Arc (RcList t))
 type InFunction = f: fn InFunction -> InFunction
-type BoxedRc = x: Box (Rc BoxedRc)
-type SecondBoxed = x: Pair I32 (Rc SecondBoxed)
+type BoxedRc = x: Box (Arc BoxedRc)
+type SecondBoxed = x: Pair I32 (Arc SecondBoxed)
 type OtherVariant = | Other (OtherVariant.Leaf) | Leaf Char
 
-type PointerA = x: Rc PointerB
+type PointerA = x: Arc PointerB
 type PointerB = a: PointerA
 
 type Phantom t = x: Ptr t

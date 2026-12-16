@@ -18,7 +18,7 @@ of (value: t): Arc t =
     Arc ptr
 
 #pub
-as_ref (a: ref 'a Arc t): ref 'a t =
+as_ref (a: imm 'a Arc t): imm 'a t =
     inner = ptr_to_ref a.ptr
     inner.value
 
