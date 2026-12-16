@@ -61,3 +61,15 @@ main () =
 // end
 // drop 6
 
+
+// expected stderr:
+// examples/codegen/drops/temporaries.an:26:5
+// 25 |     // A statement whose value is unused
+//    |     // warning: Unused result of type Tag
+//    |     // note: Bind the result to `_` to silence this warning
+// 26 |     make 1
+//    |     ^^^^^^
+// 27 |     println "after statement"
+// 
+// Compiled with 1 warning
+

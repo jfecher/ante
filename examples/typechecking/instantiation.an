@@ -8,8 +8,8 @@ two2 = add one one
 
 // id is polymorphic, expect no error here
 main () =
-    id 3
-    id "four"
+    _ = id 3
+    _ = id "four"
     id ()
 
 id x = x
@@ -25,8 +25,8 @@ id x = x
 // (two2: once fn (once fn _ [_] -> _ can _) {Copy (once fn _ [_] -> _ can _)} [(fn (once fn _ [_] -> _ can _) _ [fn (once fn _ [_] -> _ can _) _ -> _ can _] -> _ can _), (fn (once fn _ [_] -> _ can _) _ [fn (once fn _ [_] -> _ can _) _ -> _ can _] -> _ can _)] -> (fn _ [(fn (once fn _ [_] -> _ can _) _ [fn (once fn _ [_] -> _ can _) _ -> _ can _] -> _ can _), ((fn (once fn _ [_] -> _ can _) _ [fn (once fn _ [_] -> _ can _) _ -> _ can _] -> _ can _), (once fn _ [_] -> _ can _))] -> _ can _) is pure) = (add: fn (fn (once fn _ [_] -> _ can _) _ [fn (once fn _ [_] -> _ can _) _ -> _ can _] -> _ can _) (fn (once fn _ [_] -> _ can _) _ [fn (once fn _ [_] -> _ can _) _ -> _ can _] -> _ can _) -> (once fn (once fn _ [_] -> _ can _) {Copy (once fn _ [_] -> _ can _)} [(fn (once fn _ [_] -> _ can _) _ [fn (once fn _ [_] -> _ can _) _ -> _ can _] -> _ can _), (fn (once fn _ [_] -> _ can _) _ [fn (once fn _ [_] -> _ can _) _ -> _ can _] -> _ can _)] -> (fn _ [(fn (once fn _ [_] -> _ can _) _ [fn (once fn _ [_] -> _ can _) _ -> _ can _] -> _ can _), ((fn (once fn _ [_] -> _ can _) _ [fn (once fn _ [_] -> _ can _) _ -> _ can _] -> _ can _), (once fn _ [_] -> _ can _))] -> _ can _) is pure) is pure) (one: fn (once fn _ [_] -> _ can _) _ -> _ can _) (one: fn (once fn _ [_] -> _ can _) _ -> _ can _)
 // 
 // (main: fn Unit -> Unit is pure) () =
-//     (id: fn I32 -> I32 is pure) 3
-//     (id: fn String -> String is pure) "four"
+//     (_: I32) = (id: fn I32 -> I32 is pure) 3
+//     (_: String) = (id: fn String -> String is pure) "four"
 //     (id: fn Unit -> Unit is pure) ()
 // 
 // (id: fn _ -> _ is pure) (x: _) = (x: _)

@@ -76,7 +76,7 @@ main () =
 
     nothing ()
     u = ()
-    same (ref u)
+    _ = same u
     println (ignore u 41)
     println (apply fn () -> 7)
 
@@ -87,13 +87,13 @@ main () =
     println (pick Red MkEmpty)
     println (pick Green MkEmpty)
 
-    println (Std.Array.array_len (ref none))
-    println (Std.Array.array_len (ref units))
+    println (Std.Array.array_len none)
+    println (Std.Array.array_len units)
 
     var vec = Vec.empty ()
     for _ in 0 .. 5 do
         push vec ()
-    pop vec
+    _ = pop vec
     sort_by vec fn _ _ -> false
     copy = clone vec
     println (len vec)
@@ -103,7 +103,7 @@ main () =
     for _ in 0 .. 6 do
         push_back deque ()
         push_front deque ()
-    pop_front deque
+    _ = pop_front deque
     println (Deque.len deque)
 
     structs = Vec.of [MyType 1 () true true, MyType 2 () false false]

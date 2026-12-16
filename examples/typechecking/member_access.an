@@ -13,9 +13,8 @@ foo = Foo 2.0
 bar = Bar '3'
 
 main () =
-    foo_and_bar foobar foobar
-    foo_and_bar foo bar
-    ()
+    _ = foo_and_bar foobar foobar
+    _ = foo_and_bar foo bar
 
 // args: -e ast-t --no-color
 // expected exit status: 1
@@ -43,9 +42,9 @@ main () =
 // (bar: Bar) = (Bar: fn Char -> Bar is pure) '3'
 // 
 // (main: fn Unit -> Unit is pure) () =
-//     (foo_and_bar: fn FooBar FooBar -> String is pure) (foobar: FooBar) (foobar: FooBar)
-//     (foo_and_bar: fn Foo Bar -> String is pure) (foo: Foo) (bar: Bar)
-//     ()
+//     (_: String) = (foo_and_bar: fn FooBar FooBar -> String is pure) (foobar: FooBar) (foobar: FooBar)
+//     (_: String) = (foo_and_bar: fn Foo Bar -> String is pure) (foo: Foo) (bar: Bar)
+
 
 // expected stderr:
 // examples/typechecking/member_access.an:7:13

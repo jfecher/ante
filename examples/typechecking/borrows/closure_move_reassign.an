@@ -52,7 +52,7 @@ unwinds_while_moved () =
     var s = make ()
     f () =
         s := grow_or_fail s
-    try f
+    _ = try f
     println s
 
 unwinds_while_in_flight () =
@@ -60,7 +60,7 @@ unwinds_while_in_flight () =
     join (a: String) (b: String): String = a ++ b
     f () =
         s := join s (grow_or_fail (make ()))
-    try f
+    _ = try f
     println s
 
 main () = ()
@@ -90,7 +90,7 @@ main () = ()
 //    |         // note: s must be assigned again before this, which may unwind
 // 54 |         s := grow_or_fail s
 //    |              -------------^
-// 55 |     try f
+// 55 |     _ = try f
 // 
 // examples/typechecking/borrows/closure_move_reassign.an:62:19
 // 61 |     f () =
@@ -98,7 +98,7 @@ main () = ()
 //    |         // note: s must be assigned again before this, which may unwind
 // 62 |         s := join s (grow_or_fail (make ()))
 //    |                   ^  ---------------------
-// 63 |     try f
+// 63 |     _ = try f
 // 
 // Found 4 errors and 0 warnings
 

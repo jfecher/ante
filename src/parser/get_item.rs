@@ -269,9 +269,7 @@ fn collect_expressions_to_desugar(expr: ExprId, context: &DesugarContext, to_des
 
             if call.arguments.iter().any(|arg| is_wildcard(arg.expr, context)) {
                 to_desugar.push(ExprDesugar::CallWildcards(expr));
-            }
-
-            if let Some(desugar) = classify_call(call, expr, context) {
+            } else if let Some(desugar) = classify_call(call, expr, context) {
                 to_desugar.push(desugar);
             }
         },
@@ -429,7 +427,8 @@ fn desugar_for(expr: ExprId, context: &mut DesugarContext) {
 
     let parameters = vec![Parameter::new(for_.pattern)];
     let body_location = context.expr_location(for_.body).clone();
-    let body = push_lambda(parameters, for_.body, cst::LambdaKind::ForBody, &body_location, context);
+    let body = discard_value(for_.body, &body_location, context);
+    let body = push_lambda(parameters, body, cst::LambdaKind::ForBody, &body_location, context);
 
     let function = std_variable(&["Std", "Stream", "for"], &location, context);
     let arguments = vec![Argument::explicit(for_.iterable), Argument::explicit(body)];
@@ -453,7 +452,9 @@ fn desugar_while(expr: ExprId, context: &mut DesugarContext) {
         push_lambda(vec![Parameter::new(unit)], body, kind, &location, context)
     };
     let condition = thunk(while_.condition, cst::LambdaKind::WhileCondition, context);
-    let body = thunk(while_.body, cst::LambdaKind::WhileBody, context);
+    let body_location = context.expr_location(while_.body).clone();
+    let body = discard_value(while_.body, &body_location, context);
+    let body = thunk(body, cst::LambdaKind::WhileBody, context);
 
     let function = std_variable(&["Std", "Stream", "while"], &location, context);
     let arguments = vec![Argument::explicit(condition), Argument::explicit(body)];
@@ -645,10 +646,14 @@ fn desugar_call_wildcards(expr: ExprId, context: &mut DesugarContext) {
         }
     });
 
-    let new_call = Expr::Call(cst::Call { function: call.function, arguments: new_arguments });
-    let new_call_id = context.push_expr(new_call, location.clone());
+    let new_call = cst::Call { function: call.function, arguments: new_arguments };
+    let new_call_id = context.push_expr(Expr::Call(new_call.clone()), location.clone());
 
     context.set_expr(expr, Expr::Lambda(Lambda::new(parameters, new_call_id)));
+
+    if let Some(desugar) = classify_call(&new_call, new_call_id, context) {
+        desugar.apply(context);
+    }
 }
 
 enum ExprDesugar {
@@ -1081,6 +1086,13 @@ fn compile_chain_rest(
     }
 }
 
+/// `expr; ()`
+fn discard_value(expr: ExprId, location: &Location, context: &mut DesugarContext) -> ExprId {
+    let unit = context.push_expr(Expr::Literal(Literal::Unit), location.clone());
+    let items = [expr, unit].map(|expr| SequenceItem { expr, comments: Vec::new() });
+    context.push_expr(Expr::Sequence(items.to_vec()), location.clone())
+}
+
 fn desugar_if_with_is(expr: ExprId, context: &mut DesugarContext) {
     let Expr::If(if_) = context[expr].clone() else { unreachable!() };
     let location = context.expr_location(expr).clone();
@@ -1089,9 +1101,7 @@ fn desugar_if_with_is(expr: ExprId, context: &mut DesugarContext) {
         // We desugar `if _ is _ then` to a match, so if there's no else we need to make the `then`
         // branch end with a unit literal so that it returns Unit like other ifs without elses.
         None => {
-            let then_unit = context.push_expr(Expr::Literal(Literal::Unit), location.clone());
-            let items = [if_.then, then_unit].map(|expr| SequenceItem { expr, comments: Vec::new() });
-            let then_branch = context.push_expr(Expr::Sequence(items.to_vec()), location.clone());
+            let then_branch = discard_value(if_.then, &location, context);
             (then_branch, context.push_expr(Expr::Literal(Literal::Unit), location))
         },
     };

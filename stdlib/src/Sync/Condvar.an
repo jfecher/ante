@@ -18,7 +18,7 @@ type Condvar = raw: VoidPtr
 #pub
 new (): Condvar =
     raw = malloc cond_buf_size
-    pthread_cond_init raw (null ())
+    _ = pthread_cond_init raw (null ())
     Condvar raw
 
 /// Atomically release `m`'s lock and block until signalled, then re-acquire it. Must be
@@ -27,23 +27,20 @@ new (): Condvar =
 /// TODO: Add MutexGuard and require that instead of a Mutex
 #pub
 wait (c: ref Condvar) (m: ref Mutex t): Unit =
-    pthread_cond_wait c.raw m.raw
-    ()
+    _ = pthread_cond_wait c.raw m.raw
 
 /// Unblock one thread waiting on this condvar
 #pub
 signal (c: ref Condvar): Unit =
-    pthread_cond_signal c.raw
-    ()
+    _ = pthread_cond_signal c.raw
 
 /// Unblock all threads waiting on this condvar
 #pub
 broadcast (c: ref Condvar): Unit =
-    pthread_cond_broadcast c.raw
-    ()
+    _ = pthread_cond_broadcast c.raw
 
 #pub
 impl drop_condvar: Drop Condvar pure with
     drop c =
-        pthread_cond_destroy c.raw
+        _ = pthread_cond_destroy c.raw
         free c.raw

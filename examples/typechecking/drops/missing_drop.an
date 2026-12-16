@@ -52,6 +52,14 @@ main () = ()
 //    |     ^^^^^^^
 // 13 |     ()
 // 
+// examples/typechecking/drops/missing_drop.an:12:5
+// 11 | unused_result (make: fn Unit -> Resource): Unit =
+//    |     // warning: Unused result of type Resource
+//    |     // note: Bind the result to `_` to silence this warning
+// 12 |     make ()
+//    |     ^^^^^^^
+// 13 |     ()
+// 
 // examples/typechecking/drops/missing_drop.an:17:5
 // 16 |     var resource = Resource 1
 //    |     // error: The value assigned over goes out of scope without being moved, but its type Resource does not implement Drop
@@ -60,5 +68,5 @@ main () = ()
 //    |     ^^^^^^^^
 // 18 |     forget resource
 // 
-// Found 4 errors and 0 warnings
+// Found 4 errors and 1 warning
 

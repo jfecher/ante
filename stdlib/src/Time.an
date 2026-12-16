@@ -1,5 +1,5 @@
 import Std.C.Clock, nanosleep
-import Std.Mem.transmute, null
+import Std.Mem.null, ref_to_ptr
 import Std.Time.Duration.type
 
 /// Block the current thread for the specified duration.
@@ -7,6 +7,5 @@ import Std.Time.Duration.type
 sleep (d: Duration): Unit can Fs =
     secs = d.nanos / 1_000_000_000
     nsecs = d.nanos % 1_000_000_000
-    var req = Clock secs nsecs
-    nanosleep (transmute (mut req) : Ptr Clock) (null ())
-    ()
+    req = Clock secs nsecs
+    _ = nanosleep (ref_to_ptr req) (null ())

@@ -62,8 +62,7 @@ eof (f: ref File): Bool can Fs =
 
 #pub
 write (f: mut File) (text: String): Unit can Fs =
-    fwrite (transmute text.data) 1 (Usz text.length) f.c_file
-    ()
+    _ = fwrite (transmute text.data) 1 (Usz text.length) f.c_file
 
 /// Handles `Print` by writing everything printed to `file`
 #pub
@@ -90,7 +89,7 @@ next_line (f: mut File): String can Fs =
         //Flag feof if eof occurs after terminating newline
         if c == '\n' then
             peek = fgetc f.c_file
-            if peek >= 0 then ungetc peek f.c_file
+            if peek >= 0 then _ = ungetc peek f.c_file
             return (len, cstr)
 
         new_capacity, new_cstr = if len + 1 >= capacity then

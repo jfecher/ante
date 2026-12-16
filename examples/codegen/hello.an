@@ -1,8 +1,7 @@
 import Std.C
 
 main () =
-    C.puts (C.String "Hello, World!\0".data)
-    ()
+    _ = C.puts (C.String "Hello, World!\0".data)
 
 // args: --delete-binary --no-color
 // expected stdout: Hello, World!

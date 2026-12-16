@@ -7,3 +7,12 @@ foo (x: U32): Unit =
 main () = ()
 
 // args: --check
+// expected stderr:
+// examples/typechecking/if_is_without_else.an:5:9
+// 4 |     if x is 0 then
+//   |         // warning: Unused result of type I32
+//   |         // note: Bind the result to `_` to silence this warning
+// 5 |         42
+// 
+// Compiled with 1 warning
+

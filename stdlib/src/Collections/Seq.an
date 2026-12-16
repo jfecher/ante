@@ -319,10 +319,9 @@ retain (seq: ref Seq t mode): Unit =
     d = ptr_to_ref seq.data
     if is_shared (MkType: Type mode) then
         if fetch_add_relaxed d.state one_clone >= saturated then
-            fetch_sub_acq_rel d.state (one_clone - one_reference)
-            ()
+            _ = fetch_sub_acq_rel d.state (one_clone - one_reference)
     else
-        fetch_add_relaxed d.state one_reference
+        _ = fetch_add_relaxed d.state one_reference
         if seq.len > d.pinned.value then
             d.pinned.value := seq.len
 

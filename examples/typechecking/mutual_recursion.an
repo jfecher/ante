@@ -9,8 +9,7 @@ is_odd n =
     n == 1 or not is_even (n - 1)
 
 main () =
-    is_even 4
-    ()
+    _ = is_even 4
 
 // args: -e ast-t --no-color
 // expected stdout:
@@ -23,6 +22,5 @@ main () =
 //     if (eq_i32: Eq I32 pure eq_i32).== (ref (n: I32)) (ref 1) then true else (not_bool: Not Bool not_bool).not ((is_even: fn I32 -> Bool can Print) ((sub_i32: Sub I32 sub_i32).- (n: I32) 1))
 // 
 // (main: fn Unit -> Unit can Print) () =
-//     (is_even: fn I32 -> Bool can Print) 4
-//     ()
+//     (_: Bool) = (is_even: fn I32 -> Bool can Print) 4
 

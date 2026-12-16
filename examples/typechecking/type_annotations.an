@@ -15,8 +15,7 @@ main () =
     puts2: fn C.String -> I32 = puts
 
     exit2 "test"
-    puts2
-    ()
+    _ = puts2
 
 // args: -e ast-t --no-color
 // expected exit status: 1
@@ -37,8 +36,8 @@ main () =
 //     (exit2: fn I32 -> Never is pure) = (exit: fn I32 -> Never is pure)
 //     (puts2: fn String -> I32 can Fs) = (puts: fn String -> I32 can Fs)
 //     (exit2: fn I32 -> Never is pure) "test"
-//     (puts2: fn String -> I32 can Fs)
-//     ()
+//     (_: fn String -> I32 can Fs) = (puts2: fn String -> I32 can Fs)
+
 
 // expected stderr:
 // examples/typechecking/type_annotations.an:8:8
@@ -57,7 +56,7 @@ main () =
 // examples/typechecking/type_annotations.an:17:11
 // 17 |     exit2 "test"	// error: Argument 1 has type String but I32 was expected
 //    |           ^^^^^^
-// 18 |     puts2
+// 18 |     _ = puts2
 // 
 // Found 3 errors and 0 warnings
 

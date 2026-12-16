@@ -336,8 +336,7 @@ impl extract_hashmap {Eq k e}: Extract (ref 'm HashMap k v) (ref k) (ref 'm! v) 
 #pub
 impl insert_hashmap {Eq k e} {Drop k d} {Drop v d}: Insert (mut 'm HashMap k v) k v (Panic & Mutate 'm & e & d) with
     (.[]:=) map key value =
-        insert map key value
-        ()
+        _ = insert map key value
 
 #pub
 impl clone_hashmap {Clone k} {Clone v}: Clone (HashMap k v) with

@@ -40,7 +40,9 @@ main () =
     assert <| slices.[0].[2] == 3
 
     // s.[3] is out of bounds
-    handle s.[3]; fail () : Unit  // TODO: The `: Unit` here is necessary
+    handle
+        _ = s.[3]
+        fail ()
     | panic _ -> () // expected
 
 // args: --delete-binary --no-color

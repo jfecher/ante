@@ -2,7 +2,7 @@ import Std.Collections.HashMap.module, impl
 
 main () =
     var map = HashMap.empty ()
-    insert map 1u8 3u16
+    _ = insert map 1u8 3u16
 
     println (ref map)
     println (ref map)

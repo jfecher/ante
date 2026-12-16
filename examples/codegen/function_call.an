@@ -1,13 +1,12 @@
 show (x: String) = puts (Std.C.String x.data)
 
 main () =
-    match Maybe.Some (Maybe.Some 3)
+    _ = match Maybe.Some (Maybe.Some 3)
     | Some (Maybe.Some x) -> x
     | Some _ -> 1
     | None -> 0
 
-    show "foo\0"
-    ()
+    _ = show "foo\0"
 
 // args: --delete-binary --no-color
 // expected stdout: foo

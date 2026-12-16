@@ -27,10 +27,10 @@ test_basics () =
     push v 3i32
     push v 4
     push v 5
-    remove_index v 1 ~> panic_on_fail
+    _ = remove_index v 1 ~> panic_on_fail
     assert <| v == Vec.of [3, 5]
 
-    pop v
+    _ = pop v
     assert <| v == Vec.of [3]
 
     assert <| ((get v 0).* ~> on_fail (do 0)) == 3

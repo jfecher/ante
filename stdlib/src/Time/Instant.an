@@ -14,7 +14,7 @@ impl copy_instant: Copy Instant with (.*) = deref
 #pub
 now (): Instant can Fs =
     var ts = Clock 0 0
-    clock_gettime 1 (transmute (mut ts) : Ptr Clock)
+    _ = clock_gettime 1 (transmute (mut ts) : Ptr Clock)
     Instant (ts.sec * 1_000_000_000 + ts.nsec)
 
 #pub

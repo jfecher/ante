@@ -26,7 +26,7 @@ as_ref (a: ref 'a Arc t): ref 'a t =
 impl clone_arc: Clone (Arc t) with
     clone (a: ref Arc t) =
         inner = ptr_to_ref a.ptr
-        fetch_add_relaxed inner.count 1
+        _ = fetch_add_relaxed inner.count 1
         deref a
 
 #pub

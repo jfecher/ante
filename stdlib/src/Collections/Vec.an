@@ -109,7 +109,7 @@ remove_index (v: mut Vec t) (idx: Usz): t can Fail, Mutate 'v =
 remove_first (v: mut Vec t) (elem: t) {Eq t e} {Copy t}: Maybe Usz can Panic, e, Mutate 'v =
     for i in 0 .. v.len do
         if elem == v.data.[i] then
-            remove_index v i ~> panic_on_fail
+            _ = remove_index v i ~> panic_on_fail
             return Some i
     None
 
@@ -251,7 +251,6 @@ merge_runs (src: Ptr t) (dst: Ptr t) (lo: Usz) (mid: Usz) (hi: Usz) (cmp: ref (f
         out += 1
     memcpy (offset dst out) (offset src left) ((mid - left) * elem_size)
     memcpy (offset dst (out + mid - left)) (offset src right) ((hi - right) * elem_size)
-    ()
 
 merge_sort (data: Ptr t) (n: Usz) (cmp: fn (ref t) (ref t) [env] -> Bool) {Drop env pure}: Unit =
     run_len = 16usz

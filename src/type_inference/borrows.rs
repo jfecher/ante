@@ -272,6 +272,7 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
                     self.walk_expr(item.expr, new_depth, usage);
                     // Only the last statement's value is used
                     if !last {
+                        self.warn_if_result_unused(item.expr);
                         self.own_temporary(item.expr);
                     }
                     self.exit_drop_scope(item.expr);
@@ -406,6 +407,18 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         if self.never_returns(expr) {
             self.diverged = true;
         }
+    }
+
+    /// Warn if the unused value of `expr` is anything but Unit
+    fn warn_if_result_unused(&mut self, expr: ExprId) {
+        let Some(typ) = self.tc.expr_types.get(&expr) else { return };
+        let typ = typ.follow(&self.tc.bindings);
+        if matches!(typ, &Type::UNIT | &Type::NEVER | &Type::ERROR) {
+            return;
+        }
+        let typ = self.tc.type_to_string(typ);
+        let location = self.narrow_value_expr(expr).locate(self.tc);
+        self.tc.compiler.accumulate(Diagnostic::UnusedResult { typ, location });
     }
 
     /// Walks expressions which are evaluated in order and only used once the last one is. Each is
@@ -1451,6 +1464,7 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         let diverged = self.diverged;
         self.walk_and_check_escapes(branch, depth, usage);
         if value_unused {
+            self.warn_if_result_unused(branch);
             self.own_temporary(branch);
         }
         self.exit_drop_scope(branch);

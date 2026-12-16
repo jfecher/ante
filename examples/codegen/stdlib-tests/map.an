@@ -4,15 +4,15 @@ main () =
     abort_on_fail do
 
     var map = HashMap.empty ()
-    insert map 1u8 3u16
-    insert map 2 6
-    insert map 3 9
-    insert map 4 12
-    insert map 5 15
-    insert map 6 18
+    _ = insert map 1u8 3u16
+    _ = insert map 2 6
+    _ = insert map 3 9
+    _ = insert map 4 12
+    _ = insert map 5 15
+    _ = insert map 6 18
 
-    remove map 5
-    insert map 7 21
+    _ = remove map 5
+    _ = insert map 7 21
 
     assert <| map == HashMap.of [(1, 3), (2, 6), (3, 9), (4, 12), (6, 18), (7, 21)]
     assert <| (get map 3 ~> try) is Some 9
@@ -97,7 +97,7 @@ test_collision_management () =
     assert <| (get m second ~> panic_on_fail) is 2
 
     // testing tombstone case
-    remove m first
+    _ = remove m first
     assert <| len m == 1
     assert <| (get m first ~> try) is None
     assert <| (get m second ~> panic_on_fail) is 2
@@ -124,8 +124,7 @@ insert_in_closed_row (): I32 can Panic =
 test_churn () =
     var m = HashMap.empty ()
     for i in 0 .. 2000u64 do
-        insert m i i
-        ()
+        _ = insert m i i
     for i in 0 .. 1000u64 do
         assert <| remove m (2 * i) is Some _
     for i in 0 .. 1000u64 do

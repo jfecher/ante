@@ -5,8 +5,7 @@ import Std.Sync.Atomic.module, type, impl
 // The final value should be exactly 2000 with no lost updates.
 worker (counter: ref Atomic U32): Unit =
     for _i in 0..1000 do
-        fetch_add counter 1
-        ()
+        _ = fetch_add counter 1
 
 main () =
     counter = ref Atomic.of 0

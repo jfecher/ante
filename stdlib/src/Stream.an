@@ -71,11 +71,11 @@ iter (stream: s) {Stream s a e} (f: fn a [env] -> Unit can e2) {Drop env e2}: Un
 ///     print i
 /// ```
 #pub
-(for) (stream: s) {Stream s a e} (f: fn a [env] -> r can Loop, e) {Drop env e} {Drop r e}: Unit can e =
+(for) (stream: s) {Stream s a e} (f: fn a [env] -> Unit can Loop, e) {Drop env e}: Unit can e =
     var broke = false
     handle Stream.stream stream
     | emit a ->
-        handle _ = f a
+        handle f a
         | (break) () -> broke := true
         | (continue) () -> ()
 
@@ -83,7 +83,7 @@ iter (stream: s) {Stream s a e} (f: fn a [env] -> Unit can e2) {Drop env e2}: Un
         if broke then () else resume ()
 
 #pub
-(while) (condition: fn Unit [c] -> Bool can e) {Drop c e} (body: fn Unit [b] -> r can Loop, e) {Drop b e} {Drop r e}: Unit can e =
+(while) (condition: fn Unit [c] -> Bool can e) {Drop c e} (body: fn Unit [b] -> Unit can Loop, e) {Drop b e}: Unit can e =
     if condition () then
         continue_loop = handle body (); true
             | (break) () -> false
@@ -295,6 +295,8 @@ chain (stream1: s1) {Stream s1 a e1} (stream2: s2) {Stream s2 a e2} = move fn ()
 /// Consume the stream, returning the total number of elements in it
 #pub
 count (stream: s) {Stream s a e} {Drop a d}: U32 can e, d =
+    // bug: Need `ignore element` or `drop element`, without it, the compiler says dropping
+    // `element` performs `d` which the function cannot do (even though it can with ignore/drop)
     foldl stream 0 fn total element ->
         ignore element
         total + 1

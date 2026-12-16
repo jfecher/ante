@@ -38,7 +38,7 @@ main () =
     array_insert a 1usz 2u8
     array_insert a 2usz 3u8
     array_insert a 3usz 4u8
-    _ = memcpy b a 4usz
+    memcpy b a 4usz
     array_insert c 0usz 1u8
     array_insert c 1usz 2u8
     array_insert c 2usz 9u8

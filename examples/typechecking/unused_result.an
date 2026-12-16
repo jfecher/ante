@@ -1,0 +1,205 @@
+// A statement whose value is not Unit warns unless it is bound to `_`
+make (): I32 = 3
+
+nothing (): Unit = ()
+
+// The result type of a recursive call is only known once the body is inferred
+count n =
+    count (n - 1)
+    n
+
+branches (x: I32): I32 =
+    if x > 3 then make ()
+    if x > 2 then
+        nothing ()
+        make ()
+    // A branch which diverges or is Unit shouldn't warn
+    if x > 1 then return 1
+    if x > 0 then nothing ()
+    x
+
+id (x: t): t = x
+
+generic (x: t) {Drop t e}: Unit can e =
+    id x
+    ()
+
+main (): Unit can Panic =
+    make ()
+    1 + 2
+    "a string"
+    make
+    match Maybe.Some 1
+    | Some x -> x
+    | None -> 0
+
+    // None of these warn
+    nothing ()
+    _ = make ()
+    _ = count 3
+    _ = branches 2
+    generic 1
+    if false then panic "unreachable"
+    var total = 0
+    total += 1
+
+loops (): Unit =
+    for _ in 0 .. 3 do make ()
+    var i = 0
+    while i < 3 do
+        i += 1
+        make ()
+
+    loop (n = 0) -> if n < 3 then recur (n + 1) else n
+
+    // None of these should warn
+    for _ in 0 .. 3 do nothing ()
+    for _ in 0 .. 3 do _ = make ()
+    for x in 0 .. 3 do
+        if x > 1 then break
+        continue
+    while i < 6 do i += 1
+    _ = loop (n = 0) -> if n < 3 then recur (n + 1) else n
+
+apply f x =
+    f x
+    ()
+
+inferred_loop f =
+    for i in 0 .. 3 do f i
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/unused_result.an:8:5
+//  7 | count n =
+//    |     // warning: Unused result of type I32
+//    |     // note: Bind the result to `_` to silence this warning
+//  8 |     count (n - 1)
+//    |     ^^^^^^^^^^^^
+//  9 |     n
+// 
+// examples/typechecking/unused_result.an:12:19
+// 11 | branches (x: I32): I32 =
+//    |     // warning: Unused result of type I32
+//    |     // note: Bind the result to `_` to silence this warning
+// 12 |     if x > 3 then make ()
+//    |                   ^^^^^^^
+// 13 |     if x > 2 then
+// 
+// examples/typechecking/unused_result.an:15:9
+// 14 |         nothing ()
+//    |         // warning: Unused result of type I32
+//    |         // note: Bind the result to `_` to silence this warning
+// 15 |         make ()
+//    |         ^^^^^^^
+// 16 |     // A branch which diverges or is Unit shouldn't warn
+// 
+// examples/typechecking/unused_result.an:24:5
+// 23 | generic (x: t) {Drop t e}: Unit can e =
+//    |     // warning: Unused result of type t
+//    |     // note: Bind the result to `_` to silence this warning
+// 24 |     id x
+//    |     ^^^^
+// 25 |     ()
+// 
+// examples/typechecking/unused_result.an:28:5
+// 27 | main (): Unit can Panic =
+//    |     // warning: Unused result of type I32
+//    |     // note: Bind the result to `_` to silence this warning
+// 28 |     make ()
+//    |     ^^^^^^^
+// 29 |     1 + 2
+// 
+// examples/typechecking/unused_result.an:29:5
+// 28 |     make ()
+//    |     // warning: Unused result of type I32
+//    |     // note: Bind the result to `_` to silence this warning
+// 29 |     1 + 2
+//    |     ^^^^^
+// 30 |     "a string"
+// 
+// examples/typechecking/unused_result.an:30:5
+// 29 |     1 + 2
+//    |     // warning: Unused result of type String
+//    |     // note: Bind the result to `_` to silence this warning
+// 30 |     "a string"
+//    |     ^^^^^^^^^^
+// 31 |     make
+// 
+// examples/typechecking/unused_result.an:31:5
+// 30 |     "a string"
+//    |     // warning: Unused result of type fn Unit -> I32 is pure
+//    |     // note: Bind the result to `_` to silence this warning
+// 31 |     make
+//    |     ^^^^
+// 32 |     match Maybe.Some 1
+// 
+// examples/typechecking/unused_result.an:32:5
+// 31 |     make
+//    |     // warning: Unused result of type I32
+//    |     // note: Bind the result to `_` to silence this warning
+// 32 |     match Maybe.Some 1
+//    |     ^^^^^^^^^^^^^^^^^^
+// 33 |     | Some x -> x
+// 
+// examples/typechecking/unused_result.an:47:24
+// 46 | loops (): Unit =
+//    |     // warning: Unused result of type I32
+//    |     // note: Bind the result to `_` to silence this warning
+// 47 |     for _ in 0 .. 3 do make ()
+//    |                        ^^^^^^^
+// 48 |     var i = 0
+// 
+// examples/typechecking/unused_result.an:51:9
+// 50 |         i += 1
+//    |         // warning: Unused result of type I32
+//    |         // note: Bind the result to `_` to silence this warning
+// 51 |         make ()
+//    |         ^^^^^^^
+// 
+// examples/typechecking/unused_result.an:53:5
+//    |     // warning: Unused result of type I32
+//    |     // note: Bind the result to `_` to silence this warning
+// 53 |     loop (n = 0) -> if n < 3 then recur (n + 1) else n
+//    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+// 
+// examples/typechecking/unused_result.an:65:5
+// 64 | apply f x =
+//    |     // error: This value goes out of scope without being moved, but its type _ does not implement Drop
+//    |     // note: Move it, implement `Drop` for its type, add a `Drop` constraint, or consume it with `Std.Mem.forget`
+// 65 |     f x
+//    |     ^^^
+// 66 |     ()
+// 
+// examples/typechecking/unused_result.an:65:5
+// 64 | apply f x =
+//    |     // warning: Unused result of type _
+//    |     // note: Bind the result to `_` to silence this warning
+// 65 |     f x
+//    |     ^^^
+// 66 |     ()
+// 
+// examples/typechecking/unused_result.an:68:15
+//    | // error: f goes out of scope without being moved, but its type fn I32 => _ does not implement Drop
+//    | // note: A function is dropped by dropping what it captured. Name its environment and add a `Drop` constraint for it as in `(f: fn a [env] -> b) {Drop env e}`, or make it a `once fn` if it is called exactly once
+// 68 | inferred_loop f =
+//    |               ^
+// 69 |     for i in 0 .. 3 do f i
+// 
+// examples/typechecking/unused_result.an:69:24
+// 68 | inferred_loop f =
+//    |     // error: This value goes out of scope without being moved, but its type _ does not implement Drop
+//    |     // note: Move it, implement `Drop` for its type, add a `Drop` constraint, or consume it with `Std.Mem.forget`
+// 69 |     for i in 0 .. 3 do f i
+//    |                        ^^^
+// 
+// examples/typechecking/unused_result.an:69:24
+// 68 | inferred_loop f =
+//    |     // warning: Unused result of type _
+//    |     // note: Bind the result to `_` to silence this warning
+// 69 |     for i in 0 .. 3 do f i
+//    |                        ^^^
+// 
+// Found 3 errors and 14 warnings
+

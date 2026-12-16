@@ -79,6 +79,10 @@ pub enum Diagnostic {
         name: String,
         location: Location,
     },
+    UnusedResult {
+        typ: String,
+        location: Location,
+    },
     UnknownImportFile {
         crate_name: String,
         module_name: Arc<PathBuf>,
@@ -636,6 +640,7 @@ impl Diagnostic {
             | ImportedNameAlreadyInScope { .. }
             | UnusedName { .. }
             | UnusedImport { .. }
+            | UnusedResult { .. }
             | RedundantExport { .. }
             | UnreachableCase { .. }
             | HandledEffectNotPerformed { .. }
@@ -697,6 +702,9 @@ impl Diagnostic {
             },
             Diagnostic::UnusedImport { name, location: _ } => {
                 format!("Unused import `{name}`")
+            },
+            Diagnostic::UnusedResult { typ, location: _ } => {
+                format!("Unused result of type {}", color_type(typ))
             },
             Diagnostic::UnknownImportFile { crate_name, module_name, location: _ } => {
                 if module_name.display().to_string().is_empty() {
@@ -1163,6 +1171,7 @@ impl Diagnostic {
             | Diagnostic::ImportedNameAlreadyInScope { second_location: location, .. }
             | Diagnostic::UnusedName { location, .. }
             | Diagnostic::UnusedImport { location, .. }
+            | Diagnostic::UnusedResult { location, .. }
             | Diagnostic::HandledEffectNotPerformed { location, .. }
             | Diagnostic::UnknownImportFile { location, .. }
             | Diagnostic::AmbiguousModule { location, .. }
@@ -1332,6 +1341,9 @@ impl Diagnostic {
             )),
             Diagnostic::UnusedName { name: _, location } => {
                 Some((location, "Prefix the name with `_` to silence this warning".to_string()))
+            },
+            Diagnostic::UnusedResult { typ: _, location } => {
+                Some((location, "Bind the result to `_` to silence this warning".to_string()))
             },
             Diagnostic::DuplicateField { first_location, .. } => {
                 Some((first_location, "Originally used here".to_string()))

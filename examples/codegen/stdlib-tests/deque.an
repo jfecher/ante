@@ -29,8 +29,7 @@ main () =
     var queue = Deque.of [1, 2, 3]
     for i in 4 .. 50 do
         push_back queue i
-        pop_front queue
-        ()
+        _ = pop_front queue
     println queue
 
     var strings = Deque.empty ()

@@ -748,7 +748,7 @@ impl clone_seqmap: Clone (SeqMap k v h mode) with
     clone map =
         if map.data != null () then
             d = ptr_to_ref map.data
-            fetch_add_relaxed d.rc 1
+            _ = fetch_add_relaxed d.rc 1
             pin d.pinned map.log_len
         SeqMap map.hasher map.log_len (entry_count map) map.data
 

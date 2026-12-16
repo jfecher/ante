@@ -52,7 +52,7 @@ is_ascii_word (p: Ptr U8): Bool =
     var word = 0u64
     word_ptr: Ptr U64 = transmute (mut word)
     // memcpy avoids an align 8 load when dereferencing
-    _ = memcpy word_ptr p 8
+    memcpy word_ptr p 8
     band word 0x8080808080808080 == 0
 
 /// A UTF-8 checker for the bytes of a string.

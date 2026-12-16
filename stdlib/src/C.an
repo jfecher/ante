@@ -71,8 +71,8 @@ free (ptr: Ptr a): Unit =
     free_ (transmute ptr)
 
 #pub
-memcpy (dest: Ptr a) (src: Ptr b) (count: Usz): Ptr a =
-    (transmute memcpy_) dest src count
+memcpy (dest: Ptr a) (src: Ptr b) (count: Usz): Unit =
+    _ = memcpy_ (transmute dest) (transmute src) count
 
 #pub
 memcmp (lhs: Ptr a) (rhs: Ptr b) (size: Usz): I32 =
