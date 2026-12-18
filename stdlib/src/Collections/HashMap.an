@@ -31,7 +31,7 @@ type Entry k v =
 #pub
 type MapEntry 'm 'slot k v h =
     | Occupied (ref 'slot v)
-    | Vacant (mut 'm HashMap k v h) (ref 'slot (Ptr (Entry k v))) Usz k
+    | Vacant (mut 'm HashMap k v h) (ref 'slot (Entry k v)) k
 
 /// Returns the length of this HashMap
 #pub
@@ -300,12 +300,8 @@ value_copies (m: ref HashMap k v) {Copy v} =
 #pub
 entry (map: mut 'm HashMap k v h) (key: k) {Eq k e} {Drop k d}: MapEntry 'm 'm! k v h can Panic, e, d, Mutate 'm =
     index, found = entry_for map key
-    if found then
-        slot: ref 'm! (Entry k v) = ptr_to_ref (offset map.entries index)
-        Occupied slot.value
-    else
-        entries: ref 'm! (Ptr (Entry k v)) = transmute (ref map.entries)
-        Vacant map entries index key
+    slot: ref 'm! (Entry k v) = ptr_to_ref (offset map.entries index)
+    if found then Occupied slot.value else Vacant map slot key
 
 /// Return a reference to the existing value, or insert `value` and return a reference to it.
 /// Uses the slot or value found by `entry`.
@@ -313,9 +309,9 @@ entry (map: mut 'm HashMap k v h) (key: k) {Eq k e} {Drop k d}: MapEntry 'm 'm! 
 or_insert (entry: MapEntry 'm 'm! k v h) (value: v) {Drop v d}: ref 'm! v can d, Mutate 'm =
     match entry
     | Occupied existing -> existing
-    | Vacant map entries index key ->
-        entry_ptr = offset entries.* index
-        if (ptr_to_ref entry_ptr).tombstone then
+    | Vacant map slot key ->
+        entry_ptr = ref_to_ptr slot
+        if slot.tombstone then
             map.tombstones -= 1
         ptr_store entry_ptr (Entry key value true false)
         map.len += 1

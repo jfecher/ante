@@ -46,7 +46,7 @@ test_entry_or_insert () =
     assert_eq (or_insert occupied 99).* 10
 
     vacant = entry map 2
-    assert <| ref vacant is Vacant _ _ _ _
+    assert <| ref vacant is Vacant _ _ _
     assert_eq (or_insert vacant 20).* 20
     assert <| len map == 2
     assert <| map.[1].* == 10
