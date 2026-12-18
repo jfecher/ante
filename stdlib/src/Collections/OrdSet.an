@@ -44,7 +44,7 @@ insert (set: mut OrdSet k) (key: k) {Drop k d}: Bool can Panic, d, Mutate 'set =
 
 /// Remove an element from the set. Returns true if it was removed.
 #pub
-remove (set: mut OrdSet k) (key: ref k) {Drop k d}: Bool can Panic, d, Mutate 'set =
+remove (set: mut OrdSet k) (key: ref k) {Drop k d}: Bool can d, Mutate 'set =
     OrdMap.remove set.inner key is Some _
 
 /// Remove and drop every element.
