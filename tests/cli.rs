@@ -62,10 +62,10 @@ fn crate_names_may_start_lowercase() {
     let output = check_project(&[
         ("ante.toml", "name = \"myApp\"\n"),
         ("src/main.an", main),
-        ("src/util.an", "z: I32 = 1\n"),
-        ("deps/foo/src/bar.an", "x: I32 = 2\n"),
+        ("src/util.an", "#pub\nz: I32 = 1\n"),
+        ("deps/foo/src/bar.an", "#pub\nx: I32 = 2\n"),
         ("deps/baz/ante.toml", "name = \"aParser\"\n"),
-        ("deps/baz/src/parse.an", "y: I32 = 3\n"),
+        ("deps/baz/src/parse.an", "#pub\ny: I32 = 3\n"),
     ]);
     assert_success(&output);
 }
