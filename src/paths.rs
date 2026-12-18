@@ -77,9 +77,17 @@ pub fn module_name(segment: &OsStr) -> String {
 
 fn capitalize(segment: &OsStr) -> OsString {
     let Some(segment) = segment.to_str() else { return segment.to_owned() };
-    let mut chars = segment.chars();
-    let Some(first) = chars.next() else { return OsString::new() };
-    first.to_uppercase().chain(chars).collect::<String>().into()
+    capitalize_string(segment).into()
+}
+
+// Small helper function to capitalize strings
+pub fn capitalize_string(name: &str) -> String {
+    let mut chars = name.chars();
+    let first = chars.next();
+    match first {
+        Some(f) => f.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 /// Format a module: `CrateName.Module.Path` given a capitalized module path such as `Module/Path.an`.

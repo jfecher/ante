@@ -332,11 +332,13 @@ mod tests {
         let dir = TestDir::new("direct-deps");
         let alpha_path = dir.create_dependency("alpha", Some("Alpha"));
         let beta_path = dir.create_dependency("beta", None);
+        let gamma_path = dir.create_dependency("gamma", Some("gamma"));
+        let mixed_path = dir.create_dependency("mixed", Some("aParser"));
         let mut crates = local_crate_graph(dir.path.clone());
 
         let dependencies = find_crate_dependencies(&mut crates, CrateId::LOCAL);
 
-        assert_eq!(dependencies.len(), 3);
+        assert_eq!(dependencies.len(), 5);
         assert_eq!(dependencies[0], CrateId::STDLIB);
 
         let dependency_crates = dependencies
@@ -347,7 +349,9 @@ mod tests {
             .collect::<BTreeMap<_, _>>();
 
         assert_eq!(dependency_crates["Alpha"], alpha_path.as_path());
-        assert_eq!(dependency_crates["beta"], beta_path.as_path());
+        assert_eq!(dependency_crates["Beta"], beta_path.as_path());
+        assert_eq!(dependency_crates["Gamma"], gamma_path.as_path());
+        assert_eq!(dependency_crates["AParser"], mixed_path.as_path());
     }
 
     #[test]
