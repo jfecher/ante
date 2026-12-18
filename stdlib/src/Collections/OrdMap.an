@@ -1,45 +1,43 @@
 import Std.C.malloc, free
 import Std.Mem.Type, forget, null, ref_to_ptr
 
-/// An ordered map backed by an AVL tree.
+/// An ordered map using an AVL tree.
 ///
-/// The stored `Cmp` defines iteration order. Two keys are equivalent when neither
-/// compares less than the other. The comparator must define a consistent ordering.
-/// Lookup, insertion, and removal take O(log n) time.
+/// The map stores a `Cmp` impl to order its keys.
+/// Two keys are equal if neither is less than the other.
+/// Get, insert and remove take O(log n) time.
 #pub
 type OrdMap k v (c = _) =
     cmp: Cmp k c
     root: Ptr (Node k v)
     count: Usz
 
-/// Creates an empty collection with the given comparator without allocating.
+/// Create an empty map without allocating memory.
 #pub
 empty () {cmp: Cmp k c}: OrdMap k v c = OrdMap cmp (null ()) 0
 
-/// Builds a map from a stream of key-value pairs.
-/// For equivalent keys, keeps the first key and the last value.
+/// Create a map from the given stream.
+/// Keep the first key and last value for equal keys.
 #pub
 of (pairs: s) {Stream s (k, v) e} {Cmp k c} {Drop k d} {Drop v d}: OrdMap k v c can Panic, e, d =
     var map = empty ()
     extend map pairs
     map
 
-/// Inserts each key-value pair from the stream, replacing existing values
-/// when the keys compare equivalent.
+/// Insert each pair from `pairs`. Replace old values for equal keys.
 #pub
 extend (map: mut OrdMap k v) (pairs: s) {Stream s (k, v) e} {Drop k d} {Drop v d}: Unit can Panic, e, d, Mutate 'map =
     iter pairs fn (key, value) -> ignore (insert map key value)
 
-/// Returns the number of key-value pairs.
+/// Returns the number of entries.
 #pub
 len (map: ref OrdMap k v): Usz = map.count
 
-/// Returns true if the collection has no entries.
+/// Returns true if the map is empty.
 #pub
 is_empty (map: ref OrdMap k v): Bool = map.count == 0
 
-/// Returns a reference to the value associated with `key`.
-/// Fails if the key is absent.
+/// Get a reference to the value at `key`. Fails if the key is missing.
 #pub
 get (map: ref 'm OrdMap k v) (key: ref k): ref 'm! v can Fail =
     node = find map key
@@ -48,12 +46,13 @@ get (map: ref 'm OrdMap k v) (key: ref k): ref 'm! v can Fail =
     entry = ptr_to_ref node
     ptr_to_ref (ref_to_ptr entry.value)
 
-/// Returns true if the map contains a key equivalent to `key`.
+/// Returns true if the key is in the map.
 #pub
 contains (map: ref OrdMap k v) (key: ref k): Bool = find map key != null ()
 
-/// Inserts a key-value pair. Returns `None` for a new key.
-/// For an equivalent key, keeps the stored key and returns the previous value.
+/// Insert a key-value pair into the map.
+/// If the key exists, keep it, replace its value and return the old value.
+/// Returns None for a new key.
 #pub
 insert (map: mut OrdMap k v) (key: k) (value: v) {Drop k d}: Maybe v can Panic, d, Mutate 'map =
     root, previous = insert_node map.root map.cmp key value
@@ -62,8 +61,7 @@ insert (map: mut OrdMap k v) (key: k) (value: v) {Drop k d}: Maybe v can Panic, 
 
     previous
 
-/// Removes the entry for `key` and returns its value.
-/// Returns `None` if the key is absent.
+/// Remove the key and return its value. Returns None if the key is missing.
 #pub
 remove (map: mut OrdMap k v) (key: ref k) {Drop k d}: Maybe v can d, Mutate 'map =
     root, removed = remove_node map.root map.cmp key
@@ -76,7 +74,7 @@ remove (map: mut OrdMap k v) (key: ref k) {Drop k d}: Maybe v can d, Mutate 'map
     drop entry.key
     Some entry.value
 
-/// Drops all keys and values and empties the map.
+/// Remove and drop every entry.
 #pub
 clear (map: mut OrdMap k v) {Drop k d} {Drop v d}: Unit can d, Mutate 'map =
     root = map.root
@@ -84,7 +82,7 @@ clear (map: mut OrdMap k v) {Drop k d} {Drop v d}: Unit can d, Mutate 'map =
     map.count := 0
     drop_nodes root
 
-/// Returns a stream of borrowed keys in comparator order.
+/// Emit a reference to each key in sorted order.
 #pub
 keys (map: ref 'm OrdMap k v) = move fn () can Emit (ref 'm! k) ->
     for node in (do stream_nodes map.root) do
@@ -92,7 +90,7 @@ keys (map: ref 'm OrdMap k v) = move fn () can Emit (ref 'm! k) ->
         key: ref 'm! k = ptr_to_ref (ref_to_ptr entry.key)
         emit key
 
-/// Returns a stream of borrowed values in their keys' comparator order.
+/// Emit a reference to each value in key order.
 #pub
 values (map: ref 'm OrdMap k v) = move fn () can Emit (ref 'm! v) ->
     for node in (do stream_nodes map.root) do
@@ -100,7 +98,7 @@ values (map: ref 'm OrdMap k v) = move fn () can Emit (ref 'm! v) ->
         value: ref 'm! v = ptr_to_ref (ref_to_ptr entry.value)
         emit value
 
-/// Consumes the map and streams its owned pairs in key order.
+/// Streams key-value pairs in key order.
 #pub
 impl stream_ordmap: Stream (OrdMap k v) (k, v) pure with
     stream map =
@@ -108,7 +106,7 @@ impl stream_ordmap: Stream (OrdMap k v) (k, v) pure with
         forget map
         consume_nodes root
 
-/// Streams borrowed key-value pairs in key order.
+/// Streams references to keys and values in key order.
 #pub
 impl stream_ref_ordmap: Stream (ref 'm OrdMap k v) (ref 'm! k, ref 'm! v) pure with
     stream map =
@@ -118,6 +116,7 @@ impl stream_ref_ordmap: Stream (ref 'm OrdMap k v) (ref 'm! k, ref 'm! v) pure w
             value: ref 'm! v = ptr_to_ref (ref_to_ptr entry.value)
             emit (key, value)
 
+/// Drop all keys and values and free the tree nodes.
 #pub
 impl drop_ordmap {Drop k d} {Drop v d}: Drop (OrdMap k v c) d with
     drop map = drop_nodes map.root
