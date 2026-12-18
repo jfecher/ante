@@ -1,0 +1,72 @@
+import Std.Collections.OrdMap.module, type, impl
+
+/// An ordered set using an OrdMap.
+/// Uses `Cmp` to order elements and check if they are equal.
+/// Contains, insert and remove take O(log n) time.
+#pub
+type OrdSet k (c = _) =
+    inner: OrdMap k Unit c
+
+/// Create an empty set without allocating memory.
+#pub
+empty () {Cmp k c}: OrdSet k c = OrdSet (OrdMap.empty ())
+
+/// Create a set from the given stream.
+/// Keep the first of any equal elements.
+#pub
+of (items: s) {Stream s k e} {Cmp k c} {Drop k d}: OrdSet k c can Panic, e, d =
+    var set = empty ()
+    extend set items
+    set
+
+/// Add each element from `items` to the set.
+#pub
+extend (set: mut OrdSet k) (items: s) {Stream s k e} {Drop k d}: Unit can Panic, e, d, Mutate 'set =
+    iter items fn key -> ignore (insert set key)
+
+/// Returns the number of elements.
+#pub
+len (set: ref OrdSet k): Usz = OrdMap.len set.inner
+
+/// Returns true if the set is empty.
+#pub
+is_empty (set: ref OrdSet k): Bool = OrdMap.is_empty set.inner
+
+/// Returns true if the element is in the set.
+#pub
+contains (set: ref OrdSet k) (key: ref k): Bool = OrdMap.contains set.inner key
+
+/// Add an element to the set. Returns true if it is new.
+/// Keep the old element if an equal one exists.
+#pub
+insert (set: mut OrdSet k) (key: k) {Drop k d}: Bool can Panic, d, Mutate 'set =
+    OrdMap.insert set.inner key () is None
+
+/// Remove an element from the set. Returns true if it was removed.
+#pub
+remove (set: mut OrdSet k) (key: ref k) {Drop k d}: Bool can d, Mutate 'set =
+    OrdMap.remove set.inner key is Some _
+
+/// Remove and drop every element.
+#pub
+clear (set: mut OrdSet k) {Drop k d}: Unit can d, Mutate 'set =
+    OrdMap.clear set.inner
+
+/// Emit a reference to each element in sorted order.
+#pub
+keys (set: ref OrdSet k) = OrdMap.keys set.inner
+
+/// Streams elements in sorted order.
+#pub
+impl stream_ordset: Stream (OrdSet k) k pure with
+    stream set = iter set.inner fn (key, _) -> emit key
+
+/// Streams references to elements in sorted order.
+#pub
+impl stream_ref_ordset: Stream (ref 's OrdSet k) (ref 's.inner! k) pure with
+    stream set = iter (keys set) emit
+
+/// Drop the inner map.
+#pub
+impl drop_ordset {Drop k d}: Drop (OrdSet k c) d with
+    drop _ = ()
