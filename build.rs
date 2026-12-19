@@ -44,8 +44,15 @@ fn precompile_minicoro(source: &Path, stdlib_dir: &Path) {
     compile_into_place(Command::new(cc).arg("-c").arg(source).args(["-O2", "-w"]), &stdlib_dir.join("minicoro.o"));
 
     // The LLVM backend falls back to `minicoro.o` if this is missing or unreadable.
+    // `-fno-stack-check` stops Apple clang from tagging each function with
+    // `"probe-stack"="__chkstk_darwin"`, which LLVM aborts on.
     compile_into_place(
-        Command::new("clang").arg("-c").arg("-emit-llvm").arg(source).args(["-O2", "-w", "-fno-stack-protector"]),
+        Command::new("clang").arg("-c").arg("-emit-llvm").arg(source).args([
+            "-O2",
+            "-w",
+            "-fno-stack-protector",
+            "-fno-stack-check",
+        ]),
         &stdlib_dir.join("minicoro.bc"),
     );
 }
