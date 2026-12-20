@@ -1,0 +1,32 @@
+import Std.Collections.HashMap.module, impl, entry, or_insert
+
+main () =
+    var m = HashMap.of [(1, 10)]
+    occupied = entry m 1
+    clear m
+    _ = or_insert occupied 20
+
+    vacant = entry m 2
+    _ = insert m 2 30
+    _ = or_insert vacant 40
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/borrows/hashmap_entry_invalidation.an:7:19
+// 5 |     occupied = entry m 1
+// 6 |     clear m	// note: occupied may be invalidated by this mutation
+//   |     -------
+//   |     // error: occupied may have been invalidated by an earlier mutation
+// 7 |     _ = or_insert occupied 20
+//   |                   ^^^^^^^^
+// 
+// examples/typechecking/borrows/hashmap_entry_invalidation.an:11:19
+//  9 |     vacant = entry m 2
+// 10 |     _ = insert m 2 30	// note: vacant may be invalidated by this mutation
+//    |         -------------
+//    |     // error: vacant may have been invalidated by an earlier mutation
+// 11 |     _ = or_insert vacant 40
+//    |                   ^^^^^^
+// 
+// Found 2 errors and 0 warnings
