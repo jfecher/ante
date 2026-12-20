@@ -119,17 +119,21 @@ impl Program {
         });
     }
 
-    /// Lowers the unwinding which is still explicit once every handle is lowered
+    /// Lowers the remaining explicit unwinding, adding resume copies of definitions which may suspend
     pub(crate) fn lower_unwinding(mut self) -> Program {
         use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
         let takes_none = |(id, definition): (&_, &super::Definition)| (!definition.takes_evidence()).then_some(*id);
         let without_evidence = self.definitions.iter().filter_map(takes_none).collect();
-        self.definitions.par_iter_mut().for_each(|(_, definition)| {
-            if definition.lower_unwind(&without_evidence) {
-                definition.remove_unused_bindings();
-                definition.compact();
-            }
-        });
+        let suspends = self.definitions.values().any(|definition| definition.name.as_str() == super::suspend::RUN);
+        let types = suspends.then(|| (self.definition_types(), self.suspending()));
+        let resumes: Vec<_> = self
+            .definitions
+            .par_iter_mut()
+            .filter_map(|(_, definition)| definition.lower_unwind(&without_evidence, types.as_ref()))
+            .collect();
+        for resume in resumes {
+            self.definitions.insert(resume.id, resume);
+        }
         self
     }
 }

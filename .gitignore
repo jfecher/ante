@@ -1,6 +1,6 @@
 /target
 *.bc
-/stdlib/minicoro.o*
+/stdlib/runtime.o*
 ante-ls/target
 .vscode
 

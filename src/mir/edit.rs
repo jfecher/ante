@@ -13,8 +13,8 @@ use crate::{
 };
 
 use super::{
-    BinaryOp, Callee, ContId, Definition, DefinitionId, DefinitionKind, Expr, ExprId, GenericBindings, IntConstant,
-    Prim, Program, Type, UnaryOp, Value, Var,
+    BinaryOp, Callee, ContId, ContKind, Definition, DefinitionId, DefinitionKind, Expr, ExprId, GenericBindings,
+    IntConstant, Prim, Program, Type, UnaryOp, Value, Var,
 };
 
 /// A binding to prepend to an expression
@@ -143,7 +143,7 @@ pub(super) fn call_value(
     Value::Var(result)
 }
 
-/// Calls a function of the runtime, which is defined in aminicoro/minicoro.c
+/// Calls a function of the runtime, which is defined in runtime/runtime.c
 pub(super) fn runtime(
     definition: &mut Definition, bindings: &mut Vec<Binding>, name: &str, arguments: Vec<Value>, result: Type,
 ) -> Value {
@@ -329,6 +329,15 @@ impl Definition {
     pub(super) fn returning(&mut self, bindings: Vec<Binding>, value: Value) -> ExprId {
         let done = self.push(Expr::Jump { cont: ContId::RETURN, arguments: vec![value] });
         self.prepend(bindings, done)
+    }
+
+    /// Returns an undefined continuation which runs `bindings` then keeps unwinding
+    pub(super) fn unwinding_after(&mut self, bindings: Vec<Binding>) -> ContId {
+        let target = self.new_var(Type::POINTER);
+        let unwound = self.new_cont(ContKind::Join, vec![target]);
+        let further = self.push(Expr::Jump { cont: ContId::UNWIND, arguments: vec![Value::Var(target)] });
+        self.conts[unwound].body = Some(self.prepend(bindings, further));
+        unwound
     }
 
     /// Makes expr run each binding in order followed by the rest expression

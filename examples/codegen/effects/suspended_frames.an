@@ -1,0 +1,265 @@
+// When `resume` is stored as a value, each suspended function saves its state to a frame on the heap
+
+type Tag = id: I64
+
+impl drop_tag: Drop Tag Print with
+    drop tag =
+        print "drop "
+        println tag.id
+
+effect Yield =
+    once yield: fn I64 -> Unit
+
+effect Give a =
+    once give: fn a -> Unit
+
+type Generator env =
+   | Empty
+   | Thunk I64 (once fn Unit [env] -> Generator env can Print)
+
+type Given env a =
+   | Done
+   | Gave a (once fn Unit [env] -> Given env a)
+
+// Holds a reference to its caller's variable across each `yield`
+bump (counter: mut I64) (n: I64): Unit can Yield, Mutate 'counter =
+    var i = 0
+    while i < n do
+        counter := counter.* + 1
+        yield counter.*
+        i += 1
+
+// `bump`'s reference to `total` stays valid after `owner` is suspended too
+owner (): Unit can Yield =
+    var total = 100
+    bump (mut total) 3
+    yield total
+    bump (mut total) 2
+    yield (total * 2)
+
+// Suspends at every level of recursion
+walk (depth: I64): I64 can Yield =
+    if depth == 0 then
+        yield 1
+        1
+    else
+        a = walk (depth - 1)
+        yield a
+        b = walk (depth - 1)
+        a + b
+
+// Suspends at several points in a loop, some only on one branch
+steps (n: I64): Unit can Yield, Print =
+    var i = 0
+    var odd = 0
+    while i < n do
+        _t = Tag i
+        if i % 2 == 1 then
+            odd += 1
+            yield (i * 10)
+        else if i == 4 then
+            println "four"
+        yield i
+        i += 1
+    yield odd
+
+// Recurses deeper than a coroutine's stack could hold
+deep (n: I64): I64 can Yield =
+    if n == 0 then
+        yield 0
+        0
+    else
+        1 + deep (n - 1)
+
+// A generic function's frame holds values of its generic type
+repeat (x: a) (n: I64) {Copy a}: Unit can Give a =
+    var i = 0
+    while i < n do
+        give x
+        i += 1
+
+pair (x: a) (y: a) {Copy a}: Unit can Give a =
+    repeat x 2
+    give y
+    repeat x 1
+
+sum (a: I64) (g: Generator env): I64 can Print =
+    match g
+    | Empty -> a
+    | Thunk v f -> sum (v + a) (f ())
+
+show (g: Generator env): Unit can Print =
+    match g
+    | Empty -> println "end"
+    | Thunk v f ->
+        println v
+        show (f ())
+
+// Dropping `resume` unwinds the saved frames
+first (g: Generator env) {Drop env Print}: I64 can Print =
+    match g
+    | Empty -> 0
+    | Thunk v _ -> v
+
+count_given (g: Given env a) (n: I64) {Copy a}: I64 =
+    match g
+    | Done -> n
+    | Gave _ f -> count_given (f ()) (n + 1)
+
+// Yields to the outer handle while both handles are suspended
+inner (): Unit can Yield, Give I64 =
+    var seen = 0
+    yield 1
+    give 10
+    seen += 1
+    yield 2
+    give 20
+    seen += 1
+    yield seen
+
+type Kept env =
+   | Over
+   | Later I64 (once fn Unit [env] -> Kept env can Yield)
+
+count_kept (k: Kept env) (n: I64): I64 can Yield =
+    match k
+    | Over -> n
+    | Later _ f -> count_kept (f ()) (n + 1)
+
+outer (): Unit can Yield =
+    kept = handle
+            inner ()
+            Kept.Over
+        | give x -> Kept.Later x resume
+    yield 3
+    n = count_kept kept 0
+    yield n
+
+effect Emit =
+    emit: fn I64 -> Unit
+
+// Never yields itself, but is suspended whenever the `emit` handler yields
+range (l: I64) (u: I64): Unit can Emit =
+    var i = l
+    while i <= u do
+        emit i
+        i += 1
+
+relay (): Unit can Yield =
+    handle range 1 3
+    | emit e ->
+        yield (e * 100)
+        resume ()
+
+// Polymorphic over effects, so it is suspended whenever `f` is
+each (n: I64) (f: fn I64 -> Unit can e): Unit can e =
+    var i = 0
+    while i < n do
+        f i
+        i += 1
+
+through_closure (): Unit can Yield =
+    each 3 fn i -> yield (i + 7)
+
+main () =
+    own = handle
+            owner ()
+            Generator.Empty
+        | yield x -> Generator.Thunk x resume
+    show own
+
+    walked = handle
+            _ = walk 3
+            Generator.Empty
+        | yield x -> Generator.Thunk x resume
+    println (sum 0 walked)
+
+    stepped = handle
+            steps 6
+            Generator.Empty
+        | yield x -> Generator.Thunk x resume
+    show stepped
+
+    some = handle
+            steps 6
+            Generator.Empty
+        | yield x -> Generator.Thunk x resume
+    println (first some)
+
+    deepest = handle
+            _ = deep 5000
+            Generator.Empty
+        | yield x -> Generator.Thunk x resume
+    println (sum 0 deepest)
+
+    gave = handle
+            pair 1.5 2.5
+            Given.Done
+        | give x -> Given.Gave x resume
+    println (count_given gave 0)
+
+    nested = handle
+            outer ()
+            Generator.Empty
+        | yield x -> Generator.Thunk x resume
+    show nested
+
+    relayed = handle
+            relay ()
+            Generator.Empty
+        | yield x -> Generator.Thunk x resume
+    show relayed
+
+    called = handle
+            through_closure ()
+            Generator.Empty
+        | yield x -> Generator.Thunk x resume
+    show called
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 101
+// 102
+// 103
+// 103
+// 104
+// 105
+// 210
+// end
+// 20
+// 0
+// drop 0
+// 10
+// 1
+// drop 1
+// 2
+// drop 2
+// 30
+// 3
+// drop 3
+// four
+// 4
+// drop 4
+// 50
+// 5
+// drop 5
+// 3
+// end
+// drop 0
+// 0
+// 0
+// 4
+// 1
+// 3
+// 2
+// 2
+// 2
+// end
+// 100
+// 200
+// 300
+// end
+// 7
+// 8
+// 9
+// end

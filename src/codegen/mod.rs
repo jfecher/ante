@@ -1,6 +1,6 @@
 use std::process::Command;
 
-use crate::{mir, parser::ids::TopLevelName, paths::aminicoro_path};
+use crate::{mir, parser::ids::TopLevelName, paths::runtime_path};
 
 pub mod c;
 pub mod constant;
@@ -59,7 +59,7 @@ pub struct LinkOptions {
     pub search_paths: Vec<String>,
 }
 
-/// Link `object_filenames` into a binary. `link_runtime` if set links aminicoro.
+/// Link `object_filenames` into a binary. `link_runtime` if set links the runtime.
 pub fn link_with_cc(
     object_filenames: &[String], binary_filename: &str, link_options: &LinkOptions, link_runtime: bool,
 ) -> bool {
@@ -67,7 +67,7 @@ pub fn link_with_cc(
     let mut command = Command::new(crate::paths::c_compiler());
     command.args(object_filenames);
     if link_runtime {
-        command.arg(aminicoro_path()).arg("-O2");
+        command.arg(runtime_path()).arg("-O2");
     }
     // libm and libpthread are part of the C runtime on Windows
     if !cfg!(target_os = "windows") {

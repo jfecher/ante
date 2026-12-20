@@ -36,7 +36,7 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodegenLlvmResult {
     pub objects: Vec<Arc<Vec<u8>>>,
-    /// True if `objects` already contain the aminicoro runtime
+    /// True if `objects` already contain the runtime
     pub runtime_linked: bool,
 }
 
@@ -149,12 +149,12 @@ fn keep_large_functions_out_of_line(module: &ModuleContext) {
     }
 }
 
-/// Link the aminicoro runtime's LLVM bitcode into `module` so the optimizer can inline its
+/// Link the runtime's LLVM bitcode into `module` so the optimizer can inline its
 /// helpers into the program. This is important for perf of effect handlers.
 ///
 /// Returns false if the bitcode is unavailable or can't be read.
 fn link_runtime_bitcode(module: &Module) -> bool {
-    let Some(path) = crate::paths::aminicoro_bitcode_path() else { return false };
+    let Some(path) = crate::paths::runtime_bitcode_path() else { return false };
     let Ok(runtime) = Module::parse_bitcode_from_path(&path, module.get_context()) else { return false };
 
     runtime.set_triple(&module.get_triple());
@@ -170,7 +170,7 @@ fn link_runtime_bitcode(module: &Module) -> bool {
 
     match module.link_in_module(runtime) {
         Ok(()) => true,
-        Err(error) => panic!("Failed to link the aminicoro runtime bitcode from {}: {error}", path.display()),
+        Err(error) => panic!("Failed to link the runtime bitcode from {}: {error}", path.display()),
     }
 }
 

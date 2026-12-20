@@ -152,7 +152,7 @@ typedef double ante_f64;
         self.function_declarations += "void* memcpy(void*, void*, size_t);\n";
         self.function_declarations += "void* memset(void*, int, size_t);\n";
         self.function_declarations += "double fmod(double, double);\n";
-        self.function_declarations += "extern ANTE_THREAD_LOCAL void* ante_abort_target;\n";
+        self.function_declarations += "extern ANTE_THREAD_LOCAL void* ante_abort_target[];\n";
         self.function_declarations += "#define ANTE_INTEGER_OVERFLOW() do { ante_write_stderr((void*)\"Integer overflow\\n\", 17); exit(1); } while (0)\n";
         self
     }

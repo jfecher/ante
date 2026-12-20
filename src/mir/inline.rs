@@ -141,8 +141,11 @@ impl Summary {
 
         let mut references_generics = false;
         let mut has_handle = false;
+        // Inlining it would skip the marker check after its call
+        let mut sets_marker = false;
         for expr in definition.exprs.values() {
             has_handle |= matches!(expr, Expr::Handle { .. });
+            sets_marker |= matches!(expr, Expr::Let { value: Prim::UnwindMarker, .. });
             expr.for_each_value(|value| {
                 if let Value::Definition(id) = value {
                     references_generics |=
@@ -158,7 +161,7 @@ impl Summary {
             full_size,
             is_small,
             has_handle,
-            can_inline: is_function && !references_generics,
+            can_inline: is_function && !references_generics && !sets_marker,
             #[cfg(debug_assertions)]
             expr_count: definition.exprs.len(),
         }

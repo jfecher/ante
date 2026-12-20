@@ -1,0 +1,76 @@
+// Calling a stored resume under another handler for the same effect still yields to the
+// original handler, even from functions that don't have that effect
+
+effect Yield =
+    once yield: fn I64 -> Unit
+
+effect Give =
+    once give: fn I64 -> Unit
+
+type Generator env =
+   | Empty
+   | Thunk I64 (once fn Unit [env] -> Generator env can Print)
+
+type Kept env =
+   | Over
+   | Later I64 (once fn Unit [env] -> Kept env can Yield)
+
+show (g: Generator env): Unit can Print =
+    match g
+    | Empty -> println "end"
+    | Thunk v f ->
+        println v
+        show (f ())
+
+inner (): Unit can Give, Yield =
+    give 1
+    yield 100
+    give 2
+    yield 200
+
+finish (k: Kept env) (a: I64): I64 can Yield =
+    match k
+    | Over -> a
+    | Later x f -> finish (f ()) (a + x)
+
+// Handles Yield itself, so its callers don't need the Yield effect
+run_under_other (k: Kept env): I64 can Print =
+    println "under other"
+    move handle finish k 0
+    | yield _ ->
+        println "other handler"
+        resume ()
+
+caller (k: Kept env) (depth: I64): I64 can Print =
+    if depth > 0 then
+        r = caller k (depth - 1)
+        println "caller level"
+        r + 1000
+    else
+        run_under_other k
+
+outer_body (): Unit can Yield, Print =
+    k = handle
+            inner ()
+            Kept.Over
+        | give x -> Kept.Later x resume
+    println (caller k 2)
+    yield 7
+
+main () =
+    g = handle
+            outer_body ()
+            Generator.Empty
+        | yield x -> Generator.Thunk x resume
+    show g
+
+// args: --delete-binary --no-color
+// expected stdout:
+// under other
+// 100
+// 200
+// caller level
+// caller level
+// 2003
+// 7
+// end

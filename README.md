@@ -57,18 +57,6 @@ than development updates. You can also feel free to file issues or ask questions
 
 ### Building
 
-When cloning, make sure to clone submodules as well:
-
-```bash
-$ git clone --recurse-submodules https://github.com/jfecher/ante
-# or
-$ git clone https://github.com/jfecher/ante
-$ cd ante
-$ git submodule update --init
-```
-
-If you do not do this, you will get an error when compiling an Ante program from clang complaining it cannot find `aminicoro.c`.
-
 Ante currently has an optional requirement of LLVM 21.1 to enable the LLVM backend. If you already have it installed with sources,
 `cargo install --path .` should work directly. Otherwise, you can consider installing LLVM 21.1 through your
 package manager (Linux/Mac) or build it from source via [CMake](#CMake).

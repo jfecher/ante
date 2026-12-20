@@ -25,24 +25,23 @@ pub fn c_compiler() -> String {
     }
 }
 
-/// The path to `aminicoro`, the runtime library for coroutines
-/// which effects are currently lowered into.
-pub fn aminicoro_path() -> PathBuf {
-    let object = stdlib_path().join("minicoro.o");
+/// The path to the runtime every program is linked with
+pub fn runtime_path() -> PathBuf {
+    let object = stdlib_path().join("runtime.o");
     if object.is_file() {
         return object;
     }
 
-    match std::env::var_os("ANTE_MINICORO_PATH") {
+    match std::env::var_os("ANTE_RUNTIME_PATH") {
         Some(path) => PathBuf::from(path),
-        None => PathBuf::from(env!("ANTE_MINICORO_PATH")),
+        None => PathBuf::from(env!("ANTE_RUNTIME_PATH")),
     }
 }
 
-/// The path to `aminicoro` compiled to LLVM bitcode. If `clang` wasn't found when the compiler
+/// The path to the runtime compiled to LLVM bitcode. If `clang` wasn't found when the compiler
 /// was built, this will not exist.
-pub fn aminicoro_bitcode_path() -> Option<PathBuf> {
-    Some(stdlib_path().join("minicoro.bc")).filter(|path| path.is_file())
+pub fn runtime_bitcode_path() -> Option<PathBuf> {
+    Some(stdlib_path().join("runtime.bc")).filter(|path| path.is_file())
 }
 
 pub fn stdlib_path() -> PathBuf {

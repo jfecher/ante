@@ -72,6 +72,7 @@ pub(crate) mod pipeline;
 pub(crate) mod resolve;
 mod rows;
 mod simplify;
+mod suspend;
 pub(crate) mod types;
 mod unwind;
 #[cfg(debug_assertions)]
@@ -474,8 +475,7 @@ pub(crate) enum Prim {
     /// The resume of a [DefinitionKind::HandlerCase] as a function value
     ReifyResume,
 
-    /// A pointer to the thread-local marker which is set while a function returns in order to
-    /// unwind. It is ante_abort_target in the runtime.
+    /// A pointer to ante_abort_target, the thread-local marker set while unwinding or suspending
     UnwindMarker,
 
     /// A value which is never read, for where one is required anyway, such as what a function

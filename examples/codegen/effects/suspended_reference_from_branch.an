@@ -1,0 +1,45 @@
+// A reference created in a branch of an `if` stays valid after its function is suspended and resumed
+
+effect Yield =
+    once yield: fn I64 -> Unit
+
+type Generator env =
+   | Empty
+   | Thunk I64 (once fn Unit [env] -> Generator env can Print)
+
+show (g: Generator env): Unit can Print =
+    match g
+    | Empty -> println "end"
+    | Thunk v f ->
+        println v
+        show (f ())
+
+noise (n: I64): I64 =
+    if n == 0 then 0 else 1 + noise (n - 1)
+
+body (n: I64): Unit can Yield, Print =
+    p = (1, 2, n)
+    q = (7, 8, n)
+    r = if n > 0 then ref p else ref q
+    yield 1
+    println (noise 50)
+    (a, b, c) = r.*
+    println (a * 100 + b * 10 + c)
+
+main () =
+    g = handle
+            body 1
+            body 0
+            Generator.Empty
+        | yield x -> Generator.Thunk x resume
+    show g
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 1
+// 50
+// 121
+// 1
+// 50
+// 780
+// end

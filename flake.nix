@@ -2,8 +2,6 @@
   description = "A safe, easy systems language";
 
   inputs = {
-    self.submodules = true;
-
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
 
     crane.url = "github:ipetkov/crane";
@@ -62,17 +60,16 @@
                 '';
               };
 
-              ante-minicoro = pkgs.stdenv.mkDerivation {
-                pname = "ante-minicoro";
+              ante-runtime = pkgs.stdenv.mkDerivation {
+                pname = "ante-runtime";
                 version = anteVersion;
 
-                src = ./aminicoro;
+                src = ./runtime;
 
                 dontBuild = true;
 
                 installPhase = ''
-                  install -Dm644 minicoro.c $out/minicoro.c
-                  install -Dm644 minicoro.h $out/minicoro.h
+                  install -Dm644 runtime.c $out/runtime.c
                 '';
               };
 
@@ -104,7 +101,7 @@
 
               commonEnv = {
                 ANTE_STDLIB_DIR = "${ante-stdlib}/stdlib";
-                ANTE_MINICORO_PATH = "${ante-minicoro}/minicoro.c";
+                ANTE_RUNTIME_PATH = "${ante-runtime}/runtime.c";
                 LLVM_SYS_211_PREFIX = "${pkgs.llvmPackages_21.llvm.dev}";
               };
 
@@ -131,9 +128,8 @@
                     buildInputs = anteDeps;
 
                     postInstall = ''
-                      mkdir -p $out/share/ante/aminicoro
-                      cp ${ante-minicoro}/minicoro.c $out/share/ante/aminicoro/minicoro.c
-                      cp ${ante-minicoro}/minicoro.h $out/share/ante/aminicoro/minicoro.h
+                      mkdir -p $out/share/ante/runtime
+                      cp ${ante-runtime}/runtime.c $out/share/ante/runtime/runtime.c
 
                       installShellCompletion --cmd ante \
                         --bash <($out/bin/ante --shell-completion bash) \
@@ -144,7 +140,7 @@
                         --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.stdenv.cc ]}
                     '';
                   } // commonEnv // {
-                    ANTE_MINICORO_PATH = "${placeholder "out"}/share/ante/aminicoro/minicoro.c";
+                    ANTE_RUNTIME_PATH = "${placeholder "out"}/share/ante/runtime/runtime.c";
                   });
 
                   ante-ls = craneLib.buildPackage ({
@@ -158,7 +154,7 @@
                     buildInputs = anteDeps;
                   } // commonEnv);
                 in {
-                  inherit ante ante-ls ante-stdlib ante-minicoro;
+                  inherit ante ante-ls ante-stdlib ante-runtime;
                   default = ante;
                 };
 

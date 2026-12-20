@@ -16,34 +16,33 @@ fn main() -> std::io::Result<()> {
         },
     };
 
-    let minicoro_source = match option_env!("ANTE_MINICORO_PATH") {
+    let runtime_source = match option_env!("ANTE_RUNTIME_PATH") {
         Some(path) => PathBuf::from(path),
         None => {
             let cur_dir = env::current_dir()?;
-            println!("cargo:rustc-env=ANTE_MINICORO_PATH={}/aminicoro/minicoro.c", cur_dir.to_str().unwrap());
-            cur_dir.join("aminicoro/minicoro.c")
+            println!("cargo:rustc-env=ANTE_RUNTIME_PATH={}/runtime/runtime.c", cur_dir.to_str().unwrap());
+            cur_dir.join("runtime/runtime.c")
         },
     };
 
-    precompile_minicoro(&minicoro_source, &stdlib_dir);
+    precompile_runtime(&runtime_source, &stdlib_dir);
     Ok(())
 }
 
 /// Compile the runtime once here to improve compile time of each individual program.
-fn precompile_minicoro(source: &Path, stdlib_dir: &Path) {
+fn precompile_runtime(source: &Path, stdlib_dir: &Path) {
     println!("cargo:rerun-if-changed={}", source.display());
-    println!("cargo:rerun-if-changed={}", source.with_file_name("minicoro.h").display());
 
-    // If this fails, the linker compiles aminicoro from source for each program instead
+    // If this fails, the linker compiles the runtime from source for each program instead
     let cc = match env::var("CC") {
         Ok(cc) if !cc.is_empty() => cc,
         _ if env::var("CARGO_CFG_WINDOWS").is_ok() => "clang".to_string(),
         _ => "cc".to_string(),
     };
     println!("cargo:rerun-if-env-changed=CC");
-    compile_into_place(Command::new(cc).arg("-c").arg(source).args(["-O2", "-w"]), &stdlib_dir.join("minicoro.o"));
+    compile_into_place(Command::new(cc).arg("-c").arg(source).args(["-O2", "-w"]), &stdlib_dir.join("runtime.o"));
 
-    // The LLVM backend falls back to `minicoro.o` if this is missing or unreadable.
+    // The LLVM backend falls back to `runtime.o` if this is missing or unreadable.
     // `-fno-stack-check` stops Apple clang from tagging each function with
     // `"probe-stack"="__chkstk_darwin"`, which LLVM aborts on.
     compile_into_place(
@@ -53,7 +52,7 @@ fn precompile_minicoro(source: &Path, stdlib_dir: &Path) {
             "-fno-stack-protector",
             "-fno-stack-check",
         ]),
-        &stdlib_dir.join("minicoro.bc"),
+        &stdlib_dir.join("runtime.bc"),
     );
 }
 

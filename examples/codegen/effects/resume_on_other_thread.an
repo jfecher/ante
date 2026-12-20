@@ -1,0 +1,63 @@
+// A body suspended inside an inner handle can be resumed on a different thread
+
+import Std.Sync.Thread.spawn
+
+effect Give =
+    once give: fn I64 -> Unit
+
+effect Inner =
+    once step: fn I64 I64 I64 I64 I64 -> Unit
+
+type Given env =
+   | Done
+   | Gave I64 (once fn Unit [env] -> Given env)
+
+type Steps env =
+   | Fin
+   | Step I64 (once fn Unit [env] -> Steps env can Give)
+
+inner_body (): Unit can Give, Inner =
+    step 1 0 0 0 0
+    give 10
+    step 2 0 0 0 0
+    give 20
+    step 3 0 0 0 0
+    give 30
+
+drain (s: Steps env) (n: I64): I64 can Give =
+    match s
+    | Fin -> n
+    | Step x f -> drain (f ()) (n + x)
+
+outer_body (): Unit can Give =
+    s = handle
+            inner_body ()
+            Steps.Fin
+        | step x _ _ _ _ -> Steps.Step x resume
+    n = drain s 0
+    give n
+
+sum_given (g: Given env) (n: I64): I64 =
+    match g
+    | Done -> n
+    | Gave x f -> sum_given (f ()) (n + x)
+
+main () =
+    g = handle
+            outer_body ()
+            Given.Done
+        | give x -> Given.Gave x resume
+    // `g` is suspended at `give 10`, inside the inner handle
+    t = spawn (do sum_given g 0)
+    println (join t)
+
+    g2 = handle
+            outer_body ()
+            Given.Done
+        | give x -> Given.Gave x resume
+    println (sum_given g2 0)
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 66
+// 66

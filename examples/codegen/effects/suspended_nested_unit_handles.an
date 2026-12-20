@@ -1,0 +1,67 @@
+// Nested handles in a suspended function keep separate addresses on the heap even when both
+// return Unit, so exiting the outer handle is not caught by the inner one
+
+effect Yield =
+    once yield: fn I64 -> Unit
+
+effect A =
+    fail_a: fn Unit -> Unit
+
+effect B =
+    fail_b: fn Unit -> Unit
+
+type Generator env =
+   | Empty
+   | Thunk I64 (once fn Unit [env] -> Generator env can Print)
+
+show (g: Generator env): Unit can Print =
+    match g
+    | Empty -> println "end"
+    | Thunk v f ->
+        println v
+        show (f ())
+
+inner (n: I64) (depth: I64): Unit can Yield, A, B, Print =
+    if depth > 0 then
+        inner n (depth - 1)
+        yield (0 - depth)
+    else
+        yield n
+        if n == 1 then fail_a ()
+        if n == 2 then fail_b ()
+        println "body done"
+
+both (n: I64): Unit can Yield, Print =
+    handle
+        handle
+            inner n 3
+        | fail_b () -> println "caught b"
+        println "after inner"
+    | fail_a () -> println "caught a"
+
+all (): Unit can Yield, Print =
+    both 0
+    both 1
+    both 2
+
+main () =
+    g = handle
+            all ()
+            Generator.Empty
+        | yield x -> Generator.Thunk x resume
+    show g
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 0
+// body done
+// -1
+// -2
+// -3
+// after inner
+// 1
+// caught a
+// 2
+// caught b
+// after inner
+// end

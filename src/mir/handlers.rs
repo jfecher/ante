@@ -140,22 +140,20 @@ impl Case {
     ) -> Value {
         self.retype_as_operation(definition);
         let environment = self.environment.unwrap_or(Value::Unit);
-        pack_operation(definition, bindings, self.function, environment, frame, frames, self.operation_type)
+        let record = operation_record(definition, bindings, environment, frame, frames);
+        let record = bind(definition, bindings, Type::POINTER, Prim::StackAlloc { value: record, immutable: false });
+        let function = self.function;
+        bind(definition, bindings, self.operation_type, Prim::PackClosure { function, environment: record })
     }
 }
 
-/// Packs a function with the record read by a case which is called by the code performing its
-/// operation. The record holds the frame of its handle, the frame stack of that handle, and the
-/// case's environment.
-pub(super) fn pack_operation(
-    definition: &mut Definition, bindings: &mut Vec<Binding>, function: Value, environment: Value, frame: Value,
-    frames: Value, operation_type: Type,
+/// The [record_type] read by a case its operation calls directly
+pub(super) fn operation_record(
+    definition: &mut Definition, bindings: &mut Vec<Binding>, environment: Value, frame: Value, frames: Value,
 ) -> Value {
     let environment_type = definition.local_type(&environment).expect("an environment is local");
     let record = Prim::MakeTuple(vec![frame, frames, environment]);
-    let record = bind(definition, bindings, record_type(environment_type), record);
-    let record = bind(definition, bindings, Type::POINTER, Prim::StackAlloc { value: record, immutable: false });
-    bind(definition, bindings, operation_type, Prim::PackClosure { function, environment: record })
+    bind(definition, bindings, record_type(environment_type), record)
 }
 
 /// What a case called by the code performing its operation finds through the pointer it is given
@@ -285,7 +283,7 @@ impl Program {
             frame_stack,
             plans: FxHashMap::default(),
             new_definitions: Vec::new(),
-            coroutine_entry: None,
+            coroutine_functions: None,
             unowned_resume_drop: None,
         };
 
@@ -547,7 +545,7 @@ impl Definition {
 }
 
 /// Runs the given function on the only entry, or on the entry the tag selects if there are several
-fn dispatch_on_tag<T: Copy>(
+pub(super) fn dispatch_on_tag<T: Copy>(
     definition: &mut Definition, entries: &[T], tag: impl FnOnce(&mut Definition, &mut Vec<Binding>) -> Value,
     mut each: impl FnMut(&mut Definition, T) -> ExprId,
 ) -> ExprId {
@@ -571,7 +569,7 @@ pub(super) struct Context<'a> {
     /// Definitions generated along the way, to be added to the program
     pub(super) new_definitions: Vec<Definition>,
 
-    coroutine_entry: Option<DefinitionId>,
+    coroutine_functions: Option<(DefinitionId, DefinitionId)>,
     unowned_resume_drop: Option<DefinitionId>,
 }
 
@@ -589,13 +587,14 @@ impl Context<'_> {
         })
     }
 
-    /// The function every coroutine starts in
-    pub(super) fn coroutine_entry(&mut self) -> DefinitionId {
-        *self.coroutine_entry.get_or_insert_with(|| {
-            let entry = coroutine::coroutine_entry();
-            let id = entry.id;
-            self.new_definitions.push(entry);
-            id
+    /// The functions which run a body's saved frames and which suspend the current body
+    pub(super) fn coroutine_functions(&mut self) -> (DefinitionId, DefinitionId) {
+        *self.coroutine_functions.get_or_insert_with(|| {
+            let run = coroutine::coroutine_run();
+            let (suspend, resume) = coroutine::coroutine_suspend();
+            let ids = (run.id, suspend.id);
+            self.new_definitions.extend([run, suspend, resume]);
+            ids
         })
     }
 }
@@ -646,21 +645,8 @@ impl Definition {
         // may use it. That is the case if its pointer is live across one or may have been kept
         // somewhere.
         let escaping = self.escaping_pointers(&reachable);
-        let mut slots = Vec::new();
-        for expr in reachable {
-            let Expr::Let { var, value, .. } = &self.exprs[expr] else { continue };
-            if after.contains(&expr) || !(live.contains(var) || escaping.contains(var)) {
-                continue;
-            }
-            match value {
-                Prim::StackAlloc { value, .. } => slots.push((expr, *var, program.type_of(self, value))),
-                Prim::StackAllocUninit(typ) => slots.push((expr, *var, *typ)),
-                Prim::StackAllocBytes(_) => {
-                    unreachable!("only existentialization allocates a dynamic number of bytes")
-                },
-                _ => (),
-            }
-        }
+        let mut slots = self.stack_slots(&reachable, |value| program.type_of(self, value));
+        slots.retain(|(expr, var, _)| !after.contains(expr) && (live.contains(var) || escaping.contains(var)));
         // A slot in the frame is found there, so its pointer is not saved as well
         live.retain(|var| !slots.iter().any(|(_, slot, _)| slot == var));
         let field_types = slots.iter().map(|(_, _, typ)| *typ);
@@ -670,7 +656,7 @@ impl Definition {
 
     /// Each variable used other than to load from or store to what it points to. A pointer which
     /// is not among these is never copied anywhere, passed on or offset.
-    fn escaping_pointers(&self, exprs: &[ExprId]) -> FxHashSet<Var> {
+    pub(super) fn escaping_pointers(&self, exprs: &[ExprId]) -> FxHashSet<Var> {
         let mut escaping = FxHashSet::default();
         for expr in exprs {
             let through = match &self.exprs[*expr] {
@@ -961,14 +947,7 @@ impl Definition {
         });
 
         // Allocate each stack slot in the frame instead
-        for (i, (slot, ..)) in split.slots.iter().enumerate() {
-            let Expr::Let { var, value, rest } = self.exprs[*slot].clone() else { unreachable!() };
-            let mut b = vec![Binding::Let(var, frame_field(frame, i))];
-            if let Prim::StackAlloc { value, .. } = value {
-                bind(self, &mut b, Type::UNIT, Prim::Store { pointer: Value::Var(var), value });
-            }
-            self.replace(*slot, b, rest);
-        }
+        self.move_slots_into(&split.slots, frame, split.frame_type);
 
         // Each resume tags the frame, saves what the code after it needs, then returns the
         // value it was called with
