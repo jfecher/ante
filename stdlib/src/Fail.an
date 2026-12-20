@@ -1,4 +1,3 @@
-import Std.Mem.null
 // TODO: Should this be merged with the Throw effect?
 #pub
 effect Fail =
@@ -33,7 +32,6 @@ abort_on_fail (f: a can Fail, e): a can e =
     on_fail f do
         dbg "abort_on_fail: failed"
         Std.C.exit 1
-        deref_ptr (null ())
 
 /// Panics on failure with the given error message
 #pub
