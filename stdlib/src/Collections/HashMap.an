@@ -25,6 +25,14 @@ type Entry k v =
     occupied: Bool
     tombstone: Bool
 
+/// The result of looking up a key in a HashMap.
+/// Occupied holds a reference to the value. Vacant holds a free slot and the key.
+/// The entry can be invalidated by changes to the map.
+#pub
+type MapEntry 'm 'slot k v h =
+    | Occupied (ref 'slot v)
+    | Vacant (mut 'm HashMap k v h) (ref 'slot (Entry k v)) k
+
 /// Returns the length of this HashMap
 #pub
 len (m: ref HashMap k v): Usz = m.len
@@ -125,21 +133,22 @@ slot_for (map: ref HashMap k v) (key: ref k) {Eq k e}: (Usz, Bool) can Panic, e 
     | Some tombstone -> (tombstone, false)
     | None -> panic "Failed to insert entry into map"
 
-entry_for (map: mut HashMap k v) (key: ref k) {Eq k e}: Ptr (Entry k v), Bool can Panic, e, Mutate 'map =
+/// Make room for a new entry if needed, then find its slot.
+entry_for (map: mut HashMap k v) (key: ref k) {Eq k e}: Usz, Bool can Panic, e, Mutate 'map =
     if should_resize map then
         if (map.len + 1) * 4 > map.capacity then
             rehash map ((map.capacity + 1) * 2)
         else
             rehash map map.capacity
 
-    index, found = slot_for map key
-    (offset map.entries index, found)
+    slot_for map key
 
 /// Inserts a key-value pair into the map, removing any item that may previously
 /// have been associated with the same key and returning the removed value if there was one.
 #pub
 insert (map: mut HashMap k v) (key: k) (value: v) {Eq k e} {Drop k d}: Maybe v can Panic, e, d, Mutate 'map =
-    entry_ptr, found = entry_for map (ref key)
+    index, found = entry_for map (ref key)
+    entry_ptr = offset map.entries index
     if found then
         // The entry keeps the key it has, so only its value is replaced
         entry = ptr_to_ref entry_ptr
@@ -159,7 +168,8 @@ insert (map: mut HashMap k v) (key: k) (value: v) {Eq k e} {Drop k d}: Maybe v c
 /// Runs in O(1) amortized time.
 #pub
 insert_with (map: mut HashMap k v) (key: k) (value: v) (update: once fn v [env] -> v can e) {Eq k e} {Drop k d} {Drop v d} {Drop env d}: Unit can Panic, e, d, Mutate 'map =
-    entry_ptr, found = entry_for map key
+    index, found = entry_for map key
+    entry_ptr = offset map.entries index
     entry = ptr_to_ref entry_ptr
     if found then
         new_value = update (deref entry.value)
@@ -285,10 +295,33 @@ values (m: ref 'm HashMap k v) = move fn () can Emit (ref 'm! v) ->
 value_copies (m: ref HashMap k v) {Copy v} =
     values m |> map copy
 
+/// Look up `key` in the map.
+/// Returns Occupied if the key exists or Vacant if it does not.
+#pub
+entry (map: mut 'm HashMap k v h) (key: k) {Eq k e} {Drop k d}: MapEntry 'm 'm! k v h can Panic, e, d, Mutate 'm =
+    index, found = entry_for map key
+    slot: ref 'm! (Entry k v) = ptr_to_ref (offset map.entries index)
+    if found then Occupied slot.value else Vacant map slot key
+
+/// Return a reference to the existing value, or insert `value` and return a reference to it.
+/// Uses the slot or value found by `entry`.
+#pub
+or_insert (entry: MapEntry 'm 'm! k v h) (value: v) {Drop v d}: ref 'm! v can d, Mutate 'm =
+    match entry
+    | Occupied existing -> existing
+    | Vacant map slot key ->
+        entry_ptr = ref_to_ptr slot
+        if slot.tombstone then
+            map.tombstones -= 1
+        ptr_store entry_ptr (Entry key value true false)
+        map.len += 1
+        (ptr_to_ref entry_ptr).value
+
 /// Return the existing value at `key`, or insert `default` and return it.
 #pub
 get_or_insert (m: mut 'm HashMap k v) (key: k) (default: v) {Eq k e} {Drop k d} {Drop v d}: ref 'm! v can Panic, e, d, Mutate 'm =
-    entry_ptr, found = entry_for m (ref key)
+    index, found = entry_for m (ref key)
+    entry_ptr = offset m.entries index
     if not found then
         if (ptr_to_ref entry_ptr).tombstone then
             m.tombstones -= 1
@@ -300,7 +333,8 @@ get_or_insert (m: mut 'm HashMap k v) (key: k) (default: v) {Eq k e} {Drop k d} 
 /// Same as `get_or_insert` but builds the default lazily.
 #pub
 get_or_insert_with (m: mut 'm HashMap k v) (key: k) (mk: once fn Unit [env] -> v) {Eq k e} {Drop k d} {Drop env d}: ref 'm! v can Panic, e, d, Mutate 'm =
-    entry_ptr, found = entry_for m (ref key)
+    index, found = entry_for m (ref key)
+    entry_ptr = offset m.entries index
     if not found then
         if (ptr_to_ref entry_ptr).tombstone then
             m.tombstones -= 1
@@ -354,6 +388,11 @@ impl clone_hashmap {Clone k} {Clone v}: Clone (HashMap k v) with
         HashMap map.hasher map.len map.tombstones map.capacity new_memory
 
 impl drop_entry {Drop k d} {Drop v d}: Drop (Entry k v) d with
+    drop _ = ()
+
+/// Drop the entry. If it is vacant, drop its key.
+#pub
+impl drop_map_entry {Drop k d}: Drop (MapEntry 'm 'slot k v h) d with
     drop _ = ()
 
 #pub

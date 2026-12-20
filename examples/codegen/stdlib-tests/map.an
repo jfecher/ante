@@ -1,4 +1,4 @@
-import Std.Collections.HashMap.module, impl
+import Std.Collections.HashMap.module, impl, entry, or_insert, MapEntry, Occupied, Vacant
 
 main () =
     abort_on_fail do
@@ -32,10 +32,38 @@ main () =
 
     test_iter_and_clear ()
     test_get_or_insert_contains_and_merge ()
+    test_entry_or_insert ()
     test_insert_duplicate ()
     test_collision_management ()
     test_insert_with ()
     test_churn ()
+
+test_entry_or_insert () =
+    var map = HashMap.of [(1u8, 10i32)]
+
+    occupied = entry map 1
+    assert <| ref occupied is Occupied _
+    assert_eq (or_insert occupied 99).* 10
+
+    vacant = entry map 2
+    assert <| ref vacant is Vacant _ _ _
+    assert_eq (or_insert vacant 20).* 20
+    assert <| len map == 2
+    assert <| map.[1].* == 10
+    assert <| map.[2].* == 20
+
+    clear map
+    pending = entry map 1
+    assert <| (or_insert pending 30).* == 30
+    ignore (entry map 3)
+    assert <| len map == 1
+
+    var collisions = HashMap.of [(MyType 1, 10), (MyType 2, 20)]
+    assert_eq (remove collisions (MyType 1)) (Maybe.Some 10)
+    assert_eq (or_insert (entry collisions (MyType 2)) 99).* 20
+    assert_eq (or_insert (entry collisions (MyType 3)) 30).* 30
+    assert_eq (len collisions) 2
+    assert_eq collisions.tombstones 0
 
 test_iter_and_clear () =
     var single = HashMap.of [(42u8, 100u16)]
