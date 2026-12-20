@@ -38,10 +38,10 @@ unwrap_err (f: t can Throw e) {Drop t d}: e can Fail, d =
         fail ()
     | throw e -> e
 
-/// If an error is thrown when running `f`, print it to stderr and exit 1
+/// If an error is thrown when running `f`, print it to stderr and abort
 #pub
-exit_on_throw (f: a can Throw t, e) {Display t e2}: a can Fs, e, e2 =
+abort_on_throw (f: a can Throw t, e) {Display t e2}: a can Fs, e, e2 =
     handle f ()
     | throw error ->
-        print_to_stderr fn () -> println error
+        dbg error
         Std.C.exit 1
