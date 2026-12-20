@@ -28,7 +28,7 @@ trait Outer t (e: effect) (ri = _) =
     bonus: fn t -> I32 can e
     label: String
 
-impl outer_i32: Outer I32 pure (run_add I32) with
+impl outer_i32: Outer I32 pure run_add with
     inner = run_add 1
     bonus x = x * 100
     label = "outer"

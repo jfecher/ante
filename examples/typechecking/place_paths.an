@@ -77,7 +77,7 @@ impl drop_rc: Drop (Rc 'p t) pure with
 //     len: Usz
 // 
 // (get: fn (ref 'v (MyVec t)) Usz -> ref 'v! t is pure) (v: ref 'v (MyVec t)) (i: Usz): ref 'v! t =
-//     (transmute: fn (Ptr t) -> ref 'v! t is pure) ((offset: fn (Ptr t) Usz -> Ptr t is pure) ((copy_ptr: Copy (Ptr t) copy_ptr)..* (v: ref 'v (MyVec t)).data) (i: Usz))
+//     (transmute: fn (Ptr t) -> ref 'v! t is pure) ((offset: fn (Ptr t) Usz -> Ptr t is pure) ((copy_ptr: Copy (Ptr t) (copy_ptr t))..* (v: ref 'v (MyVec t)).data) (i: Usz))
 // 
 // (get_nested: fn (ref 'v (MyVec (MyVec t))) Usz -> ref 'v!! t is pure) (v: ref 'v (MyVec (MyVec t))) (i: Usz): ref 'v!! t =
 //     (inner: ref 'v! (MyVec t)) = (get: fn (ref 'v (MyVec (MyVec t))) Usz -> ref 'v! (MyVec t) is pure) (v: ref 'v (MyVec (MyVec t))) (i: Usz)
@@ -109,7 +109,7 @@ impl drop_rc: Drop (Rc 'p t) pure with
 // type Rc 'p t =
 //     ptr: Ptr t
 // 
-// (rc_get: fn (ref 'outer (Rc 'inner t)) -> ref '(inner, outer!) t is pure) (rc: ref 'outer (Rc 'inner t)): ref '(outer!, inner) t = (transmute: fn (Ptr t) -> ref '(inner, outer!) t is pure) ((copy_ptr: Copy (Ptr t) copy_ptr)..* (rc: ref 'outer (Rc 'inner t)).ptr)
+// (rc_get: fn (ref 'outer (Rc 'inner t)) -> ref '(inner, outer!) t is pure) (rc: ref 'outer (Rc 'inner t)): ref '(outer!, inner) t = (transmute: fn (Ptr t) -> ref '(inner, outer!) t is pure) ((copy_ptr: Copy (Ptr t) (copy_ptr t))..* (rc: ref 'outer (Rc 'inner t)).ptr)
 // 
 // type L 'q t =
 //     value: ref 'q t
@@ -131,15 +131,15 @@ impl drop_rc: Drop (Rc 'p t) pure with
 //     (_g: ref 'rc! Unit) = (rc_get: fn (ref 'rc (Rc _ Unit)) -> ref 'rc! Unit is pure) (ref (rc: Rc _ Unit))
 //     (_h: ref 'xs! I32) = (holder: fn (L 'xs! I32) -> ref 'xs! I32 is pure) ((L: fn (ref 'xs! I32) -> L 'xs! I32 is pure) ((get: fn (ref 'xs (MyVec I32)) Usz -> ref 'xs! I32 is pure) (ref (xs: MyVec I32)) 0))
 // 
-// implicit (drop_l: Drop (L 'q t) pure drop_l) = Drop (L 'q t) pure with
+// implicit (drop_l: Drop (L 'q t) pure (drop_l q t)) = Drop (L 'q t) pure with
 //     (drop: fn (L 'q t) -> Unit is pure) = fn (x: L 'q t) -> (Std.Mem.forget: fn (L 'q t) -> Unit is pure) (x: L 'q t)
 // 
-// implicit (drop_myvec: Drop (MyVec t) pure drop_myvec) = Drop (MyVec t) pure with
+// implicit (drop_myvec: Drop (MyVec t) pure (drop_myvec t)) = Drop (MyVec t) pure with
 //     (drop: fn (MyVec t) -> Unit is pure) = fn (x: MyVec t) -> (Std.Mem.forget: fn (MyVec t) -> Unit is pure) (x: MyVec t)
 // 
 // implicit (drop_pair: Drop Pair pure drop_pair) = Drop Pair pure with
 //     (drop: fn Pair -> Unit is pure) = fn (x: Pair) -> (Std.Mem.forget: fn Pair -> Unit is pure) (x: Pair)
 // 
-// implicit (drop_rc: Drop (Rc 'p t) pure drop_rc) = Drop (Rc 'p t) pure with
+// implicit (drop_rc: Drop (Rc 'p t) pure (drop_rc p t)) = Drop (Rc 'p t) pure with
 //     (drop: fn (Rc 'p t) -> Unit is pure) = fn (x: Rc 'p t) -> (Std.Mem.forget: fn (Rc 'p t) -> Unit is pure) (x: Rc 'p t)
 

@@ -5,7 +5,11 @@ use std::sync::{Arc, OnceLock};
 use dashmap::DashMap;
 use rustc_hash::{FxBuildHasher, FxHashSet};
 
-use crate::{iterator_extensions::mapvec, lexer::token::IntegerKind, parser::cst::Name};
+use crate::{
+    iterator_extensions::mapvec,
+    lexer::token::IntegerKind,
+    parser::{cst::Name, ids::TopLevelName},
+};
 
 use super::types::{Generic, PrimitiveType, Type, TypeId, TypeKind, next_type_id};
 
@@ -13,6 +17,8 @@ use super::types::{Generic, PrimitiveType, Type, TypeId, TypeKind, next_type_id}
 pub(crate) struct NamedDefinition {
     pub(crate) name: Name,
     pub(crate) generic_count: u32,
+    /// The impl whose data this is, so the methods beside it are that impl's, given the same generics
+    pub(crate) producer: Option<TopLevelName>,
 
     /// The source name of each field of a struct, for readable output. Known once the body is.
     field_names: OnceLock<Option<Arc<[Name]>>>,
@@ -21,6 +27,12 @@ pub(crate) struct NamedDefinition {
 }
 
 impl NamedDefinition {
+    /// This definition with another body and field names
+    fn with_body(&self, body: Type, field_names: OnceLock<Option<Arc<[Name]>>>) -> Self {
+        let (name, generic_count, producer) = (self.name.clone(), self.generic_count, self.producer);
+        NamedDefinition { name, generic_count, producer, field_names, body: OnceLock::from(body) }
+    }
+
     pub(crate) fn field_names(&self) -> Option<Arc<[Name]>> {
         self.field_names.get().cloned().flatten()
     }
@@ -44,7 +56,14 @@ pub(crate) struct TypeTable {
 
 impl TypeTable {
     pub(crate) fn declare(&self, id: TypeId, name: Name, generic_count: u32) {
-        let definition = NamedDefinition { name, generic_count, field_names: OnceLock::new(), body: OnceLock::new() };
+        self.declare_with_producer(id, name, generic_count, None);
+    }
+
+    pub(crate) fn declare_with_producer(
+        &self, id: TypeId, name: Name, generic_count: u32, producer: Option<TopLevelName>,
+    ) {
+        let definition =
+            NamedDefinition { name, generic_count, producer, field_names: OnceLock::new(), body: OnceLock::new() };
         self.definitions.insert(id, Arc::new(definition));
     }
 
@@ -112,12 +131,7 @@ impl TypeTable {
         let definitions = (ids.into_par_iter())
             .map(|id| {
                 let definition = self.definition(id);
-                let mapped = NamedDefinition {
-                    name: definition.name.clone(),
-                    generic_count: definition.generic_count,
-                    field_names: definition.field_names.clone(),
-                    body: OnceLock::from(f(self, &self.body(id))),
-                };
+                let mapped = definition.with_body(f(self, &self.body(id)), definition.field_names.clone());
                 (id, mapped)
             })
             .collect();
@@ -143,12 +157,8 @@ impl TypeTable {
                     kept_fields.push(field);
                     kept_names.extend(names.as_ref().and_then(|names| names.get(index)).cloned());
                 }
-                let mapped = NamedDefinition {
-                    name: definition.name.clone(),
-                    generic_count: definition.generic_count,
-                    field_names: OnceLock::from(names.map(|_| kept_names.into())),
-                    body: OnceLock::from(Type::tuple(kept_fields)),
-                };
+                let field_names = OnceLock::from(names.map(|_| kept_names.into()));
+                let mapped = definition.with_body(Type::tuple(kept_fields), field_names);
                 (id, mapped)
             })
             .collect();

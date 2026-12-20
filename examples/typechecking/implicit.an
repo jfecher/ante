@@ -94,7 +94,7 @@ impl drop_box: Drop (Box a) pure with
 //     implicit (make_string: fn {Bool} -> String can _) {(_: Bool)} = ""
 //     (requires_string: fn {String} Unit -> Unit is pure) {(make_string: fn {Bool} -> String can _) {(false_: Bool)}} ()
 // 
-// implicit (drop_box: Drop (Box a) pure drop_box) = Drop (Box a) pure with
+// implicit (drop_box: Drop (Box a) pure (drop_box a)) = Drop (Box a) pure with
 //     (drop: fn (Box a) -> Unit is pure) = fn (x: Box a) -> (Std.Mem.forget: fn (Box a) -> Unit is pure) (x: Box a)
 
 // expected stderr:

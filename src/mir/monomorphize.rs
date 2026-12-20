@@ -13,7 +13,10 @@ use super::{
     Callee, Definition, DefinitionId, Expr, GenericBindings, NamedType, Prim, Program, Type, TypeId, TypeKind, UnaryOp,
     Value, Var, named::TypeTable,
 };
-use crate::mir::types::next_definition_id;
+use crate::mir::{
+    builder::{DefinitionKey, lookup_definition_id},
+    types::next_definition_id,
+};
 
 impl Program {
     /// This needs the whole program at once since an instantiation of a missing definition cannot
@@ -37,7 +40,7 @@ impl Program {
         for root in &roots {
             shared.insert((root.id, Arc::new(Vec::new())), root.id);
         }
-        let original = Original { generic, signatures };
+        let original = Original { generic, signatures, types: &self.types };
 
         let merge = |mut all: Definitions, more: Definitions| {
             all.extend(more);
@@ -121,10 +124,13 @@ impl<'a> NamedInstances<'a> {
 type Signatures = FxHashMap<DefinitionId, (Type, u32)>;
 
 /// The program before monomorphization
-struct Original {
+struct Original<'a> {
     /// Each generic definition, which is copied for each of its instantiations
     generic: Definitions,
     signatures: Signatures,
+
+    /// The named types of the program, still applied to their arguments
+    types: &'a TypeTable,
 }
 
 /// Maps each definition and the types it is instantiated with to the id of that instantiation
@@ -139,7 +145,7 @@ struct Context<'local> {
     /// Shared between every [Context]
     instances: &'local Instances,
 
-    original: &'local Original,
+    original: &'local Original<'local>,
 }
 
 struct Pending {
@@ -149,7 +155,7 @@ struct Pending {
 }
 
 impl<'local> Context<'local> {
-    fn new(instances: &'local Instances, original: &'local Original) -> Self {
+    fn new(instances: &'local Instances, original: &'local Original<'local>) -> Self {
         Self { instances, original, bindings: Default::default(), queue: Vec::new(), finished: Definitions::default() }
     }
 
@@ -178,6 +184,9 @@ impl<'local> Context<'local> {
         // Each instantiation is another name for its instance, which its uses are given instead
         let mut aliases: FxHashMap<Var, Value> = FxHashMap::default();
         let mut alias_lets = Vec::new();
+
+        // The struct type and field index of each pointer to a field, in case it is a method
+        let mut field_pointers: FxHashMap<Var, (Type, u32)> = FxHashMap::default();
 
         // Each expression is visited after the ones binding the variables it uses
         let reachable = definition.reachable_exprs();
@@ -210,6 +219,15 @@ impl<'local> Context<'local> {
                             alias_lets.push(id);
                         }
                         *value = Prim::Unary(UnaryOp::Transmute, instance);
+                    } else if let Prim::GetFieldPtr { struct_type, index, .. } = value {
+                        field_pointers.insert(*var, (*struct_type, *index));
+                    } else if let Some((data, slot)) = self.method_read(&definition, &field_pointers, value)
+                        // Code beside data of a known producer is that producer's own
+                        && let Some(code) = self.known_code(data, slot, definition.vars[*var].typ)
+                    {
+                        aliases.insert(*var, Value::Definition(code));
+                        alias_lets.push(id);
+                        *value = Prim::Unary(UnaryOp::Transmute, Value::Definition(code));
                     }
                 },
                 // Likewise the type of a call's result is the return type of what is called
@@ -229,6 +247,40 @@ impl<'local> Context<'local> {
         }
         definition.inline_lets(&reachable, &alias_lets, |var| aliases.get(&var).copied());
         self.finished.insert(definition.id, definition);
+    }
+
+    /// If `value` reads a field of a dictionary, returns the type of the dictionary's data and the field's index
+    fn method_read(
+        &self, definition: &Definition, field_pointers: &FxHashMap<Var, (Type, u32)>, value: &Prim,
+    ) -> Option<(Type, u32)> {
+        let (dictionary, index) = match value {
+            Prim::IndexTuple { tuple, index } => {
+                let typ = match tuple {
+                    Value::Definition(id) => self.original.signatures.get(id).filter(|(_, generics)| *generics == 0)?.0,
+                    other => definition.local_type(other)?,
+                };
+                (typ, *index)
+            },
+            Prim::Unary(UnaryOp::Deref, Value::Var(pointer)) => field_pointers.get(pointer).copied()?,
+            _ => return None,
+        };
+        // A dictionary's data comes after each of its fields
+        let TypeKind::Named(named) = dictionary.kind() else { return None };
+        let body = self.original.types.body(named.id);
+        let TypeKind::Tuple(fields) = body.kind() else { return None };
+        let (data, fields) = fields.split_last()?;
+        ((index as usize) < fields.len()).then(|| (data.substitute(&named.args), index))
+    }
+
+    /// The instance of the code in `slot` beside data of type `data`, if that type names its producer
+    fn known_code(&mut self, data: Type, slot: u32, expected: Type) -> Option<DefinitionId> {
+        let TypeKind::Named(named) = data.kind() else { return None };
+        let impl_name = self.original.types.definition(named.id).producer?;
+        let code = lookup_definition_id(DefinitionKey::ImplMethod(impl_name, slot))?;
+        let (code_type, generic_count) = self.original.signatures.get(&code)?;
+        // A dictionary coerced to wider effects holds adapters rather than the impl's methods
+        let matches = *generic_count as usize == named.args.len() && code_type.substitute(&named.args) == expected;
+        matches.then(|| self.instance(code, Arc::new(named.args.clone())))
     }
 
     /// Returns the id of the given definition instantiated with the bindings, queueing it to be

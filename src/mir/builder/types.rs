@@ -95,8 +95,8 @@ pub(super) struct ConvertTypeContext<'a, Db> {
     named: &'a NamedTypes,
 }
 
-/// The named type of each type definition, along with its body. Shared by the items of a program
-/// built in parallel.
+/// The named type of each type definition and of each impl's data, along with its body. Shared by
+/// the items of a program built in parallel.
 #[derive(Default)]
 pub(crate) struct NamedTypes {
     ids: DashMap<TopLevelName, Declared, FxBuildHasher>,
@@ -167,8 +167,8 @@ where
                     TCType::Primitive(crate::type_inference::types::PrimitiveType::Array) => {
                         return self.convert_array_application(new_args);
                     },
-                    TCType::Primitive(crate::type_inference::types::PrimitiveType::ImplData(_)) => {
-                        return self.impl_data_type(new_args);
+                    TCType::Primitive(crate::type_inference::types::PrimitiveType::ImplData(name)) => {
+                        return self.impl_data_type(*name, new_args);
                     },
                     // A generic standing for a type constructor, such as the f in `f a`
                     head @ (TCType::Generic(_) | TCType::Variable(_)) => {
@@ -280,10 +280,66 @@ where
             && matches!(&definition.body, TypeDefinitionBody::Struct(fields) if fields.is_empty())
     }
 
-    /// The data of an impl whose parameters have the types `parameter_types`: a struct holding each
-    /// of the impl's parameters.
-    pub(super) fn impl_data_type(&self, parameter_types: &[TCType]) -> Type {
-        Type::tuple(mapvec(parameter_types, |typ| self.convert_type(typ, None)))
+    /// The data of the impl `name` applied to its generics, a named type holding the impl's parameters
+    pub(super) fn impl_data_type(&self, name: TopLevelName, generics: &[TCType]) -> Type {
+        self.apply_declared(self.declare_impl_data(name), generics)
+    }
+
+    fn declare_impl_data(&self, name: TopLevelName) -> Declared {
+        if let Some(declared) = self.named.ids.get(&name) {
+            return declared.clone();
+        }
+        let RawItem(_, context) = GetItemRaw(name.top_level_item).get(self.compiler);
+        let type_name = Arc::new(format!("{}_data", context.names[name.local_name_id]));
+        let impl_type = TypeCheck(name.top_level_item).get(self.compiler).get_generalized(name.local_name_id);
+        let (generics, kinds, parameters) = match &impl_type {
+            TCType::Forall(generics, body) => {
+                (generics.iter().copied().collect(), generics.kinds().into(), body.as_ref())
+            },
+            other => (Vec::new(), Arc::from([]), other),
+        };
+        let declared = Declared { id: next_type_id(), name: type_name, kinds };
+        if let Some(existing) = self.declare_once(name, &declared, Some(name)) {
+            return existing;
+        }
+
+        // The body holds each parameter, in terms of the impl's own generics
+        let fields = self.with_own_generics(&generics, |context| match parameters {
+            TCType::Function(function) => {
+                mapvec(&function.parameters, |parameter| context.convert_type(&parameter.typ, None))
+            },
+            _ => Vec::new(),
+        });
+        self.named.table.define(declared.id, Type::tuple(fields));
+        declared
+    }
+
+    /// Declares `declared` as the named type of `name`, unless another thread already declared one
+    fn declare_once(
+        &self, name: TopLevelName, declared: &Declared, producer: Option<TopLevelName>,
+    ) -> Option<Declared> {
+        match self.named.ids.entry(name) {
+            Entry::Occupied(existing) => Some(existing.get().clone()),
+            Entry::Vacant(entry) => {
+                // Declared before anyone else can find the id, since they may unfold it
+                let generic_count = declared.kinds.len() as u32;
+                self.named.table.declare_with_producer(declared.id, declared.name.clone(), generic_count, producer);
+                entry.insert(declared.clone());
+                None
+            },
+        }
+    }
+
+    /// Calls `f` with a context converting types in terms of `generics`, numbered in order
+    fn with_own_generics<T>(
+        &self, generics: &[crate::type_inference::generics::Generic], f: impl FnOnce(&ConvertTypeContext<Db>) -> T,
+    ) -> T {
+        let generics_in_scope = generics.iter().enumerate().map(|(i, generic)| (*generic, Generic(i as u32))).collect();
+        f(&ConvertTypeContext {
+            generics_in_scope: &generics_in_scope,
+            type_bindings: &TypeBindings::default(),
+            ..*self
+        })
     }
 
     /// The layout of a dictionary of the given trait applied to the arguments. It holds each of the
@@ -445,8 +501,12 @@ where
     /// The named type of the given type definition applied to the arguments. Its body is converted
     /// the first time any item refers to it.
     fn named_type(&self, name: TopLevelName, args: Option<&[TCType]>) -> Type {
-        let declared = self.declare_named(name);
-        let args = args.unwrap_or(&[]).iter().zip(declared.kinds.iter());
+        self.apply_declared(self.declare_named(name), args.unwrap_or(&[]))
+    }
+
+    /// The declared named type applied to `args`, each converted according to its parameter's kind
+    fn apply_declared(&self, declared: Declared, args: &[TCType]) -> Type {
+        let args = args.iter().zip(declared.kinds.iter());
         let args = mapvec(args, |(arg, kind)| match kind {
             Kind::Effect => self.evidence_type(arg),
             Kind::Place => Type::UNIT,
@@ -467,29 +527,18 @@ where
             kinds: definition.generics.iter().map(kind_of_generic_param).collect(),
         };
         let id = declared.id;
-        match self.named.ids.entry(name) {
-            Entry::Occupied(declared) => return declared.get().clone(),
-            Entry::Vacant(entry) => {
-                // Declared before anyone else can find the id, since they may unfold it
-                self.named.table.declare(id, declared.name.clone(), definition.generics.len() as u32);
-                entry.insert(declared.clone());
-            },
-        };
+        if let Some(existing) = self.declare_once(name, &declared, None) {
+            return existing;
+        }
 
         // The body is in terms of the definition's own generics, in the order it declares them
         let own = mapvec(&definition.generics, |parameter| {
             crate::type_inference::generics::Generic::Named(Origin::Local(parameter.name))
         });
-        let generics_in_scope = own.iter().enumerate().map(|(i, generic)| (*generic, Generic(i as u32))).collect();
-        let type_bindings = TypeBindings::default();
-        let context = ConvertTypeContext {
-            compiler: self.compiler,
-            type_bindings: &type_bindings,
-            generics_in_scope: &generics_in_scope,
-            named: self.named,
-        };
-        let own = mapvec(own, TCType::Generic);
-        let (body, field_names) = context.expand_user_defined_body(name, (!own.is_empty()).then_some(&own[..]));
+        let (body, field_names) = self.with_own_generics(&own, |context| {
+            let own = mapvec(&own, |generic| TCType::Generic(*generic));
+            context.expand_user_defined_body(name, (!own.is_empty()).then_some(&own[..]))
+        });
         self.named.table.set_field_names(id, field_names);
         self.named.table.define(id, body);
         declared
@@ -616,7 +665,7 @@ where
             crate::type_inference::types::PrimitiveType::Once | crate::type_inference::types::PrimitiveType::Many => {
                 unreachable!("only found in a function type's `once`, which is not converted")
             },
-            crate::type_inference::types::PrimitiveType::ImplData(_) => self.impl_data_type(&[]),
+            crate::type_inference::types::PrimitiveType::ImplData(name) => self.impl_data_type(name, &[]),
         }
     }
 }

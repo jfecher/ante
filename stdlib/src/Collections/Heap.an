@@ -8,7 +8,7 @@ type MaxHeap t (cmp = _) =
 
 /// A priority queue where elements are popped from smallest to largest.
 #pub
-type MinHeap t (cmp = _) = MaxHeap t (Std.Num.cmp_reverse (Cmp t cmp))
+type MinHeap t (cmp = _) = MaxHeap t (Std.Num.cmp_reverse t cmp)
 
 #pub
 empty_maxheap {cmp: Cmp t c}: MaxHeap t c = MaxHeap cmp (Vec.empty ())

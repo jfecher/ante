@@ -48,7 +48,7 @@ call_alt (): String = use_alt 3
 wrong_impl (): String = use_bool true
 use_bool (x: Bool) {s: Show Bool show_i32_alt}: String = Show.show x {s}
 
-// The data type of an impl without parameters takes no arguments
+// The data type of an impl without generics takes no arguments
 bad_impl_type {_: Show I32 (show_i32 I32)}: Unit = ()
 
 impl drop_tagged: Drop (Tagged a tag) pure with
@@ -108,7 +108,7 @@ impl drop_tagged: Drop (Tagged a tag) pure with
 // 49 | use_bool (x: Bool) {s: Show Bool show_i32_alt}: String = Show.show x {s}
 // 
 // examples/typechecking/hole_defaults.an:52:28
-// 51 | // The data type of an impl without parameters takes no arguments
+// 51 | // The data type of an impl without generics takes no arguments
 //    | // error: Expected 0 arguments but found 1
 // 52 | bad_impl_type {_: Show I32 (show_i32 I32)}: Unit = ()
 //    |                            ^^^^^^^^^^^^^^

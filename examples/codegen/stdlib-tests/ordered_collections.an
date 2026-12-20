@@ -57,7 +57,7 @@ test_set () =
     assert (OrdSet.is_empty empty)
 
 test_reverse_order () =
-    var set: OrdSet I32 (Num.cmp_reverse (Cmp I32 cmp_i32)) = OrdSet.empty ()
+    var set: OrdSet I32 (Num.cmp_reverse I32 cmp_i32) = OrdSet.empty ()
     assert (OrdSet.insert set 1)
     OrdSet.extend set [3, 2, 1, 3]
     assert (OrdSet.contains set 2)

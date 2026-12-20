@@ -71,9 +71,9 @@ pub(crate) type SharedIdsMap = DashMap<DefinitionKey, DefinitionId>;
 /// Shared between the items being built concurrently.
 static NAME_IDS: LazyLock<SharedIdsMap> = LazyLock::new(DashMap::new);
 
-/// Look up the Mir function for the entry point of the program with the given main function
-pub(crate) fn lookup_entry_point_id(main: &TopLevelName) -> Option<DefinitionId> {
-    NAME_IDS.get(&DefinitionKey::EntryPoint(*main)).map(|entry| *entry.value())
+/// Look up the Mir definition of the given key, if any item referred to it
+pub(crate) fn lookup_definition_id(key: DefinitionKey) -> Option<DefinitionId> {
+    NAME_IDS.get(&key).map(|entry| *entry.value())
 }
 
 /// Builds a single item on its own, with the default shared global [SharedIdsMap]
@@ -2633,10 +2633,17 @@ where
         let generic_count = self.generics_in_scope.len() as u32;
         let id = self.get_definition_id(&impl_info.name);
 
+        // Within the impl, its data is applied to the impl's own generics
+        let generics = match &typ {
+            TCType::Forall(generics, _) => mapvec(generics.iter(), |generic| TCType::Generic(*generic)),
+            _ => Vec::new(),
+        };
+        let data_type = self.convert_context().impl_data_type(impl_info.name, &generics);
+
         let cst::Expr::Lambda(lambda) = &self.context()[definition.rhs] else {
             let typ = self.convert_pattern_type(definition.pattern);
             self.new_definition(id, name, generic_count, typ, |this| {
-                let dictionary = this.impl_constructor(impl_info, &[], &[]);
+                let dictionary = this.impl_constructor(impl_info, data_type, &[], &[]);
                 this.terminate_block(Terminator::Result(dictionary));
             });
             return;
@@ -2646,7 +2653,7 @@ where
         self.new_definition(id, name, generic_count, signature.function_type, |this| {
             let values = this.bind_lambda_parameters(&lambda.parameters, &signature.parameter_types);
             this.bind_own_evidence(signature.evidence_type);
-            let dictionary = this.impl_constructor(impl_info, &lambda.parameters, &values);
+            let dictionary = this.impl_constructor(impl_info, data_type, &lambda.parameters, &values);
             this.terminate_block(Terminator::Return(dictionary));
         });
     }
@@ -2656,15 +2663,12 @@ where
     /// Each method is lowered to a function taking a pointer to the impl's data as its first
     /// parameter.
     fn impl_constructor(
-        &mut self, impl_info: &cst::ImplInfo, parameters: &[cst::Parameter], values: &[Value],
+        &mut self, impl_info: &cst::ImplInfo, data_type: Type, parameters: &[cst::Parameter], values: &[Value],
     ) -> Value {
         let expr = impl_info.constructor;
         let cst::Expr::Constructor(constructor) = &self.context()[expr] else {
             unreachable!("an impl's constructor is always a constructor expression")
         };
-        let maps = &self.types.result.maps;
-        let parameter_types = mapvec(parameters, |parameter| maps.pattern_types[&parameter.pattern].clone());
-        let data_type = self.convert_context().impl_data_type(&parameter_types);
         let impl_ = ImplContext { info: impl_info, parameters, data_type };
         let methods =
             self.impl_trait(impl_info).map_or_else(Default::default, |trait_| trait_.method_flags(self.compiler));
@@ -2718,8 +2722,7 @@ where
     /// Bind each of an impl's parameters to the corresponding field of the impl's data, which `data`
     /// points to. A mutable parameter is copied to the stack, so each call mutates its own copy.
     fn bind_impl_parameters(&mut self, data: Value, impl_: &ImplContext) {
-        let TypeKind::Tuple(field_types) = &impl_.data_type.kind() else { return };
-
+        let field_types = self.named_types.table.fields(&impl_.data_type);
         for (index, (parameter, field_type)) in impl_.parameters.iter().zip(field_types.iter()).enumerate() {
             let value = self.load_field(data, &impl_.data_type, index as u32, *field_type);
             self.bind_parameter(parameter, value);

@@ -1457,8 +1457,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         // Only an impl of a trait has impl data, an impl of any other type is an ordinary constant.
         // Name resolution already rejected constructing a trait anywhere else.
         let impl_ = self.trait_impl_constructed_by(id);
-        if let Some((impl_info, _)) = impl_ {
-            self.start_impl(impl_info, &typ, id);
+        if let Some((impl_info, trait_)) = &impl_ {
+            self.start_impl(impl_info, trait_, &typ, id);
         }
 
         // Map each field name to its index in the type's declaration order.
@@ -1500,14 +1500,32 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     }
 
     /// Start checking the constructor `id` of an impl of a trait. Its trait type ends in the impl's
-    /// data type, which holds each of the impl's parameters: unify it with the parameters' types.
-    fn start_impl(&mut self, impl_info: &cst::ImplInfo, typ: &Type, id: ExprId) {
+    /// data type, which is applied to the impl's generics, see [Type::impl_data].
+    fn start_impl(&mut self, impl_info: &cst::ImplInfo, trait_: &TraitDefinition, typ: &Type, id: ExprId) {
         let patterns = mapvec(self.current_impl_parameters(), |parameter| parameter.pattern);
         let parameter_types =
             mapvec(&patterns, |pattern| self.pattern_types.get(pattern).cloned().unwrap_or(Type::ERROR));
         let copy_parameters = self.request_impl_parameter_copy_impls(&patterns, &parameter_types);
-        if let Some(impl_arg) = self.impl_arg(typ) {
-            self.unify(&Type::impl_data(impl_info.name, parameter_types), &impl_arg, TypeErrorKind::General, id);
+        let impl_index = trait_.impl_generic_index();
+        match self.declared_types.get(&impl_info.name) {
+            // Compared where the declared type's generics are rigid, since checking replaces some
+            Some(declared) => {
+                let body = declared.ignore_forall();
+                let no_bindings = TypeBindings::default();
+                let dictionary = body.return_type().unwrap_or(body);
+                let expected = Type::impl_data(impl_info.name, body, impl_index, &no_bindings);
+                if let Some(actual) = dictionary.impl_arg(&no_bindings, self.compiler)
+                    && *actual != expected
+                {
+                    self.report_type_error(&expected, actual, TypeErrorKind::General, id);
+                }
+            },
+            None => {
+                if let (Some(impl_arg), Some(impl_type)) = (self.impl_arg(typ), self.item_types.get(&impl_info.name)) {
+                    let expected = Type::impl_data(impl_info.name, impl_type, impl_index, &self.bindings);
+                    self.unify(&expected, &impl_arg, TypeErrorKind::General, id);
+                }
+            },
         }
         self.item.impl_ = Some(ImplState { methods: Default::default(), copy_parameters });
     }

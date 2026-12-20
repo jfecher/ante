@@ -284,8 +284,8 @@ pub(crate) fn trait_impl_of<'a>(
 
 /// An impl's declared trait type omits the trait's impl argument, which then converts to a rigid
 /// [Generic::Elided] like any other argument defaulting to `_` omitted from a signature. For an impl,
-/// that generic is the impl's own data type applied to the impl's parameter types:
-/// `fn {Eq t e i} -> Eq (Vec t) e _` becomes `fn {Eq t e i} -> Eq (Vec t) e (eq_vec (Eq t e i))`.
+/// that generic is the impl's own data type applied to the impl's generics:
+/// `fn {Eq t e i} -> Eq (Vec t) e _` becomes `fn {Eq t e i} -> Eq (Vec t) e (eq_vec t e i)`.
 /// This is done once the type is converted since the trait may be named through an alias, in which
 /// case which omitted argument is the impl argument is only known once the alias is expanded.
 /// Does nothing if `definition` is not an impl of a trait.
@@ -296,17 +296,13 @@ fn apply_impl_data(
     typ: Type, definition: &Definition, context: &DesugarContext, resolve: &ResolutionResult, db: &DbHandle,
 ) -> Type {
     let Some((impl_info, trait_)) = trait_impl_of(definition, context, resolve, db) else { return typ };
-    let (parameter_types, trait_type) = match &typ {
-        Type::Function(function) => {
-            (mapvec(&function.parameters, |parameter| parameter.typ.clone()), &function.return_type)
-        },
-        other => (Vec::new(), other),
-    };
+    let trait_type = typ.return_type().unwrap_or(&typ);
     let Type::Application(_, args) = trait_type else { return typ };
-    let Some(Type::Generic(omitted @ Generic::Elided(_))) = args.get(trait_.impl_generic_index()) else {
+    let impl_index = trait_.impl_generic_index();
+    let Some(Type::Generic(omitted @ Generic::Elided(_))) = args.get(impl_index) else {
         return typ;
     };
-    let impl_data = Type::impl_data(impl_info.name, parameter_types);
+    let impl_data = Type::impl_data(impl_info.name, &typ, impl_index, &TypeBindings::default());
     let substitutions = GenericSubstitutions::from_iter([(*omitted, impl_data)]);
     typ.substitute(&substitutions, &TypeBindings::default())
 }

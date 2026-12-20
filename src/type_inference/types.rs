@@ -1454,13 +1454,16 @@ impl Type {
                 }
 
                 // An impl's name in a type position refers to its data type, a type
-                // constructor over each of the impl's parameter types.
+                // constructor over each of the impl's generics.
                 if let cst::TopLevelItemKind::Definition(definition) = &item.kind
                     && definition.impl_info.is_some()
                     && let resolve = Resolve(type_name.top_level_item).get(db)
                     && get_type::trait_impl_of(definition, &ctx, &resolve, db).is_some()
                 {
-                    let kind = Kind::from_args(vec![Kind::Type; definition.impl_parameters(ctx.as_ref()).len()]);
+                    let kind = match crate::incremental::GetType(type_name).get(db) {
+                        Type::Forall(generics, _) => Kind::from_args(generics.kinds().to_vec()),
+                        _ => Kind::Type,
+                    };
                     (Type::Primitive(PrimitiveType::ImplData(type_name)), kind)
                 } else {
                     let name = item.kind.name().to_string(ctx.as_ref());
@@ -1724,6 +1727,13 @@ impl Type {
         match self.follow(bindings) {
             atom @ (Type::Generic(_) | Type::Variable(_)) => atoms.push(atom.clone()),
             Type::Application(constructor, args) => {
+                // An impl's data holds its parameters
+                if let Type::Primitive(PrimitiveType::ImplData(name)) = constructor.follow(bindings) {
+                    for parameter in Type::impl_parameter_types(*name, args, db) {
+                        parameter.owned_type_atoms(bindings, db, atoms);
+                    }
+                    return;
+                }
                 constructor.owned_type_atoms(bindings, db, atoms);
                 let is_variable = |typ: &Type| matches!(typ.follow(bindings), Type::Variable(_));
                 let item = args.iter().any(is_variable).then(|| constructor.defining_item(bindings, db)).flatten();
@@ -2010,13 +2020,34 @@ impl Type {
         construct_row(RowKind::Effects, list, bindings, more_bindings)
     }
 
-    /// The data type of the impl `name`, applied to the types of the impl's parameters if it has any
-    pub(crate) fn impl_data(name: TopLevelName, parameter_types: Vec<Type>) -> Type {
+    /// The data type of the impl `name`, applied to its generics in their order outside its impl argument
+    pub(crate) fn impl_data(name: TopLevelName, impl_type: &Type, impl_index: usize, bindings: &TypeBindings) -> Type {
+        let mut generics = Vec::new();
+        impl_type.without_impl_arg(impl_index, bindings).for_each_subterm(bindings, &mut |typ, _| {
+            if matches!(typ, Type::Generic(_) | Type::Variable(_)) && !generics.contains(typ) {
+                generics.push(typ.clone());
+            }
+        });
         let impl_data = Type::Primitive(PrimitiveType::ImplData(name));
-        if parameter_types.is_empty() {
-            impl_data
-        } else {
-            Type::Application(Shared::new(impl_data), Shared::new(parameter_types))
+        if generics.is_empty() { impl_data } else { Type::Application(Shared::new(impl_data), Shared::new(generics)) }
+    }
+
+    /// The types of the parameters of the impl `name` applied to `args`, which its data holds
+    pub(crate) fn impl_parameter_types(name: TopLevelName, args: &[Type], db: &DbHandle) -> Vec<Type> {
+        let Type::Forall(generics, body) = crate::incremental::GetType(name).get(db) else { return Vec::new() };
+        let Type::Function(function) = body.as_ref() else { return Vec::new() };
+        let substitutions = generics.iter().copied().zip(args.iter().cloned()).collect();
+        mapvec(&function.parameters, |parameter| parameter.typ.substitute(&substitutions, &TypeBindings::default()))
+    }
+
+    /// An impl's type with its trait's impl argument at `impl_index` replaced with `Unit`
+    fn without_impl_arg(&self, impl_index: usize, bindings: &TypeBindings) -> Type {
+        match self.follow(bindings) {
+            Type::Function(function) => {
+                let return_type = function.return_type.without_impl_arg(impl_index, bindings);
+                Type::Function(Shared::new(FunctionType { return_type, ..(**function).clone() }))
+            },
+            other => other.with_arg(impl_index, Type::UNIT).unwrap_or_else(|| other.clone()),
         }
     }
 
