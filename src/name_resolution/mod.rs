@@ -762,16 +762,9 @@ impl<'local, 'inner> Resolver<'local, 'inner> {
             Origin::TopLevelDefinition(name) => {
                 let (item, _) = GetItem(name.top_level_item).get(self.compiler);
                 match &item.kind {
+                    // Struct type names may be used as a type OR value constructor
                     TopLevelItemKind::TypeDefinition(def) if name.local_name_id == def.name => {
-                        match &def.body {
-                            // Struct type names may be used as a type OR value constructor
-                            TypeDefinitionBody::Struct(_) | TypeDefinitionBody::Error => true,
-
-                            // Each of these are only valid as types
-                            TypeDefinitionBody::Enum(_, _)
-                            | TypeDefinitionBody::Alias(_)
-                            | TypeDefinitionBody::EffectAlias(_) => is_type,
-                        }
+                        is_type || def.body.defines_constructor()
                     },
                     // Variant types are structs and are thus valid as types or values
                     TopLevelItemKind::TypeDefinition(def) if matches!(&def.body, TypeDefinitionBody::Enum(_, _)) => {
@@ -1444,7 +1437,6 @@ pub enum Qualifier {
 
 /// Resolve the qualifier at `components[index]` as seen from `file`, walking the same
 /// namespaces `Resolver::lookup` does. `index` must not be the final component of a path.
-#[allow(unused)] // used by ante-ls
 pub fn resolve_path_qualifier<Db>(
     db: &Db, file: SourceFileId, components: &[(Name, Location)], index: usize,
 ) -> Option<Qualifier>

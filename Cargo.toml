@@ -4,11 +4,12 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace]
-members = [ "ante-ls", "ante-capi" ]
+members = [ "ante-ls", "ante-capi", "ante-wasm" ]
 
 [features]
-default = ["llvm"]
+default = ["llvm", "mimalloc"]
 llvm = ["dep:inkwell"]
+mimalloc = ["dep:mimalloc"]
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
@@ -25,7 +26,7 @@ postcard = { version = "1.1", default-features = false, features = ["use-std"] }
 rustc-hash = "2.1.1"
 serde = { version = "1.0.219", features = ["derive", "rc"] }
 toml = "0.9"
-mimalloc = { version = "0.1", default-features = false }
+mimalloc = { version = "0.1", default-features = false, optional = true }
 smallbitvec = "2.6"
 
 [dev-dependencies]

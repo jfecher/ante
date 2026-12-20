@@ -61,6 +61,7 @@ pub mod patterns;
 mod places;
 mod recursive_types;
 pub(crate) mod row;
+mod search;
 pub(crate) mod type_body;
 mod type_definitions;
 pub mod types;

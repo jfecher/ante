@@ -8,7 +8,7 @@ use std::{
 
 /// Default name of the src folder.
 pub(crate) const SRC_FOLDER: &str = "src";
-pub(crate) const MAIN_FILE: &str = "main.an";
+pub const MAIN_FILE: &str = "main.an";
 const DEFAULT_MAIN_SOURCE: &str = r#"main () =
     println "Hello, World!"
 "#;

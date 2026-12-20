@@ -15,7 +15,7 @@ use inkwell::{
     },
 };
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -31,6 +31,7 @@ use crate::{
         self, BinaryOp, Callee, ContId, DefinitionId, Expr, ExprId, FloatConstant, Prim, PrimitiveType, UnaryOp, Var,
     },
     parser::ids::TopLevelName,
+    vecmap::VecMap,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,8 +126,50 @@ fn internalize_definitions(module: &inkwell::module::Module) {
     }
 }
 
+/// The definitions which are only ever called directly by name, and never from within a
+/// loop. Unlike a closure or trait method, which may turn out to run once per iteration of a
+/// loop once inlined, inlining one of these only saves a call per call site.
+fn called_outside_loops(program: &mir::Program) -> FxHashSet<DefinitionId> {
+    let mut called = FxHashSet::default();
+    let mut excluded = FxHashSet::default();
+    for definition in program.definitions.values() {
+        let mut in_loop = VecMap::filled(definition.exprs.len(), false);
+        for cont in definition.conts.values() {
+            let (mir::ContKind::Loop, Some(body)) = (cont.kind, cont.body) else { continue };
+            // A marked expression's nested ones are too, which keeps nested loops linear
+            let mut stack = vec![body];
+            while let Some(expr) = stack.pop() {
+                if !std::mem::replace(&mut in_loop[expr], true) {
+                    definition.for_each_nested_expr(expr, |nested| stack.push(nested));
+                }
+            }
+        }
+        for expr in definition.reachable_exprs() {
+            let mut callee = match &definition.exprs[expr] {
+                Expr::Call { callee: Callee::Function(mir::Value::Definition(id)), .. } => {
+                    let calls = if in_loop[expr] { &mut excluded } else { &mut called };
+                    calls.insert(*id);
+                    Some(*id)
+                },
+                Expr::Let { value: Prim::Instantiate(id, _), .. } => {
+                    excluded.insert(*id);
+                    None
+                },
+                _ => None,
+            };
+            definition.exprs[expr].for_each_value(|value| match value {
+                mir::Value::Definition(id) if callee == Some(*id) => callee = None,
+                mir::Value::Definition(id) => _ = excluded.insert(*id),
+                _ => (),
+            });
+        }
+    }
+    called.retain(|id| !excluded.contains(id));
+    called
+}
+
 /// Functions with more instructions than this, not counting stack slots, are kept out of line
-/// where [mir::Program::called_outside_loops] allows
+/// where [called_outside_loops] allows
 const MAX_INLINED_INSTRUCTIONS: usize = 150;
 
 /// LLVM inlines a function into its last caller whatever its size, since that removes the
@@ -136,7 +179,7 @@ const MAX_INLINED_INSTRUCTIONS: usize = 150;
 /// functions are kept out of line instead.
 fn keep_large_functions_out_of_line(module: &ModuleContext) {
     let noinline = module.enum_attribute("noinline");
-    for id in module.program.called_outside_loops() {
+    for id in called_outside_loops(module.program) {
         let Some(CodegenValue::Function(function)) = module.definitions.get(&id) else { continue };
         let mut instructions = 0;
         for block in function.get_basic_block_iter() {
@@ -372,7 +415,7 @@ impl<'ctx> ModuleContext<'ctx> {
             let image = self.lower_constant_image(&value, &global.typ);
             let storage = self.private_constant(&image, &format!("{id}_stored"));
 
-            storage.set_alignment(self.program.types.align_of(&global.typ, self.ptr_size()));
+            storage.set_alignment(self.program.types.layout(&global.typ, self.ptr_size()).1);
             CodegenValue::Stored {
                 pointer: storage.as_pointer_value(),
                 typ: self.convert_type(&global.typ),
@@ -495,7 +538,7 @@ impl<'ctx> ModuleContext<'ctx> {
                 }
                 let init_value = self.lower_constant_image(value, typ);
                 let backing = self.module.add_global(init_value.get_type(), None, &name);
-                backing.set_alignment(self.program.types.align_of(typ, self.ptr_size()));
+                backing.set_alignment(self.program.types.layout(typ, self.ptr_size()).1);
                 backing.set_linkage(Linkage::WeakAny);
                 backing.set_initializer(&init_value);
                 backing.as_pointer_value().into()

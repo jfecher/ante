@@ -52,7 +52,7 @@ macro_rules! id {
     };
 }
 
-pub(crate) mod builder;
+pub mod builder;
 mod closures;
 mod coroutine;
 pub(crate) mod cycles;
@@ -68,7 +68,7 @@ mod local_handlers;
 mod lower_evidence;
 mod monomorphize;
 pub(crate) mod named;
-pub(crate) mod pipeline;
+pub mod pipeline;
 pub(crate) mod resolve;
 mod rows;
 mod simplify;
@@ -81,7 +81,7 @@ mod variants;
 mod zero_sized;
 
 #[derive(Default)]
-pub(crate) struct Program {
+pub struct Program {
     pub(crate) definitions: FxHashMap<DefinitionId, Definition>,
 
     /// Any extern symbols used but not defined in this [Program]
@@ -554,48 +554,6 @@ impl Program {
     pub(crate) fn for_each_definition_mut(&mut self, f: impl Fn(&mut Definition) + Sync) {
         use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
         self.definitions.par_iter_mut().for_each(|(_, definition)| f(definition));
-    }
-
-    /// The definitions which are only ever called directly by name, and never from within a
-    /// loop. Unlike a closure or trait method, which may turn out to run once per iteration of a
-    /// loop once inlined, inlining one of these only saves a call per call site.
-    pub(crate) fn called_outside_loops(&self) -> rustc_hash::FxHashSet<DefinitionId> {
-        let mut called = rustc_hash::FxHashSet::default();
-        let mut excluded = rustc_hash::FxHashSet::default();
-        for definition in self.definitions.values() {
-            let mut in_loop = VecMap::filled(definition.exprs.len(), false);
-            for cont in definition.conts.values() {
-                let (ContKind::Loop, Some(body)) = (cont.kind, cont.body) else { continue };
-                // A marked expression's nested ones are too, which keeps nested loops linear
-                let mut stack = vec![body];
-                while let Some(expr) = stack.pop() {
-                    if !std::mem::replace(&mut in_loop[expr], true) {
-                        definition.for_each_nested_expr(expr, |nested| stack.push(nested));
-                    }
-                }
-            }
-            for expr in definition.reachable_exprs() {
-                let mut callee = match &definition.exprs[expr] {
-                    Expr::Call { callee: Callee::Function(Value::Definition(id)), .. } => {
-                        let calls = if in_loop[expr] { &mut excluded } else { &mut called };
-                        calls.insert(*id);
-                        Some(*id)
-                    },
-                    Expr::Let { value: Prim::Instantiate(id, _), .. } => {
-                        excluded.insert(*id);
-                        None
-                    },
-                    _ => None,
-                };
-                definition.exprs[expr].for_each_value(|value| match value {
-                    Value::Definition(id) if callee == Some(*id) => callee = None,
-                    Value::Definition(id) => _ = excluded.insert(*id),
-                    _ => (),
-                });
-            }
-        }
-        called.retain(|id| !excluded.contains(id));
-        called
     }
 }
 

@@ -26,11 +26,10 @@ use ante::parser::cst::TopLevelItemKind;
 use ante::parser::ids::{IdStore, NameId, NameStore, PathId, TopLevelId, TopLevelName};
 
 use dashmap::DashMap;
+use lsp_types::{Location as LspLocation, TextEdit, Url, WorkspaceEdit};
 use ropey::Rope;
-use tower_lsp::lsp_types::{Location as LspLocation, TextEdit, Url, WorkspaceEdit};
 
-use crate::diagnostics::rope_for_file;
-use crate::util::{byte_range_to_lsp_range, SpanSearcher};
+use crate::util::{byte_range_to_lsp_range, rope_for_file, SpanSearcher};
 
 /// The definition the symbol under the cursor refers to
 #[derive(Copy, Clone, PartialEq, Eq)]

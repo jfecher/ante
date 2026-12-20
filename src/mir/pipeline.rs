@@ -13,7 +13,7 @@ use crate::{
 
 /// Builds the whole program and lowers its effects. Generics and unwinding are still to be
 /// lowered.
-pub(crate) fn build_optimized<Db>(compiler: &Db, show_time: bool) -> Program
+pub fn build_optimized<Db>(compiler: &Db, show_time: bool) -> Program
 where
     Db: DbGet<TypeCheck>
         + DbGet<GetItem>
@@ -32,7 +32,7 @@ where
 
 /// Builds the whole program and lowers its effects and generics away with the given strategy,
 /// after which it is ready for code generation
-pub(crate) fn lower_generics<Db>(compiler: &Db, strategy: GenericsStrategy, show_time: bool) -> Program
+pub fn lower_generics<Db>(compiler: &Db, strategy: GenericsStrategy, show_time: bool) -> Program
 where
     Db: DbGet<TypeCheck>
         + DbGet<GetItem>
@@ -74,7 +74,7 @@ where
 /// Collect all items in the program.
 /// This is discouraged since it limits parallelism but required for certain passes like
 /// monomorphization which need access to the entire program.
-pub(crate) fn collect_all_items<Db>(compiler: &Db) -> Vec<TopLevelId>
+pub fn collect_all_items<Db>(compiler: &Db) -> Vec<TopLevelId>
 where
     Db: DbGet<GetCrateGraph> + DbGet<Parse>,
 {

@@ -4,10 +4,10 @@ use ante::{
     incremental::{Db, LocalExportedDefinitions, LocalExportedTypes, Parse},
     name_resolution::namespace::SourceFileId,
     parser::context::TopLevelContext,
-    parser::cst::{Cst, ItemName, Name, Pattern},
-    parser::ids::{IdStore, NameStore, PatternId, TopLevelId},
+    parser::cst::{Cst, ItemName},
+    parser::ids::{NameStore, TopLevelId},
 };
-use tower_lsp::lsp_types::{CodeAction, CodeActionKind, TextEdit, Url, WorkspaceEdit};
+use lsp_types::{CodeAction, CodeActionKind, TextEdit, Url, WorkspaceEdit};
 
 use crate::util::{byte_range_to_lsp_range, SpanSearcher};
 
@@ -65,12 +65,15 @@ fn find_top_level_item_at(
 
     for item in &cst.top_level_items {
         let Some(ctx) = top_level_data.get(&item.id) else { continue };
+        let ctx: &TopLevelContext = ctx;
 
-        let (location, name) = match item.kind.name() {
-            ItemName::Single(name) => (&ctx.name_locations[name], Some(ctx.get_name(name))),
-            ItemName::Pattern(pattern) => (&ctx.pattern_locations[pattern], pattern_name(pattern, ctx)),
+        let name = item.kind.name();
+        let location = match name {
+            ItemName::Single(name) => &ctx.name_locations[name],
+            ItemName::Pattern(pattern) => &ctx.pattern_locations[pattern],
             ItemName::None => continue,
         };
+        let name = name.single_name(ctx).map(|name| ctx.get_name(name));
 
         let start = location.span.start.byte_index;
         if searcher.try_offer(start, location.span.end.byte_index) {
@@ -79,19 +82,6 @@ fn find_top_level_item_at(
     }
 
     hit
-}
-
-/// The single name a top-level pattern defines, if it has one.
-fn pattern_name(pattern_id: PatternId, ctx: &TopLevelContext) -> Option<&Name> {
-    match ctx.get_pattern(pattern_id) {
-        Pattern::Variable(name) | Pattern::Alias(name, _) => Some(ctx.get_name(*name)),
-        Pattern::TypeAnnotation(inner, _) => pattern_name(*inner, ctx),
-        Pattern::Or(_)
-        | Pattern::Literal(_)
-        | Pattern::Constructor(..)
-        | Pattern::ConstructorRest(..)
-        | Pattern::Error => None,
-    }
 }
 
 fn build_pub_edit(name_start_byte: usize, rope: &ropey::Rope) -> Option<TextEdit> {

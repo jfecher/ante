@@ -10,9 +10,10 @@ use rustc_hash::FxHashSet;
 use crate::{
     dependencies::DEPENDENCIES_DIR_NAME,
     files::read_file,
-    incremental::{Crate, Db, GetCrateGraph, ModuleCandidates, ModuleFile, SourceFile},
+    incremental::{AllDefinitions, Crate, Db, GetCrateGraph, ModuleCandidates, ModuleFile, SourceFile},
     manifest::{MANIFEST_FILE_NAME, Manifest},
     name_resolution::namespace::{CrateId, SourceFileId},
+    parser::ids::TopLevelName,
     paths::{module_name, module_path, stdlib_path},
     project::{MAIN_FILE, SRC_FOLDER},
 };
@@ -21,6 +22,7 @@ pub type CrateGraph = BTreeMap<CrateId, Crate>;
 
 /// Default name of the local crate when its `ante.toml` has no `name` field.
 pub const DEFAULT_LOCAL_CRATE_NAME: &str = "Local";
+const STDLIB_CRATE_NAME: &str = "Std";
 
 /// Search the current directory and its ancestors for an Ante manifest.
 pub fn find_nearest_project_root() -> Option<PathBuf> {
@@ -40,6 +42,13 @@ pub fn find_nearest_project_root() -> Option<PathBuf> {
 pub fn find_project_main_file() -> Option<PathBuf> {
     let root = find_nearest_project_root()?;
     Some(root.join(SRC_FOLDER).join(MAIN_FILE))
+}
+
+/// The `main` function defined in the given file, if any
+pub fn main_function(compiler: &Db, file: SourceFileId) -> Option<TopLevelName> {
+    let definitions = AllDefinitions(file).get(compiler);
+    let mut mains = definitions.definitions.iter().filter(|(name, _)| name.as_str() == "main");
+    mains.find(|(_, main)| main.top_level_item.source_file == file).map(|(_, main)| *main)
 }
 
 // TODO:
@@ -78,10 +87,33 @@ pub fn populate_crates_and_files(compiler: &mut Db, local_crate_root: &std::path
     set_crate_inputs(compiler, crates);
 }
 
+/// Populates the Db from in-memory `(path relative to src, contents)` files
+pub fn populate_crates_from_memory(compiler: &mut Db, stdlib: &[(&str, &str)], local: &[(&str, &str)]) {
+    let mut crates = CrateGraph::default();
+    for (crate_id, name, files) in
+        [(CrateId::STDLIB, STDLIB_CRATE_NAME, stdlib), (CrateId::LOCAL, DEFAULT_LOCAL_CRATE_NAME, local)]
+    {
+        let mut crate_ = Crate::new(name.to_string(), PathBuf::new());
+        // Every crate currently depends on the stdlib
+        crate_.dependencies = vec![CrateId::STDLIB];
+
+        let mut source_files = BTreeMap::new();
+        for (path, contents) in files {
+            let path = Arc::new(PathBuf::from(path));
+            let id = SourceFileId::new(crate_id, &path);
+            id.set(compiler, Arc::new(SourceFile::new(path.clone(), contents.to_string())));
+            source_files.insert(path, id);
+        }
+        register_source_files(compiler, crate_id, &mut crate_, &source_files);
+        crates.insert(crate_id, crate_);
+    }
+    set_crate_inputs(compiler, crates);
+}
+
 /// The Prelude should always be at a known ID for every file to import it implicitly.
 /// We manually populate the stdlib crate with the prelude here to ensure it has that ID.
 fn add_stdlib_crate(crates: &mut CrateGraph) {
-    crates.insert(CrateId::STDLIB, Crate::new("Std".to_string(), stdlib_path()));
+    crates.insert(CrateId::STDLIB, Crate::new(STDLIB_CRATE_NAME.to_string(), stdlib_path()));
 }
 
 /// Create the local crate's Crate entry in the graph and populate it with the given starting files.
@@ -149,20 +181,17 @@ fn add_source_files_of_crate(compiler: &mut Db, crates: &mut CrateGraph, crate_i
         }
     }
 
-    let crate_ = crates.get_mut(&crate_id).unwrap();
-    for (path, id) in &source_files {
+    register_source_files(compiler, crate_id, crates.get_mut(&crate_id).unwrap(), &source_files);
+}
+
+/// Add each file to its crate along with a module for each directory holding them
+fn register_source_files(
+    compiler: &mut Db, crate_id: CrateId, crate_: &mut Crate, files: &BTreeMap<Arc<PathBuf>, SourceFileId>,
+) {
+    for (path, id) in files {
         crate_.insert_source_file(path.clone(), *id);
     }
 
-    register_directory_modules(compiler, crate_id, crate_, &source_files);
-}
-
-/// Register a synthetic module for every subdirectory of `files` so nested paths like `Crate.Dir.Module`
-/// resolve. Each directory module holds a `submodules` map of its direct children. Directories are
-/// keyed by module path, so `foo/` and `Foo/` are both the directory module `Foo`.
-fn register_directory_modules(
-    compiler: &mut Db, crate_id: CrateId, crate_: &mut Crate, files: &BTreeMap<Arc<PathBuf>, SourceFileId>,
-) {
     // Map each directory's module path to the files that may be each of its children.
     // The crate root has an empty module path.
     let mut dir_children: BTreeMap<PathBuf, BTreeMap<String, ModuleCandidates>> = BTreeMap::new();

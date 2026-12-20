@@ -13,7 +13,7 @@ use ante::type_inference::dependency_graph::TypeCheckResult;
 use ante::type_inference::types::Type;
 use ropey::Rope;
 
-use tower_lsp::lsp_types::{CompletionItem, CompletionItemKind, CompletionItemLabelDetails};
+use lsp_types::{CompletionItem, CompletionItemKind, CompletionItemLabelDetails};
 
 use crate::auto_import::{build_import_edit, for_each_export, for_each_other_module, Candidate, ItemKind};
 use crate::util::{format_doc_comments, qualifier_before, typed_name};
@@ -157,7 +157,7 @@ fn format_type_detail(tc: &TypeCheckResult, compiler: &Db, label: &str, name_id:
     typed_name(tc, compiler, label, tc.result.maps.name_types.get(&name_id)?)
 }
 
-fn doc_comments_for(compiler: &Db, item_id: TopLevelId) -> Option<tower_lsp::lsp_types::Documentation> {
+fn doc_comments_for(compiler: &Db, item_id: TopLevelId) -> Option<lsp_types::Documentation> {
     let RawItem(item, _ctx) = GetItemRaw(item_id).get(compiler);
     format_doc_comments(&item.comments)
 }

@@ -53,7 +53,7 @@ use super::{
 /// Codegen the given program into a single C file, then invoke cc to create
 /// a object file and a binary. On success, the object file is removed, but
 /// the .c file is kept. Returns whether compiling and linking succeeded.
-pub(crate) fn codegen_c(
+pub fn codegen_c(
     program: &mir::Program, ptr_size: u32, binary_name: &str, opt_level: OptLevel, selected_main: Option<TopLevelName>,
     link_options: &super::LinkOptions, show_time: bool,
 ) -> bool {
@@ -126,7 +126,7 @@ struct TypeCache {
 }
 
 /// Builds a C File for the given program in-memory. Returns the file contents
-pub(crate) fn build_c_file(program: &mir::Program, ptr_size: u32, selected_main: Option<TopLevelName>) -> String {
+pub fn build_c_file(program: &mir::Program, ptr_size: u32, selected_main: Option<TopLevelName>) -> String {
     // Split the definitions into N groups and compile in parallel.
     // Each worker `i` compiles definitions with id `Id % N = i`
     let n = rayon::current_num_threads() as u32;

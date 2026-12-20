@@ -77,7 +77,7 @@ pub(crate) fn lookup_entry_point_id(main: &TopLevelName) -> Option<DefinitionId>
 }
 
 /// Builds a single item on its own, with the default shared global [SharedIdsMap]
-pub(crate) fn build_item<T>(compiler: &T, item_id: TopLevelId) -> Option<crate::mir::Program>
+pub fn build_item<T>(compiler: &T, item_id: TopLevelId) -> Option<crate::mir::Program>
 where
     T: DbGet<TypeCheck> + DbGet<GetItem> + DbGet<GetItemRaw> + DbGet<GetTypeBody> + DbGet<OverflowChecks>,
 {

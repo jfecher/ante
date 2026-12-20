@@ -40,13 +40,27 @@
 //!   which functions we're caching the result of.
 #![allow(mismatched_lifetime_syntaxes)]
 
+use ante::{
+    cli::{
+        self, Cli, CommandError, Commands, CompileArgs, Completions, EmitTarget, FileArgs, GenericsStrategy, OptLevel,
+    },
+    codegen, dependencies,
+    diagnostics::{Diagnostic, DiagnosticKind, collect_all_diagnostics},
+    files::{make_compiler, write_metadata},
+    find_files,
+    incremental::{
+        self, Db, GetCrateGraph, OverflowChecks, Parse, Resolve, TargetPointerSize, TypeCheck, ValidateExports,
+    },
+    lexer, mir,
+    mir::pipeline::collect_all_items,
+    name_resolution::namespace::{CrateId, LocalModuleId, SourceFileId},
+    parser::{self, ids::TopLevelName},
+    paths::binary_name,
+    project,
+    timings::{print_total_time_of_phases, time_phase},
+};
 use clap::{CommandFactory, Parser};
-use cli::{Cli, Commands, CompileArgs, Completions, FileArgs};
 use colored::Colorize;
-use diagnostics::Diagnostic;
-use incremental::{AllDefinitions, Db, GetCrateGraph, Parse, Resolve};
-use name_resolution::namespace::{CrateId, LocalModuleId, SourceFileId};
-use parser::ids::TopLevelName;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use std::{
     collections::BTreeSet,
@@ -56,40 +70,9 @@ use std::{
 };
 
 #[cfg(feature = "llvm")]
-use crate::codegen::llvm::codegen_llvm;
-use crate::{
-    cli::{CommandError, EmitTarget, GenericsStrategy, OptLevel},
-    diagnostics::{DiagnosticKind, collect_all_diagnostics},
-    files::{make_compiler, write_metadata},
-    incremental::{OverflowChecks, TargetPointerSize, TypeCheck, ValidateExports},
-    mir::pipeline::collect_all_items,
-    paths::binary_name,
-};
+use ante::codegen::llvm::codegen_llvm;
 
-mod codegen;
-mod definition_collection;
-mod dependencies;
-mod find_files;
-mod lexer;
-mod mir;
-mod name_resolution;
-mod parser;
-mod project;
-mod type_inference;
-
-mod cli;
-mod diagnostics;
-mod files;
-mod incremental;
-mod iterator_extensions;
-mod manifest;
-mod paths;
-mod shared_arc;
-mod timings;
-mod vecmap;
-
-use crate::timings::{print_total_time_of_phases, time_phase};
-
+#[cfg(feature = "mimalloc")]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -123,7 +106,7 @@ impl CompileRequest {
     fn project(options: CompileArgs, run: bool, delete_binary: bool, program_args: Vec<OsString>) -> Self {
         CompileRequest {
             options,
-            files: crate::find_files::find_project_main_file().map(|path| vec![path]).unwrap_or_default(),
+            files: find_files::find_project_main_file().map(|path| vec![path]).unwrap_or_default(),
             is_project: true,
             run,
             delete_binary,
@@ -586,7 +569,7 @@ fn files_to_program_name(files: &[PathBuf]) -> String {
 fn project_program_name(compiler: &mut Db) -> String {
     let crates = GetCrateGraph.get(compiler);
     let name = &crates[&CrateId::LOCAL].name;
-    if name == crate::find_files::DEFAULT_LOCAL_CRATE_NAME { "a".to_string() } else { name.clone() }
+    if name == find_files::DEFAULT_LOCAL_CRATE_NAME { "a".to_string() } else { name.clone() }
 }
 
 /// Choose which `main` function to compile into the binary's entry point.
@@ -597,12 +580,8 @@ fn select_main(compiler: &Db, bin: Option<&str>) -> TopLevelName {
 
     let mut mains = BTreeSet::new();
     for (path, file_id) in local_crate.source_files() {
-        let definitions = AllDefinitions(*file_id).get(compiler);
-        for (name, top_level_name) in &definitions.definitions {
-            if name.as_str() == "main" && top_level_name.top_level_item.source_file == *file_id {
-                let module = path.to_string_lossy().into_owned();
-                mains.insert((module, *top_level_name));
-            }
+        if let Some(main) = find_files::main_function(compiler, *file_id) {
+            mains.insert((path.to_string_lossy().into_owned(), main));
         }
     }
 

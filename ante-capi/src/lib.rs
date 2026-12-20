@@ -22,9 +22,9 @@ use ante::{
     parser::{
         context::TopLevelContext,
         cst::{Expr, ItemName, Pattern, TopLevelItem, TopLevelItemKind},
-        ids::{IdStore, PatternId, TopLevelId},
+        ids::{IdStore, NameStore, PatternId, TopLevelId},
     },
-    paths::stdlib_path,
+    paths::{dotted_file_module, stdlib_path},
 };
 
 pub struct Session {
@@ -47,6 +47,15 @@ struct Item {
     doc: CString,
     /// The full name of the module defining this item. Empty if the item is not a re-export
     origin: CString,
+    /// The item's type encoded for search. Empty if the item has no type of its own
+    search_type: CString,
+    /// The names an item defines besides itself, such as the variants of a type
+    members: Vec<Member>,
+}
+
+struct Member {
+    name: CString,
+    search_type: CString,
 }
 
 #[repr(u32)]
@@ -97,7 +106,7 @@ fn load_module(db: &Db, graph: &CrateGraph, crate_name: &str, path: &Path, file:
         items.extend(load_items(db, origin, &exported, &module));
     }
 
-    Module { name: c_string(module_name(crate_name, path)), path: path_c_string(path), items }
+    Module { name: c_string(dotted_file_module(crate_name, path)), path: path_c_string(path), items }
 }
 
 /// The items of `file` in `exported`, in the order they are defined in.
@@ -108,6 +117,7 @@ fn load_items(db: &Db, file: SourceFileId, exported: &[TopLevelId], origin: &str
     items
         .filter_map(|item| {
             let context: &TopLevelContext = parse.top_level_data.get(&item.id)?;
+            let (search_type, members) = search_types(db, item);
             Some(Item {
                 kind: kind_of(&item.kind),
                 line: name_location(item.kind.name(), context).span.start.line_number,
@@ -115,6 +125,8 @@ fn load_items(db: &Db, file: SourceFileId, exported: &[TopLevelId], origin: &str
                 signature: c_string(signature(db, item, context)),
                 doc: c_string(item.comments.join("\n")),
                 origin: c_string(origin.to_string()),
+                search_type: c_string(search_type),
+                members,
             })
         })
         .collect()
@@ -130,16 +142,11 @@ fn reexport_origins(graph: &CrateGraph, file: SourceFileId, exported: &[TopLevel
 fn origin_of(graph: &CrateGraph, file: SourceFileId) -> Option<String> {
     let crate_ = graph.get(&file.crate_id)?;
     let (path, _) = crate_.source_files().iter().find(|(_, id)| **id == file)?;
-    Some(module_name(&crate_.name, path))
+    Some(dotted_file_module(&crate_.name, path))
 }
 
 fn path_c_string(path: &Path) -> CString {
     c_string_from_bytes(path.as_os_str().as_encoded_bytes().to_vec())
-}
-
-/// `Std` and `Foo/Bar.an` give `Std.Foo.Bar`
-fn module_name(crate_name: &str, path: &Path) -> String {
-    ante::paths::dotted_module_path(crate_name, &ante::paths::module_path(path))
 }
 
 /// Return a string representing the signature of the given item
@@ -150,6 +157,35 @@ fn signature(db: &Db, item: &TopLevelItem, context: &TopLevelContext) -> String 
     let (desugared, _) = GetItem(item.id).get(db);
     let check = TypeCheck(item.id).get(db);
     desugared.display_typed_signature(&check.result.context, db).to_string()
+}
+
+/// The item's own type encoded for search, and each other name it defines
+fn search_types(db: &Db, item: &TopLevelItem) -> (String, Vec<Member>) {
+    let check = TypeCheck(item.id).get(db);
+    let context = &check.result.context;
+    let own_name = item.kind.name().single_name(context);
+    let is_value = match &item.kind {
+        TopLevelItemKind::TypeDefinition(definition) => definition.body.defines_constructor(),
+        TopLevelItemKind::TraitDefinition(_) | TopLevelItemKind::EffectDefinition(_) => false,
+        _ => true,
+    };
+
+    let mut own_type = String::new();
+    let mut members = Vec::new();
+
+    // Sorted so that members are listed in the order they are defined in
+    let mut types: Vec<_> = check.result.generalized.iter().collect();
+    types.sort_by_key(|(name, _)| **name);
+
+    for (name, typ) in types {
+        let encoded = typ.search_json(&check.bindings, context, db);
+        if Some(*name) == own_name {
+            own_type = if is_value { encoded } else { String::new() };
+        } else if let Some(member) = context.try_get_name(*name) {
+            members.push(Member { name: c_string(member.to_string()), search_type: c_string(encoded) });
+        }
+    }
+    (own_type, members)
 }
 
 /// True if a definition's full type is written in source
@@ -220,6 +256,10 @@ unsafe fn module<'a>(s: *const Session, m: usize) -> Option<&'a Module> {
 
 unsafe fn item<'a>(s: *const Session, m: usize, i: usize) -> Option<&'a Item> {
     unsafe { module(s, m) }?.items.get(i)
+}
+
+unsafe fn member<'a>(s: *const Session, m: usize, i: usize, j: usize) -> Option<&'a Member> {
+    unsafe { item(s, m, i) }?.members.get(j)
 }
 
 fn as_ptr(string: Option<&CStr>) -> *const c_char {
@@ -330,4 +370,95 @@ pub unsafe extern "C" fn ante_item_line(s: *const Session, m: usize, i: usize) -
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ante_item_origin_module(s: *const Session, m: usize, i: usize) -> *const c_char {
     as_ptr(unsafe { item(s, m, i) }.map(|item| item.origin.as_c_str()))
+}
+
+/// The item's type as search JSON, see `ante::type_inference::search`. Empty if it has none
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ante_item_search_type(s: *const Session, m: usize, i: usize) -> *const c_char {
+    as_ptr(unsafe { item(s, m, i) }.map(|item| item.search_type.as_c_str()))
+}
+
+/// The number of other names the item defines, such as a type's variants
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ante_item_member_count(s: *const Session, m: usize, i: usize) -> usize {
+    unsafe { item(s, m, i) }.map_or(0, |item| item.members.len())
+}
+
+/// The name of the j'th member of the given item
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ante_item_member_name(s: *const Session, m: usize, i: usize, j: usize) -> *const c_char {
+    as_ptr(unsafe { member(s, m, i, j) }.map(|member| member.name.as_c_str()))
+}
+
+/// The type of the j'th member of the given item, encoded as in [ante_item_search_type]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ante_item_member_search_type(
+    s: *const Session, m: usize, i: usize, j: usize,
+) -> *const c_char {
+    as_ptr(unsafe { member(s, m, i, j) }.map(|member| member.search_type.as_c_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stdlib() -> Session {
+        load_session(&stdlib_path()).expect("the stdlib should load")
+    }
+
+    fn item<'a>(session: &'a Session, module: &str, name: &str) -> &'a Item {
+        let module = session.modules.iter().find(|m| m.name.to_str() == Ok(module)).expect("module should exist");
+        module.items.iter().find(|item| item.name.to_str() == Ok(name)).expect("item should exist")
+    }
+
+    fn search_type(session: &Session, module: &str, name: &str) -> String {
+        item(session, module, name).search_type.to_str().unwrap().to_string()
+    }
+
+    fn member_type(session: &Session, module: &str, name: &str, member: &str) -> String {
+        let item = item(session, module, name);
+        let member = item.members.iter().find(|m| m.name.to_str() == Ok(member)).expect("member should exist");
+        member.search_type.to_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn search_types() {
+        let session = stdlib();
+        let vec = "Std.Collections.Vec";
+        let prelude = "Std.Prelude";
+
+        // References keep their kind but not their place
+        assert_eq!(search_type(&session, vec, "len"), r#"{"p":[["ref",["Vec",0]]],"i":[],"r":"Usz","e":[]}"#);
+        assert_eq!(
+            search_type(&session, vec, "push"),
+            r#"{"p":[["mut",["Vec",0]],0],"i":[],"r":"Unit","e":["Mutate","Panic"]}"#
+        );
+
+        // Implicit parameters are separate, without their effect or impl arguments
+        assert_eq!(search_type(&session, vec, "of"), r#"{"p":[0],"i":[["Stream",0,1]],"r":["Vec",1],"e":["Panic"]}"#);
+
+        // Inferred types are numbered the same way as annotated ones
+        assert_eq!(
+            search_type(&session, prelude, "|>"),
+            r#"{"p":[0,{"p":[0],"i":[],"r":1,"e":[]}],"i":[],"r":1,"e":[]}"#
+        );
+
+        // Impls are the trait they implement
+        assert_eq!(search_type(&session, vec, "stream_vec"), r#"["Stream",["Vec",0],0]"#);
+
+        // Only a struct shares its name with a constructor
+        assert_eq!(search_type(&session, prelude, "Maybe"), "");
+        assert_eq!(search_type(&session, prelude, "Panic"), "");
+        assert_eq!(search_type(&session, prelude, "Cast"), "");
+        assert_eq!(search_type(&session, prelude, "Range"), r#"{"p":[0,0],"i":[],"r":["Range",0],"e":[]}"#);
+
+        // Variants, methods and operations are members
+        assert_eq!(member_type(&session, prelude, "Maybe", "Some"), r#"{"p":[0],"i":[],"r":["Maybe",0],"e":[]}"#);
+        assert_eq!(member_type(&session, prelude, "Maybe", "None"), r#"["Maybe",0]"#);
+        assert_eq!(
+            member_type(&session, prelude, "Panic", "panic"),
+            r#"{"p":["String"],"i":[],"r":"Never","e":["Panic"]}"#
+        );
+        assert_eq!(member_type(&session, prelude, "Cast", "cast"), r#"{"p":[0],"i":[["Cast",0,1]],"r":1,"e":[]}"#);
+    }
 }

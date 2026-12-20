@@ -1,0 +1,19 @@
+[package]
+name = "ante-wasm"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "ante_wasm"
+# The WebAssembly module loaded by the playground
+crate-type = ["cdylib"]
+
+[dependencies]
+ante = { path = "..", default-features = false }
+# The language server's features, without the server
+ante-ls = { path = "../ante-ls" }
+lsp-types = "0.94.1"
+ropey = "1.6.1"
+colored = "3.0"
+serde = { version = "1.0.219", features = ["derive"] }
+serde_json = "1"

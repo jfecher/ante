@@ -1,4 +1,6 @@
+import Std.C
 import Std.C.malloc, free, VoidPtr
+import Std.String.c_string_view
 import Std.Mem.Type, null, forget
 
 pthread_create: fn VoidPtr VoidPtr (fn VoidPtr -> VoidPtr) VoidPtr -> I32 = extern "pthread_create"
@@ -14,7 +16,7 @@ type Thread a = raw: VoidPtr
 
 /// Spawn a new OS thread running `f`. The returned thread must be joined or detached.
 #pub
-spawn (f: once fn Unit [e] -> a is pure): Thread a =
+spawn (f: once fn Unit [e] -> a is pure): Thread a can Panic =
     // `run` can't be a closure function for `thread_entry` to be able to call it
     run: fn VoidPtr -> VoidPtr is pure = fn payload ->
         pair = transmute payload : Ptr (fn VoidPtr -> VoidPtr is pure, once fn Unit [e] -> a is pure)
@@ -27,8 +29,13 @@ spawn (f: once fn Unit [e] -> a is pure): Thread a =
     pair = malloc (size_of (MkType: Type (fn VoidPtr -> VoidPtr is pure, once fn Unit [e] -> a is pure)))
     ptr_store pair (run, f)
     raw = malloc pthread_t_size
-    _ = pthread_create raw (null ()) thread_entry (transmute pair)
+    check (pthread_create raw (null ()) thread_entry (transmute pair)) "Thread.spawn: could not start a thread"
     Thread raw
+
+/// Panic with `item` and the error's message if a pthread call failed
+check (error: I32) (item: String): Unit can Panic =
+    if error != 0 then
+        panic "${item}: ${c_string_view (C.strerror error)}"
 
 /// pthread_create needs a free function, so this takes a pointer whose first field is the closure to run
 thread_entry (payload: VoidPtr): VoidPtr =
@@ -37,12 +44,12 @@ thread_entry (payload: VoidPtr): VoidPtr =
 
 /// Block until the thread finishes and return its result.
 #pub
-join (t: Thread a): a =
+join (t: Thread a): a can Panic =
     var ret = null ()
 
     tid = deref_ptr (transmute t.raw : Ptr VoidPtr)
     // TODO: this can mangle ret with PTHREAD_CANCELED
-    _ = pthread_join tid (transmute (mut ret))
+    check (pthread_join tid (transmute (mut ret))) "Thread.join: could not join the thread"
     result = deref_ptr ret
     free ret
     free t.raw
@@ -52,9 +59,9 @@ join (t: Thread a): a =
 /// Detach the thread so its resources are reclaimed automatically on exit.
 /// The result value is leaked; use `join` if you need it.
 #pub
-detach (t: Thread a): Unit =
+detach (t: Thread a): Unit can Panic =
     tid = deref_ptr (transmute t.raw : Ptr VoidPtr)
-    _ = pthread_detach tid
+    check (pthread_detach tid) "Thread.detach: could not detach the thread"
     free t.raw
     forget t
 

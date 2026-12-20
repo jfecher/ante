@@ -1,9 +1,11 @@
 // The runtime every Ante program is linked with
 #include <errno.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <time.h>
 #ifdef _WIN32
 #include <direct.h>
 #endif
@@ -169,4 +171,29 @@ int ante_create_dir(const char* path) {
 
     struct stat info;
     return stat(path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFDIR ? 0 : -1;
+}
+
+/* Nanoseconds on a monotonic clock where the platform has one */
+int64_t ante_monotonic_nanos(void) {
+    struct timespec time;
+#if defined(CLOCK_MONOTONIC) && !defined(_WIN32)
+    if (clock_gettime(CLOCK_MONOTONIC, &time) != 0) return 0;
+#else
+    if (timespec_get(&time, TIME_UTC) == 0) return 0;
+#endif
+    return (int64_t)time.tv_sec * 1000000000 + (int64_t)time.tv_nsec;
+}
+
+/* Block the calling thread for the given nanoseconds */
+void ante_sleep_nanos(int64_t nanos) {
+    if (nanos <= 0) return;
+#ifdef _WIN32
+    /* INFINITE is 0xFFFFFFFF, so sleep in chunks below it */
+    for (int64_t ms = nanos / 1000000; ms > 0; ms -= INFINITE - 1) {
+        Sleep((DWORD)(ms < INFINITE - 1 ? ms : INFINITE - 1));
+    }
+#else
+    struct timespec time = { (time_t)(nanos / 1000000000), (long)(nanos % 1000000000) };
+    nanosleep(&time, NULL);
+#endif
 }

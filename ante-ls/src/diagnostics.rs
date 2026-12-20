@@ -18,7 +18,7 @@ use ropey::Rope;
 use tokio::sync::{Notify, RwLock};
 use tower_lsp::{lsp_types::*, Client};
 
-use crate::util::byte_range_to_lsp_range;
+use crate::util::{byte_range_to_lsp_range, rope_for_file};
 
 /// One-time setup: pointer size + full crate graph scan (local files + stdlib).
 /// `local_crate_root` is the workspace directory whose `src/` subtree holds the local crate
@@ -280,12 +280,6 @@ fn to_lsp_diagnostic(
     };
 
     Some((uri, lsp_diag))
-}
-
-/// Return the in-memory rope for a file: the live rope for any open file, or a rope
-/// built from the on-disk content stored in the compiler database as a last resort.
-pub fn rope_for_file(uri: &Url, disk_contents: &str, document_map: &DashMap<Url, Rope>) -> Rope {
-    document_map.get(uri).map(|r| r.clone()).unwrap_or_else(|| Rope::from_str(disk_contents))
 }
 
 fn to_severity(kind: DiagnosticKind) -> DiagnosticSeverity {

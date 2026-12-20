@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     incremental::{
-        self, CheckAll, CheckImports, Db, DbHandle, GetCrateGraph, Parse, SourceFile, TypeCheck,
+        self, CheckAll, CheckFile, CheckImports, Db, DbHandle, GetCrateGraph, Parse, SourceFile, TypeCheck,
         TypeCheckDependencyGraph, ValidateExports,
     },
     iterator_extensions::mapvec,
@@ -1264,7 +1264,7 @@ impl Diagnostic {
     }
 
     /// An optional secondary message for additional information
-    fn note(&self) -> Option<(&Location, String)> {
+    pub fn note(&self) -> Option<(&Location, String)> {
         match self {
             Diagnostic::ParserExpected { location, hint: Some(hint), .. } => Some((location, hint.to_string())),
             Diagnostic::PubWithArguments { location } => Some((location, Hint::PubOnOwnLine.to_string())),
@@ -1716,11 +1716,11 @@ fn range_contains(range: Option<(usize, usize)>, start: usize, end: usize) -> bo
     range.is_some_and(|(s, e)| start >= s && end <= e)
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum DiagnosticKind {
     Error,
     Warning,
-    #[allow(unused)]
     Note,
 }
 
@@ -1794,18 +1794,24 @@ pub(crate) fn check_all(_: &CheckAll, compiler: &DbHandle) {
 
     let crates = GetCrateGraph.get(compiler);
     crates.par_iter().for_each(|(_, crate_)| {
-        crate_.source_files().par_iter().for_each(|(_, file)| {
-            let parse = Parse(*file).get(compiler);
-
-            parse.cst.top_level_items.par_iter().for_each(|item| {
-                TypeCheck(item.id).get(compiler);
-            });
-
-            ValidateExports(*file).get(compiler);
-            CheckImports(*file).get(compiler);
-        });
+        crate_.source_files().par_iter().for_each(|(_, file)| CheckFile(*file).get(compiler));
     });
 
+    incremental::exit_query();
+}
+
+/// Run every check which reports diagnostics for one file
+pub(crate) fn check_file(context: &CheckFile, compiler: &DbHandle) {
+    incremental::enter_query();
+    incremental::println(format_args!("Checking {:?}", context.0));
+    let parse = Parse(context.0).get(compiler);
+
+    parse.cst.top_level_items.par_iter().for_each(|item| {
+        TypeCheck(item.id).get(compiler);
+    });
+
+    ValidateExports(context.0).get(compiler);
+    CheckImports(context.0).get(compiler);
     incremental::exit_query();
 }
 

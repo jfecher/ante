@@ -7,26 +7,16 @@ use ropey::Rope;
 use tokio::sync::{RwLock, RwLockReadGuard};
 use tower_lsp::{jsonrpc, jsonrpc::Result, lsp_types::*, Client, LanguageServer, LspService, Server};
 
-mod auto_import;
-mod code_action;
-mod completion;
-mod definition;
-mod diagnostics;
-mod exports;
-mod hover;
-#[cfg(test)]
-mod module_case_tests;
-mod rename;
-mod util;
+use ante_ls::{code_action, completion, definition, diagnostics, hover, rename, util};
 
 use code_action::code_actions_at;
 use completion::completions_at;
 use definition::definition_at;
-use diagnostics::{init_db, rope_for_file, CrateRoots, DiagnosticsWorker, DirtyDocs};
+use diagnostics::{init_db, CrateRoots, DiagnosticsWorker, DirtyDocs};
 use hover::hover_at;
 use util::{
     byte_range_to_lsp_range, identifier_prefix_before, lsp_range_to_rope_range, position_to_byte_offset,
-    qualifier_before,
+    qualifier_before, rope_for_file,
 };
 
 struct Backend {

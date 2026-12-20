@@ -1,8 +1,9 @@
 use ante::incremental::Db;
 use ante::type_inference::dependency_graph::TypeCheckResult;
 use ante::type_inference::types::{PrimitiveType, Type};
+use dashmap::DashMap;
+use lsp_types::*;
 use ropey::Rope;
-use tower_lsp::lsp_types::*;
 
 pub fn position_to_index(position: Position, rope: &Rope) -> Result<usize, ropey::Error> {
     let line_start = rope.try_line_to_char(position.line as usize)?;
@@ -45,6 +46,11 @@ pub fn byte_range_to_lsp_range(start_byte: usize, end_byte: usize, rope: &Rope) 
     let start_char = rope.byte_to_char(start_byte.min(len));
     let end_char = rope.byte_to_char(end_byte.min(len));
     rope_range_to_lsp_range(start_char..end_char, rope)
+}
+
+/// The live rope of an open file, else one built from its stored contents
+pub fn rope_for_file(uri: &Url, disk_contents: &str, document_map: &DashMap<Url, Rope>) -> Rope {
+    document_map.get(uri).map(|r| r.clone()).unwrap_or_else(|| Rope::from_str(disk_contents))
 }
 
 /// Tracks the tightest span seen so far that contains `byte_offset`

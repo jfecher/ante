@@ -44,6 +44,8 @@ exit: fn I32 -> Never = extern "exit"
 system: fn String -> I32 can Fs, Net = extern "system"
 #pub
 strlen: fn String -> Usz = extern "strlen"
+#pub
+strerror: fn I32 -> String = extern "strerror"
 
 // The compiler doesn't have checks for generic externs yet
 malloc_: fn /*size:*/Usz -> VoidPtr = extern "malloc"
@@ -122,18 +124,3 @@ fseek = extern "fseek": fn File I64 I32 -> I32 can Fs
 feof = extern "feof": fn File -> I32 can Fs
 #pub
 ferror = extern "ferror": fn File -> I32 can Fs
-
-// TODO: Using I64 here assumes 64-bit systems
-#pub
-type Clock =
-    sec: I64
-    nsec: I64
-
-#pub
-impl copy_clock: Copy Clock with (.*) = deref
-
-// TODO: More narrow Clock effects
-#pub
-clock_gettime = extern "clock_gettime": fn I32 (Ptr Clock) -> I32 can Fs
-#pub
-nanosleep = extern "nanosleep": fn (Ptr Clock) (Ptr Clock) -> I32 can Fs

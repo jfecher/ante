@@ -1003,13 +1003,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             return Err(error.clone());
         }
 
-        let result = self.find_implicit_value_inner(
-            implicit,
-            implicits_in_local_scope,
-            &mut found,
-            &mut cacheable,
-            fuel,
-        );
+        let result =
+            self.find_implicit_value_inner(implicit, implicits_in_local_scope, &mut found, &mut cacheable, fuel);
 
         if result.is_ok() {
             self.bindings.extend(found);

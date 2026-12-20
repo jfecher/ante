@@ -99,6 +99,11 @@ pub fn dotted_module_path(crate_name: &str, module_path: &Path) -> String {
     dotted
 }
 
+/// The module a file defines: `Std` and `Foo/bar.an` give `Std.Foo.Bar`
+pub fn dotted_file_module(crate_name: &str, rel_path: &Path) -> String {
+    dotted_module_path(crate_name, &module_path(rel_path))
+}
+
 /// Format an import path: `CrateName.Module.Path.itemName` given a capitalized module path.
 pub fn format_module_path(crate_name: &str, module_path: &Path, item_name: &str) -> String {
     format!("{}.{item_name}", dotted_module_path(crate_name, module_path))

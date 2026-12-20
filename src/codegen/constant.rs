@@ -27,6 +27,7 @@ pub(crate) enum ConstantValue {
     Float(FloatConstant),
     Tuple {
         fields: Vec<ConstantValue>,
+        #[cfg_attr(not(feature = "llvm"), allow(unused))]
         typ: Type,
     },
     Array {

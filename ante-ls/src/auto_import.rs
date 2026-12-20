@@ -7,7 +7,7 @@ use ante::{
     parser::cst::Import,
     parser::ids::TopLevelName,
 };
-use tower_lsp::lsp_types::{CompletionItemKind, TextEdit};
+use lsp_types::{CompletionItemKind, TextEdit};
 
 use crate::util::byte_range_to_lsp_range;
 
@@ -102,14 +102,19 @@ where
     }
 }
 
-/// Build an index from exported name to the modules that export it, in one
+/// Build an index from each `wanted` exported name to the modules that export it, in one
 /// pass over the crate graph. Each module appears at most once per name, even
 /// if it exports both a function and a type with that name.
-pub fn exports_index(compiler: &Db, current_file_id: SourceFileId) -> BTreeMap<String, Vec<Candidate>> {
+pub fn exports_index(
+    compiler: &Db, current_file_id: SourceFileId, wanted: impl Fn(&str) -> bool,
+) -> BTreeMap<String, Vec<Candidate>> {
     let mut index: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
     for_each_other_module(compiler, current_file_id, |crate_name, module_path, source_file_id| {
         let mut cand: Option<Candidate> = None;
         for_each_export(compiler, source_file_id, |name, _, _| {
+            if !wanted(name) {
+                return;
+            }
             let entry = index.entry(name.to_string()).or_default();
             // Defs are visited before types for any one module, and the same
             // (crate, module) is processed contiguously, so the last entry

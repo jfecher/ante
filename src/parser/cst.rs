@@ -49,6 +49,13 @@ impl TopLevelItem {
     pub fn is_pub(&self) -> bool {
         self.attributes.iter().any(|attribute| attribute.name.as_str() == PUB_ATTRIBUTE)
     }
+
+    pub fn type_definition(&self) -> Option<&TypeDefinition> {
+        match &self.kind {
+            TopLevelItemKind::TypeDefinition(definition) => Some(definition),
+            _ => None,
+        }
+    }
 }
 
 pub const PUB_ATTRIBUTE: &str = "pub";
@@ -110,6 +117,15 @@ impl ItemName {
             ItemName::None => "no-name".to_string(),
         }
     }
+
+    /// The single name this item defines, if it has one
+    pub fn single_name(&self, context: &impl IdStore) -> Option<NameId> {
+        match self {
+            ItemName::Single(name) => Some(*name),
+            ItemName::Pattern(pattern) => pattern.single_name(context),
+            ItemName::None => None,
+        }
+    }
 }
 
 impl PatternId {
@@ -127,6 +143,15 @@ impl PatternId {
                 None => "#or".to_string(),
             },
             Pattern::Alias(name, _) => context.get_name(*name).to_string(),
+        }
+    }
+
+    /// The single name this pattern defines, if it has one
+    pub fn single_name(self, context: &impl IdStore) -> Option<NameId> {
+        match context.get_pattern(self) {
+            Pattern::Variable(name) | Pattern::Alias(name, _) => Some(*name),
+            Pattern::TypeAnnotation(pattern, _) => pattern.single_name(context),
+            _ => None,
         }
     }
 }
@@ -424,6 +449,16 @@ pub enum TypeDefinitionBody {
     Enum(/*variants*/ Vec<(NameId, Vec<(Option<NameId>, Type)>)>, /*with-clause*/ Vec<(NameId, Type)>),
     Alias(Type),
     EffectAlias(Vec<Type>),
+}
+
+impl TypeDefinitionBody {
+    /// True if the type's name is also a value: its constructor
+    pub fn defines_constructor(&self) -> bool {
+        match self {
+            TypeDefinitionBody::Struct(_) | TypeDefinitionBody::Error => true,
+            TypeDefinitionBody::Enum(..) | TypeDefinitionBody::Alias(_) | TypeDefinitionBody::EffectAlias(_) => false,
+        }
+    }
 }
 
 impl ErrorDefault for TypeDefinitionBody {

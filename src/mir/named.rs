@@ -176,11 +176,6 @@ impl TypeTable {
         self.layout(typ, ptr_size).0
     }
 
-    /// The natural alignment in bytes of a value of type typ, matching LLVM's getABITypeAlignment
-    pub(crate) fn align_of(&self, typ: &Type, ptr_size: u32) -> u32 {
-        self.layout(typ, ptr_size).1
-    }
-
     /// The distance between consecutive array elements of type typ
     pub(crate) fn stride(&self, typ: &Type, ptr_size: u32) -> u32 {
         let (size, align) = self.layout(typ, ptr_size);

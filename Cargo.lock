@@ -100,10 +100,24 @@ dependencies = [
  "dashmap 5.5.3",
  "env_logger",
  "futures",
+ "lsp-types",
  "ropey",
  "tempfile",
  "tokio",
  "tower-lsp",
+]
+
+[[package]]
+name = "ante-wasm"
+version = "0.1.0"
+dependencies = [
+ "ante",
+ "ante-ls",
+ "colored",
+ "lsp-types",
+ "ropey",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

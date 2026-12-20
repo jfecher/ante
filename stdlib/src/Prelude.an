@@ -28,7 +28,6 @@ import Std.Array.impl, array_len
 import Std.Mem.impl, null, offset, deref_ptr, ptr_store, ptr_to_ref
 import Std.Time.Duration.impl
 import Std.Time.Instant.impl
-import Std.C.copy_clock
 
 export String, Cast, cast, cast_same, cast_ptr_usz, cast_usz_ptr, cast_u8_u16, cast_u8_u32, cast_u8_u64,
     cast_u8_usz, cast_u16_u8, cast_u16_u32, cast_u16_u64, cast_u16_usz, cast_u32_u8, cast_u32_u16,
@@ -63,7 +62,7 @@ export String, Cast, cast, cast_same, cast_ptr_usz, cast_usz_ptr, cast_u8_u16, c
     hash_u16, hash_u32, hash_u64, hash_usz, hash_i8, hash_i16, hash_i32, hash_i64, hash_isz, hash_f32,
     hash_f64, hash_bool, hash_char, hash_pair, hash_maybe, hash_result, append_string, extract_array,
     insert_array, array_len, drop_string, drop_array, copy_array, copy_type, copy_duration, copy_instant,
-    copy_clock, clone_string, Print, write, write_char, write_u64, write_i64, write_f64, print_to_sink,
+    clone_string, Print, write, write_char, write_u64, write_i64, write_f64, print_to_sink,
     print_to_stdout, print_to_stderr, dbg, Display, print, println, print_u8, print_u16, print_u32, print_u64,
     print_usz, print_i8, print_i16, print_i32, print_i64, print_isz, print_char, print_f64, print_f32,
     print_pair, print_string, print_maybe, print_bool, print_ref, print_array, Fail, fail, try, on_fail,

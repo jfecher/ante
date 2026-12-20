@@ -1,14 +1,23 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use ante::{
     diagnostics::{Diagnostic as AnteDiagnostic, Span},
     incremental::{CheckAll, Db, Parse},
     name_resolution::namespace::SourceFileId,
 };
-use tower_lsp::lsp_types::{CodeAction, CodeActionKind, Diagnostic as LspDiagnostic, TextEdit, Url, WorkspaceEdit};
+use lsp_types::{CodeAction, CodeActionKind, Diagnostic as LspDiagnostic, TextEdit, Url, WorkspaceEdit};
 
 use crate::auto_import::{build_import_edit, candidate_for_file, exports_index};
 use crate::util::byte_range_to_lsp_range;
+
+/// An import which fixes the diagnostic at `span`
+pub struct ImportFix {
+    pub span: Span,
+    pub title: String,
+    pub edit: TextEdit,
+    /// True if this is the only import which fixes its diagnostic
+    pub only_one: bool,
+}
 
 /// Build the list of code actions available at `[start_byte, end_byte]` in `file_id`.
 ///
@@ -28,37 +37,44 @@ pub fn code_actions_at(
     compiler: &Db, file_id: SourceFileId, start_byte: usize, end_byte: usize, uri: &Url, rope: &ropey::Rope,
     client_diagnostics: &[LspDiagnostic],
 ) -> Vec<CodeAction> {
-    let mut actions = Vec::new();
     let diagnostics = compiler.get_accumulated(CheckAll);
+    let fixes = import_fixes(compiler, &diagnostics, file_id, start_byte, end_byte, rope);
+    let actions = fixes.into_iter().map(|fix| {
+        let link_diag = find_lsp_diagnostic_by_span(client_diagnostics, &fix.span, rope);
+        import_quick_fix(uri, fix.title, fix.edit, link_diag, fix.only_one)
+    });
+    actions.chain(crate::exports::mark_pub_action(compiler, file_id, start_byte, uri, rope)).collect()
+}
+
+/// The imports which fix a diagnostic of `file_id` overlapping `[start_byte, end_byte]`
+pub fn import_fixes(
+    compiler: &Db, diagnostics: &BTreeSet<AnteDiagnostic>, file_id: SourceFileId, start_byte: usize, end_byte: usize,
+    rope: &ropey::Rope,
+) -> Vec<ImportFix> {
+    let mut fixes = Vec::new();
     let parse = Parse(file_id).get(compiler);
     let existing_imports = &parse.cst.imports;
 
-    // Missing name actions need a crate-graph-wide `exports_index`, so we
-    // collect those misses and emit their actions in a second pass once we know
+    // Missing name fixes need a crate-graph-wide `exports_index`, so we
+    // collect those misses and emit their fixes in a second pass once we know
     // the index is worth computing. `NoImplicitFound` already carries its
     // suggestions, so we handle those inline as we iterate.
-    let mut missing: Vec<(String, Option<LspDiagnostic>)> = Vec::new();
+    let mut missing: Vec<(String, Span)> = Vec::new();
 
     for diag in diagnostics.iter() {
         let location = diag.location();
         if location.file_id != file_id {
             continue;
         }
-        if !range_overlaps(start_byte, end_byte, location.span.start.byte_index, location.span.end.byte_index) {
+        let span = location.span;
+        if !range_overlaps(start_byte, end_byte, span.start.byte_index, span.end.byte_index) {
             continue;
         }
         match diag {
             AnteDiagnostic::NameNotInScope { name, .. }
             | AnteDiagnostic::NameNotInArgumentModule { name, .. }
-            | AnteDiagnostic::ArgumentTypeMustBeKnown { name, .. } => {
-                let link_diag = find_lsp_diagnostic_by_span(client_diagnostics, &location.span, rope);
-                missing.push((name.to_string(), link_diag));
-            },
+            | AnteDiagnostic::ArgumentTypeMustBeKnown { name, .. } => missing.push((name.to_string(), span)),
             AnteDiagnostic::NoImplicitFound { suggestions, .. } => {
-                if suggestions.is_empty() {
-                    continue;
-                }
-                let link_diag = find_lsp_diagnostic_by_span(client_diagnostics, &location.span, rope);
                 let only_one = suggestions.len() == 1;
                 for sugg in suggestions {
                     let item_name = sugg.qualified_path.rsplit('.').next().unwrap_or("");
@@ -69,47 +85,33 @@ pub fn code_actions_at(
                     let Some(edit) = build_import_edit(Some(item_name), &cand, existing_imports, rope) else {
                         continue;
                     };
-                    actions.push(import_quick_fix(
-                        uri,
-                        format!("Import `{}`", sugg.qualified_path),
-                        edit,
-                        link_diag.clone(),
-                        only_one,
-                    ));
+                    let title = format!("Import `{}`", sugg.qualified_path);
+                    fixes.push(ImportFix { span, title, edit, only_one });
                 }
             },
             _ => {},
         }
     }
 
-    if let Some(action) = crate::exports::mark_pub_action(compiler, file_id, start_byte, uri, rope) {
-        actions.push(action);
-    }
-
     if !missing.is_empty() {
         // One pass over the crate graph builds `name -> Vec<Candidate>`, then each
         // missing name is an O(log M) lookup. Previously each name triggered its
         // own full walk.
-        let index = exports_index(compiler, file_id);
-        for (name, lsp_diag) in &missing {
+        let index = exports_index(compiler, file_id, |name| missing.iter().any(|(missing, _)| missing == name));
+        for (name, span) in missing {
             let Some(candidates) = index.get(name.as_str()) else { continue };
             let only_one = candidates.len() == 1;
             for cand in candidates {
-                let Some(edit) = build_import_edit(Some(name), cand, existing_imports, rope) else {
+                let Some(edit) = build_import_edit(Some(&name), cand, existing_imports, rope) else {
                     continue;
                 };
-                actions.push(import_quick_fix(
-                    uri,
-                    format!("Import `{name}` from {}", cand.dotted_display),
-                    edit,
-                    lsp_diag.clone(),
-                    only_one,
-                ));
+                let title = format!("Import `{name}` from {}", cand.dotted_display);
+                fixes.push(ImportFix { span, title, edit, only_one });
             }
         }
     }
 
-    actions
+    fixes
 }
 
 fn import_quick_fix(
@@ -153,8 +155,7 @@ mod tests {
         let uri = project.uri("main.an");
         let cursor = source.find("join").unwrap();
 
-        let actions =
-            code_actions_at(&project.db, project.file("main.an"), cursor, cursor, &uri, &source.into(), &[]);
+        let actions = code_actions_at(&project.db, project.file("main.an"), cursor, cursor, &uri, &source.into(), &[]);
         let titles: Vec<_> = actions.iter().map(|action| action.title.as_str()).collect();
         assert!(titles.contains(&"Import `join` from Std.String"), "{titles:?}");
     }

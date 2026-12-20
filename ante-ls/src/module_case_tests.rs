@@ -176,7 +176,7 @@ fn ambiguous_modules_are_never_suggested() {
     let items = project.completions("main.an", source, "amb");
     assert!(import_edits(&items, "amb_fn").is_empty(), "importing `P.Amb` would be an error");
     assert!(items.iter().all(|item| item.label != "Amb"));
-    assert!(!exports_index(&project.db, project.file("main.an")).contains_key("amb_fn"));
+    assert!(!exports_index(&project.db, project.file("main.an"), |_| true).contains_key("amb_fn"));
     assert!(candidate_for_file(&project.db, project.file("amb.an")).is_none());
 }
 

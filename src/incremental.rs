@@ -21,7 +21,7 @@ use crate::{
         self,
         visible_implicits::{ImplicitKey, Implicits, implicit_key_impl, visible_implicits_impl},
     },
-    diagnostics::{Diagnostic, Location, check_all},
+    diagnostics::{Diagnostic, Location, check_all, check_file},
     find_files::CrateGraph,
     name_resolution::{
         self, ResolutionResult,
@@ -95,6 +95,7 @@ pub struct DbStorage {
     type_dependency_graph: SingletonStorage<TypeCheckDependencyGraph>,
     get_type_check_sccs: HashMapStorage<GetTypeCheckSCC>,
     check_imports: HashMapStorage<CheckImports>,
+    check_files: HashMapStorage<CheckFile>,
     all_diagnostics: SingletonStorage<CheckAll>,
 
     // Skipped to save space in the .inc file
@@ -586,6 +587,12 @@ define_intermediate!(1800, GetTypeCheckSCC -> SCC, DbStorage, type_inference::de
 #[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckImports(pub SourceFileId);
 define_intermediate!(1850, CheckImports -> (), DbStorage, definition_collection::unused_imports::check_imports_impl);
+
+///////////////////////////////////////////////////////////////////////////////////////////////////
+/// Runs every check which reports diagnostics for one file
+#[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckFile(pub SourceFileId);
+define_intermediate!(1875, CheckFile -> (), DbStorage, check_file);
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 /// Checks the entire program and returns any diagnostics found from all crates

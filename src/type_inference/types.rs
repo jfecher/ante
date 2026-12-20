@@ -1726,16 +1726,9 @@ impl Type {
             Type::Application(constructor, args) => {
                 constructor.owned_type_atoms(bindings, db, atoms);
                 let is_variable = |typ: &Type| matches!(typ.follow(bindings), Type::Variable(_));
-                let definition = match constructor.follow(bindings) {
-                    Type::UserDefined(Origin::TopLevelDefinition(name)) if args.iter().any(is_variable) => {
-                        Some(GetItem(name.top_level_item).get(db).0)
-                    },
-                    _ => None,
-                };
-                let generics = definition.as_ref().and_then(|item| match &item.kind {
-                    cst::TopLevelItemKind::TypeDefinition(definition) => Some(&definition.generics),
-                    _ => None,
-                });
+                let item = args.iter().any(is_variable).then(|| constructor.defining_item(bindings, db)).flatten();
+                let definition = item.as_ref().and_then(|(item, _)| item.type_definition());
+                let generics = definition.map(|definition| &definition.generics);
                 for (index, arg) in args.iter().enumerate() {
                     let inferred = generics
                         .and_then(|generics| generics.get(index))
@@ -1898,6 +1891,16 @@ impl Type {
         match self.follow(bindings) {
             Type::Application(constructor, args) => (constructor.follow(bindings), Some(args.as_slice())),
             other => (other, None),
+        }
+    }
+
+    /// The item defining this type constructor, if it is user-defined
+    pub(super) fn defining_item(
+        &self, bindings: &TypeBindings, db: &impl DbGet<GetItem>,
+    ) -> Option<(Shared<cst::TopLevelItem>, Shared<DesugarContext>)> {
+        match self.follow(bindings) {
+            Type::UserDefined(Origin::TopLevelDefinition(name)) => Some(GetItem(name.top_level_item).get(db)),
+            _ => None,
         }
     }
 
@@ -2127,7 +2130,7 @@ pub struct TypePrinter<'a, Db, Names> {
     /// Set while printing an effect, whose places like the `'p` in `Mutate 'p` have no mutability
     pub(super) in_effect: std::cell::Cell<bool>,
     pub(super) names: &'a Names,
-    db: &'a Db,
+    pub(super) db: &'a Db,
 }
 
 /// Which trailing arguments of a type constructor a [TypePrinter] omits. Only arguments whose
@@ -2256,16 +2259,8 @@ where
             },
             Type::Application(constructor, args) => {
                 let constructor = constructor.follow(self.bindings);
-                let item = match constructor {
-                    Type::UserDefined(Origin::TopLevelDefinition(name)) => {
-                        Some(GetItem(name.top_level_item).get(self.db))
-                    },
-                    _ => None,
-                };
-                let definition = match item.as_ref().map(|(item, _)| &item.kind) {
-                    Some(cst::TopLevelItemKind::TypeDefinition(definition)) => Some(definition),
-                    _ => None,
-                };
+                let item = constructor.defining_item(self.bindings, self.db);
+                let definition = item.as_ref().and_then(|(item, _)| item.type_definition());
                 let shown = args.len() - self.omittable_trailing_args(definition, args);
 
                 // A type whose arguments are all omitted is written like a type without any
@@ -2341,7 +2336,7 @@ where
 
     /// The number of trailing arguments of a type defined by `definition` to omit when printing,
     /// see [OptionalArgs]. Only an argument whose parameter defaults to `_` may be omitted.
-    fn omittable_trailing_args(&self, definition: Option<&cst::TypeDefinition>, args: &[Type]) -> usize {
+    pub(super) fn omittable_trailing_args(&self, definition: Option<&cst::TypeDefinition>, args: &[Type]) -> usize {
         let Some(definition) = definition else { return 0 };
         let omit_impls = self.optional_args == OptionalArgs::UnknownAndImpls;
         let impl_index =
@@ -2378,7 +2373,7 @@ where
     }
 
     /// Canonicalize a row for printing, showing any number of open ends as one `_`
-    fn canonicalize(&self, effects: &Option<Shared<Vec<Type>>>) -> Vec<Type> {
+    pub(super) fn canonicalize(&self, effects: &Option<Shared<Vec<Type>>>) -> Vec<Type> {
         let effects = effects.as_deref().map_or(&[][..], Vec::as_slice);
         let mut effects = Type::canonicalize_effects(effects, self.bindings, &Default::default());
         if let Some(first_open) = effects.iter().position(is_open) {

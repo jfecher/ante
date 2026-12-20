@@ -16,7 +16,7 @@ use crate::{
     },
     name_resolution::{Origin, builtin::Builtin},
     parser::{
-        cst::{Name, TopLevelItem, TopLevelItemKind, TypeDefinition, TypeDefinitionBody},
+        cst::{Name, TopLevelItemKind, TypeDefinition, TypeDefinitionBody},
         get_item::TraitDefinition,
         ids::{PathId, PatternId, TopLevelId, TopLevelName},
     },
@@ -271,14 +271,7 @@ where
     fn effect_has_no_operations(&self, effect: &TCType) -> bool {
         let Some((name, _)) = effect.definition_head(self.type_bindings) else { return false };
         let (item, _) = GetItem(name.top_level_item).get(self.compiler);
-        matches!(Self::type_definition(&item), Some(definition) if Self::is_empty_effect(definition))
-    }
-
-    fn type_definition(item: &TopLevelItem) -> Option<&TypeDefinition> {
-        match &item.kind {
-            TopLevelItemKind::TypeDefinition(definition) => Some(definition),
-            _ => None,
-        }
+        matches!(item.type_definition(), Some(definition) if Self::is_empty_effect(definition))
     }
 
     /// A desugared effect's fields are its operations
@@ -423,7 +416,7 @@ where
         match origin {
             Origin::TopLevelDefinition(id) => {
                 let (item, _) = GetItem(id.top_level_item).get(self.compiler);
-                if let Some(definition) = Self::type_definition(&item) {
+                if let Some(definition) = item.type_definition() {
                     // Shared types are always represented as a pointer in Mir.
                     if definition.shared && id.local_name_id == definition.name {
                         return Type::POINTER;
@@ -467,7 +460,7 @@ where
             return declared.clone();
         }
         let (item, context) = GetItem(name.top_level_item).get(self.compiler);
-        let definition = Self::type_definition(&item).expect("a named type is a type definition");
+        let definition = item.type_definition().expect("a named type is a type definition");
         let declared = Declared {
             id: next_type_id(),
             name: context[name.local_name_id].clone(),
@@ -514,7 +507,7 @@ where
             TCType::Forall(_, inner) => self.shared_inner_layout_of(inner, args),
             TCType::UserDefined(Origin::TopLevelDefinition(id)) => {
                 let (item, _) = GetItem(id.top_level_item).get(self.compiler);
-                let definition = Self::type_definition(&item)?;
+                let definition = item.type_definition()?;
                 (definition.shared && id.local_name_id == definition.name)
                     .then(|| (self.named_type(*id, args), definition.mutable))
             },
@@ -529,7 +522,7 @@ where
             return self.dictionary_type(&trait_, args);
         }
         let (item, _) = GetItem(id.top_level_item).get(self.compiler);
-        if Self::type_definition(&item).is_some_and(|definition| definition.kind.is_effect()) {
+        if item.type_definition().is_some_and(|definition| definition.kind.is_effect()) {
             return self.capability_body(id.top_level_item, args);
         }
         let body = GetTypeBody(id, args.map(|args| args.to_vec())).get(self.compiler);

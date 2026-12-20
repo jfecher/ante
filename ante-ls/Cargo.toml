@@ -7,9 +7,14 @@ rust-version = "1.81"
 [dependencies]
 ante = { path = "..", default-features = false }
 dashmap = "5.5.3"
+# The version tower-lsp re-exports, so that the library and the server share its types
+lsp-types = "0.94.1"
+ropey = "1.6.1"
+
+# The server itself, which is not built for WebAssembly
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 env_logger = "0.10.2"
 futures = "0.3.30"
-ropey = "1.6.1"
 tokio = { version = "1.35.1", features = ["full"] }
 tower-lsp = "0.20.0"
 
