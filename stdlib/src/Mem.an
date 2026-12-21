@@ -9,14 +9,11 @@ size_of (v: Type t): Usz = intrinsic "SizeOf" v
 
 #pub
 offset (ptr: Ptr t) (index: Usz): Ptr t =
-    addr = Usz ptr
-    new_addr = addr + index * size_of (MkType: Type t)
-    transmute new_addr
+    intrinsic "PointerOffset" ptr (index * size_of (MkType: Type t))
 
 #pub
 offset_bytes (ptr: Ptr t) (index: Usz): Ptr t =
-    addr = Usz ptr
-    transmute (addr + index)
+    intrinsic "PointerOffset" ptr index
 
 #pub
 offset_negative (ptr: Ptr t) (index: Usz): Ptr t =

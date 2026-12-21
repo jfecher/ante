@@ -10,7 +10,7 @@ use inkwell::{
     targets::{CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetMachine},
     types::{BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FunctionType, IntType, StructType},
     values::{
-        AggregateValue, BasicValue, BasicValueEnum, FunctionValue, GlobalValue, InstructionOpcode, InstructionValue,
+        AggregateValue, BasicValue, BasicValueEnum, FunctionValue, GlobalValue, InstructionOpcode, InstructionValue, IntValue,
         PhiValue, PointerValue,
     },
 };
@@ -974,6 +974,16 @@ impl<'ctx> ModuleContext<'ctx> {
         function
     }
 
+    /// if `offset` is `index * size` for a constant 32-bit or less `size`, return index and size
+    fn scaled_index(offset: IntValue<'ctx>) -> Option<(IntValue<'ctx>, u32)> {
+        let multiply = offset.as_instruction().filter(|i| i.get_opcode() == InstructionOpcode::Mul)?;
+        let operand = |i| Some(multiply.get_operand(i)?.value()?.into_int_value());
+        let (a, b) = (operand(0)?, operand(1)?);
+        let (index, size) = if b.is_const() { (a, b) } else { (b, a) };
+        let size = u32::try_from(size.get_zero_extended_constant()?).ok()?;
+        (size > 1).then_some((index, size))
+    }
+
     fn enum_attribute(&self, name: &str) -> Attribute {
         self.llvm.create_enum_attribute(Attribute::get_named_enum_kind_id(name), 0)
     }
@@ -1063,6 +1073,11 @@ impl<'ctx> ModuleContext<'ctx> {
                 let pointer = self.lookup_value(pointer).into_pointer_value();
                 let offset = self.lookup_value(offset).into_int_value();
                 let i8_type = self.llvm.i8_type();
+                // Indexing by elements tells alias analysis the scaling cannot wrap
+                if let Some((index, size)) = Self::scaled_index(offset) {
+                    let element = i8_type.array_type(size);
+                    return Some(unsafe { self.builder.build_in_bounds_gep(element, pointer, &[index], "") }.unwrap().into());
+                }
                 unsafe { self.builder.build_in_bounds_gep(i8_type, pointer, &[offset], "").unwrap().into() }
             },
             Prim::AllocShared(value) => {

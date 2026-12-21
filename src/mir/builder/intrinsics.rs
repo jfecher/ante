@@ -73,6 +73,7 @@ where
                 push_prim(self, 2, &|a| Prim::Store { pointer: a[0], value: a[1] });
                 Value::Unit
             },
+            "PointerOffset" => push_prim(self, 2, &|a| Prim::PointerOffset { pointer: a[0], offset: a[1] }),
             "Forget" => {
                 assert_eq!(args.len(), 1);
                 self.expression(args[0].expr);
