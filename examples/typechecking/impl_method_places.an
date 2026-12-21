@@ -48,12 +48,11 @@ impl drop_holder: Drop Holder pure with
 // args: --check --no-color
 // expected exit status: 1
 // expected stderr:
-// examples/typechecking/impl_method_places.an:19:1
-// 18 |     get_it _h =
-//    |         // error: The body of this function has type ref 'local I32 but it is expected to return ref '_ I32
+// examples/typechecking/impl_method_places.an:20:9
 // 19 |         local = 42
-//    | ^^^^^^^^^^^^^^^^^^
+//    |         // error: The body of this function has type ref 'local I32 but it is expected to return ref '_ I32
 // 20 |         ref local
+//    |         ^^^^^^^^^
 // 
 // examples/typechecking/impl_method_places.an:20:9
 // 18 |     get_it _h =

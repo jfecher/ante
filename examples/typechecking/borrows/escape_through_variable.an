@@ -72,11 +72,11 @@ main () = ()
 //    |                ^
 // 17 |     other
 // 
-// examples/typechecking/borrows/escape_through_variable.an:20:1
+// examples/typechecking/borrows/escape_through_variable.an:20:5
 // 19 | bad_match (b: Bool) (other: ref I32): ref I32 =
 //    |     // error: The body of this function has type ref '(_4, other) I32 but it is expected to return ref 'other I32
 // 20 |     match b
-//    | ^^^^^^^^^^^
+//    |     ^^^^^^^
 // 21 |     | true ->
 // 
 // examples/typechecking/borrows/escape_through_variable.an:23:9
