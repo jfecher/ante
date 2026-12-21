@@ -1,0 +1,9 @@
+// Regression for #329: a function taking a no-closure environment needs Clone.
+twice (action : fn [env] -> Unit can e) {Drop env e} {Clone env}: Unit can e =
+        action ()
+        action ()
+
+main () =
+        twice do println "hello"
+
+// args: --check

@@ -267,6 +267,8 @@ impl clone_f64: Clone F64 with clone = deref
 #pub
 impl clone_unit: Clone Unit with clone = deref
 #pub
+impl clone_no_closure_env: Clone NoClosureEnv with clone = deref
+#pub
 impl clone_bool: Clone Bool with clone = deref
 #pub
 impl clone_char: Clone Char with clone = deref
