@@ -1,0 +1,50 @@
+import Std.C.malloc, free
+import Std.Mem.Type, size_of, forget
+
+/// An owned pointer to a heap-allocated value
+#pub
+type Box t = ptr: Ptr t
+
+/// Create a new Box containing the given value
+#pub
+of (value: t): Box t =
+    ptr = malloc (size_of (MkType: Type t))
+    ptr_store ptr value
+    Box ptr
+
+/// Return a reference to the element in the box
+#pub
+as_ref (box: ref Box t): ref 'box! t =
+    ptr_to_ref box.ptr
+
+/// Moves the value out of the box, freeing the box.
+#pub
+unbox (box: Box t): t =
+    value = deref_ptr box.ptr
+    free box.ptr
+    forget box
+    value
+
+#pub
+impl clone_box {Clone t}: Clone (Box t) with
+    clone box = of (clone (as_ref box))
+
+#pub
+impl drop_box {Drop t e}: Drop (Box t) e with
+    drop box = drop (unbox box)
+
+#pub
+impl eq_box {Eq t e}: Eq (Box t) e with
+    (==) l r = as_ref l == as_ref r
+
+#pub
+impl cmp_box {Cmp t}: Cmp (Box t) with
+    (<) l r = as_ref l < as_ref r
+
+#pub
+impl hash_box {Hash t}: Hash (Box t) with
+    hash box = Hash.hash (as_ref box)
+
+#pub
+impl print_box {Display t e}: Display (Box t) e with
+    print box = print (as_ref box)
