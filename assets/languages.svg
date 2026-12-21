@@ -1,0 +1,162 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="1006" viewBox="0 0 880 1006" role="img" aria-label="Benchmark run times for Ante, Rust, C++, Zig, OCaml and Haskell">
+<rect x="0.5" y="0.5" width="879" height="1005" rx="14" fill="#181818" stroke="#2a2a2a"/>
+<text xml:space="preserve" x="36.0" y="58.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="24" font-weight="700" fill="#FF4D6D" text-anchor="start">match</text>
+<text xml:space="preserve" x="108.5" y="58.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="24" font-weight="700" fill="#B983FF" text-anchor="start"> Rust</text>
+<text xml:space="preserve" x="181.0" y="58.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="24" font-weight="700" fill="#E6E1FF" text-anchor="start">,</text>
+<text xml:space="preserve" x="195.5" y="58.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="24" font-weight="700" fill="#B983FF" text-anchor="start"> C++</text>
+<text xml:space="preserve" x="253.5" y="58.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="24" font-weight="700" fill="#E6E1FF" text-anchor="start">,</text>
+<text xml:space="preserve" x="268.0" y="58.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="24" font-weight="700" fill="#B983FF" text-anchor="start"> Zig</text>
+<text x="36.0" y="84.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#999999" text-anchor="start">Mean wall-clock time, single-threaded, no explicit SIMD · lower is better</text>
+<line x1="259.3" y1="142" x2="259.3" y2="298" stroke="#5a5a5a" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="36.0" y="126.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#E6E1FF" text-anchor="start">Geometric mean time relative to Ante</text>
+<text x="36.0" y="159.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="600" fill="#E6E1FF" text-anchor="start">Ante</text>
+<path d="M114.0,148.0 h141.3 a4,4 0 0 1 4,4 v6.0 a4,4 0 0 1 -4,4 h-141.3 z" fill="#FF4D6D"/>
+<text x="267.3" y="159.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#E6E1FF" text-anchor="start">1.0×</text>
+<text x="36.0" y="185.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="400" fill="#999999" text-anchor="start">Zig</text>
+<path d="M114.0,174.0 h140.3 a4,4 0 0 1 4,4 v6.0 a4,4 0 0 1 -4,4 h-140.3 z" fill="#3d3a4a"/>
+<text x="266.3" y="185.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#999999" text-anchor="start">0.99×</text>
+<text x="36.0" y="211.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="400" fill="#999999" text-anchor="start">Rust</text>
+<path d="M114.0,200.0 h151.9 a4,4 0 0 1 4,4 v6.0 a4,4 0 0 1 -4,4 h-151.9 z" fill="#3d3a4a"/>
+<text x="277.9" y="211.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#999999" text-anchor="start">1.07×</text>
+<text x="36.0" y="237.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="400" fill="#999999" text-anchor="start">C++</text>
+<path d="M114.0,226.0 h212.2 a4,4 0 0 1 4,4 v6.0 a4,4 0 0 1 -4,4 h-212.2 z" fill="#3d3a4a"/>
+<text x="338.2" y="237.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#999999" text-anchor="start">1.49×</text>
+<text x="36.0" y="263.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="400" fill="#999999" text-anchor="start">OCaml</text>
+<path d="M114.0,252.0 h321.0 a4,4 0 0 1 4,4 v6.0 a4,4 0 0 1 -4,4 h-321.0 z" fill="#3d3a4a"/>
+<text x="447.0" y="263.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#999999" text-anchor="start">2.24×</text>
+<text x="36.0" y="289.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="400" fill="#999999" text-anchor="start">Haskell</text>
+<path d="M114.0,278.0 h576.0 a4,4 0 0 1 4,4 v6.0 a4,4 0 0 1 -4,4 h-576.0 z" fill="#3d3a4a"/>
+<text x="702.0" y="289.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#999999" text-anchor="start">3.99×</text>
+<line x1="36" y1="324" x2="844" y2="324" stroke="#2a2a2a" stroke-width="1"/>
+<text x="36.0" y="360.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" font-weight="600" fill="#8FC6F6" text-anchor="start">nbody</text>
+<text x="420.0" y="360.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5a5a5a" text-anchor="end">1.58× slower than best</text>
+<line x1="114.0" y1="372" x2="114.0" y2="508" stroke="#262626" stroke-width="1"/>
+<text x="36.0" y="389.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="600" fill="#E6E1FF" text-anchor="start">Ante</text>
+<path d="M114.0,379.0 h6.5 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-6.5 z" fill="#FF4D6D"/>
+<text x="130.5" y="389.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#E6E1FF" text-anchor="start">2.35 s</text>
+<text x="36.0" y="411.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Zig</text>
+<path d="M114.0,401.0 h2.6 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-2.6 z" fill="#3d3a4a"/>
+<text x="126.6" y="411.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.49 s</text>
+<text x="36.0" y="433.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Rust</text>
+<path d="M114.0,423.0 h3.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-3.0 z" fill="#3d3a4a"/>
+<text x="127.0" y="433.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.57 s</text>
+<text x="36.0" y="455.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">C++</text>
+<path d="M114.0,445.0 h3.7 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-3.7 z" fill="#3d3a4a"/>
+<text x="127.7" y="455.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.72 s</text>
+<text x="36.0" y="477.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">OCaml</text>
+<path d="M114.0,467.0 h10.3 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-10.3 z" fill="#3d3a4a"/>
+<text x="134.3" y="477.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">3.21 s</text>
+<text x="36.0" y="499.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Haskell</text>
+<path d="M114.0,489.0 h240.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-240.0 z" fill="#3d3a4a"/>
+<text x="364.0" y="499.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">54.71 s</text>
+<text x="460.0" y="360.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" font-weight="600" fill="#8FC6F6" text-anchor="start">spectral-norm</text>
+<text x="844.0" y="360.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="end">tied with fastest</text>
+<line x1="538.0" y1="372" x2="538.0" y2="508" stroke="#262626" stroke-width="1"/>
+<text x="460.0" y="389.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="600" fill="#E6E1FF" text-anchor="start">Ante</text>
+<path d="M538.0,379.0 h152.2 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-152.2 z" fill="#FF4D6D"/>
+<text x="700.2" y="389.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#E6E1FF" text-anchor="start">1.38 s</text>
+<text x="460.0" y="411.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Zig</text>
+<path d="M538.0,401.0 h150.6 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-150.6 z" fill="#3d3a4a"/>
+<text x="698.6" y="411.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.37 s</text>
+<text x="460.0" y="433.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Rust</text>
+<path d="M538.0,423.0 h152.1 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-152.1 z" fill="#3d3a4a"/>
+<text x="700.1" y="433.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.38 s</text>
+<text x="460.0" y="455.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">C++</text>
+<path d="M538.0,445.0 h202.7 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-202.7 z" fill="#3d3a4a"/>
+<text x="750.7" y="455.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.83 s</text>
+<text x="460.0" y="477.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">OCaml</text>
+<path d="M538.0,467.0 h218.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-218.0 z" fill="#3d3a4a"/>
+<text x="766.0" y="477.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.97 s</text>
+<text x="460.0" y="499.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Haskell</text>
+<path d="M538.0,489.0 h240.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-240.0 z" fill="#3d3a4a"/>
+<text x="788.0" y="499.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">2.16 s</text>
+<text x="36.0" y="544.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" font-weight="600" fill="#8FC6F6" text-anchor="start">fannkuch-redux</text>
+<text x="420.0" y="544.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="end">1.06× faster than next best</text>
+<line x1="114.0" y1="556" x2="114.0" y2="692" stroke="#262626" stroke-width="1"/>
+<text x="36.0" y="573.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="600" fill="#E6E1FF" text-anchor="start">Ante</text>
+<path d="M114.0,563.0 h154.1 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-154.1 z" fill="#FF4D6D"/>
+<text x="278.1" y="573.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#E6E1FF" text-anchor="start">32.96 s</text>
+<text x="36.0" y="595.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Zig</text>
+<path d="M114.0,585.0 h166.1 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-166.1 z" fill="#3d3a4a"/>
+<text x="290.1" y="595.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">35.46 s</text>
+<text x="36.0" y="617.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Rust</text>
+<path d="M114.0,607.0 h163.4 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-163.4 z" fill="#3d3a4a"/>
+<text x="287.4" y="617.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">34.90 s</text>
+<text x="36.0" y="639.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">C++</text>
+<path d="M114.0,629.0 h187.2 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-187.2 z" fill="#3d3a4a"/>
+<text x="311.2" y="639.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">39.86 s</text>
+<text x="36.0" y="661.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">OCaml</text>
+<path d="M114.0,651.0 h240.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-240.0 z" fill="#3d3a4a"/>
+<text x="364.0" y="661.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">50.86 s</text>
+<text x="36.0" y="683.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Haskell</text>
+<path d="M114.0,673.0 h229.5 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-229.5 z" fill="#3d3a4a"/>
+<text x="353.5" y="683.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">48.67 s</text>
+<text x="460.0" y="544.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" font-weight="600" fill="#8FC6F6" text-anchor="start">binary-trees</text>
+<text x="844.0" y="544.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5a5a5a" text-anchor="end">3.9× slower than best</text>
+<line x1="538.0" y1="556" x2="538.0" y2="692" stroke="#262626" stroke-width="1"/>
+<text x="460.0" y="573.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="600" fill="#E6E1FF" text-anchor="start">Ante</text>
+<path d="M538.0,563.0 h240.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-240.0 z" fill="#FF4D6D"/>
+<text x="788.0" y="573.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#E6E1FF" text-anchor="start">16.15 s</text>
+<text x="460.0" y="595.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Zig</text>
+<path d="M538.0,585.0 h185.3 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-185.3 z" fill="#3d3a4a"/>
+<text x="733.3" y="595.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">12.53 s</text>
+<text x="460.0" y="617.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Rust</text>
+<path d="M538.0,607.0 h210.5 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-210.5 z" fill="#3d3a4a"/>
+<text x="758.5" y="617.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">14.20 s</text>
+<text x="460.0" y="639.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">C++</text>
+<path d="M538.0,629.0 h234.1 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-234.1 z" fill="#3d3a4a"/>
+<text x="782.1" y="639.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">15.77 s</text>
+<text x="460.0" y="661.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">OCaml</text>
+<path d="M538.0,651.0 h64.1 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-64.1 z" fill="#3d3a4a"/>
+<text x="612.1" y="661.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">4.51 s</text>
+<text x="460.0" y="683.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Haskell</text>
+<path d="M538.0,673.0 h58.4 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-58.4 z" fill="#3d3a4a"/>
+<text x="606.4" y="683.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">4.13 s</text>
+<text x="36.0" y="728.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" font-weight="600" fill="#8FC6F6" text-anchor="start">k-nucleotide</text>
+<text x="420.0" y="728.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="end">1.82× faster than next best</text>
+<line x1="114.0" y1="740" x2="114.0" y2="876" stroke="#262626" stroke-width="1"/>
+<text x="36.0" y="757.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="600" fill="#E6E1FF" text-anchor="start">Ante</text>
+<path d="M114.0,747.0 h0.8 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-0.8 z" fill="#FF4D6D"/>
+<text x="124.8" y="757.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#E6E1FF" text-anchor="start">753 ms</text>
+<text x="36.0" y="779.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Zig</text>
+<path d="M114.0,769.0 h4.8 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-4.8 z" fill="#3d3a4a"/>
+<text x="128.8" y="779.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.38 s</text>
+<text x="36.0" y="801.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Rust</text>
+<path d="M114.0,791.0 h7.8 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-7.8 z" fill="#3d3a4a"/>
+<text x="131.8" y="801.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.84 s</text>
+<text x="36.0" y="823.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">C++</text>
+<path d="M114.0,813.0 h4.8 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-4.8 z" fill="#3d3a4a"/>
+<text x="128.8" y="823.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.37 s</text>
+<text x="36.0" y="845.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">OCaml</text>
+<path d="M114.0,835.0 h25.7 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-25.7 z" fill="#3d3a4a"/>
+<text x="149.7" y="845.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">4.64 s</text>
+<text x="36.0" y="867.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Haskell</text>
+<path d="M114.0,857.0 h240.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-240.0 z" fill="#3d3a4a"/>
+<text x="364.0" y="867.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">38.10 s</text>
+<text x="460.0" y="728.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" font-weight="600" fill="#8FC6F6" text-anchor="start">iterator-pipeline</text>
+<text x="844.0" y="728.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="end">tied with fastest</text>
+<line x1="538.0" y1="740" x2="538.0" y2="876" stroke="#262626" stroke-width="1"/>
+<text x="460.0" y="757.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="600" fill="#E6E1FF" text-anchor="start">Ante</text>
+<path d="M538.0,747.0 h6.1 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-6.1 z" fill="#FF4D6D"/>
+<text x="554.1" y="757.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#E6E1FF" text-anchor="start">255 ms</text>
+<text x="460.0" y="779.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Zig</text>
+<path d="M538.0,769.0 h6.1 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-6.1 z" fill="#3d3a4a"/>
+<text x="554.1" y="779.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">256 ms</text>
+<text x="460.0" y="801.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Rust</text>
+<path d="M538.0,791.0 h6.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-6.0 z" fill="#3d3a4a"/>
+<text x="554.0" y="801.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">254 ms</text>
+<text x="460.0" y="823.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">C++</text>
+<path d="M538.0,813.0 h48.2 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-48.2 z" fill="#3d3a4a"/>
+<text x="596.2" y="823.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.32 s</text>
+<text x="460.0" y="845.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">OCaml</text>
+<path d="M538.0,835.0 h240.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-240.0 z" fill="#3d3a4a"/>
+<text x="788.0" y="845.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">6.18 s</text>
+<text x="460.0" y="867.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Haskell</text>
+<path d="M538.0,857.0 h54.4 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-54.4 z" fill="#3d3a4a"/>
+<text x="602.4" y="867.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.48 s</text>
+<text x="36.0" y="912.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5a5a5a" text-anchor="start">Apple M1 Pro, macOS · hyperfine, 3–5 runs · Benchmarks Game algorithms except iterator-pipeline</text>
+<text x="36.0" y="928.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5a5a5a" text-anchor="start">Ante --release -O 3 · rustc 1.90 -C opt-level=3 · clang++ 21 -O3 · zig 0.17.1 ReleaseFast · OCaml 5.4 flambda -O3 · GHC 9.10 -O2</text>
+<text x="36.0" y="944.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5a5a5a" text-anchor="start">binary-trees: OCaml and Haskell share each tree&#x27;s leaves, allocating about half as many nodes as the others</text>
+<text x="36.0" y="960.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5a5a5a" text-anchor="start">k-nucleotide: Rust keeps its default SipHash hasher; Haskell uses an IntMap since no hash map ships with GHC</text>
+<text x="36.0" y="976.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5a5a5a" text-anchor="start">iterator-pipeline: each language&#x27;s iterator combinators, except Zig, which has none and uses a plain loop</text>
+</svg>
