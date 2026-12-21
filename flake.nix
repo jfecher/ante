@@ -79,6 +79,7 @@
                   ./src
                   ./ante-ls
                   ./ante-capi
+                  ./ante-wasm
                   ./Cargo.toml
                   ./Cargo.lock
                   ./build.rs
@@ -91,6 +92,7 @@
                   ./src
                   ./ante-ls
                   ./ante-capi
+                  ./ante-wasm
                   ./tests
                   ./examples
                   ./Cargo.toml
