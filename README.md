@@ -7,11 +7,9 @@
 Ante is a low-level functional language with:
 - **Effect handlers** used to implement exceptions, stream, async, and more as normal libraries
 - **Traits** which are ordinary structs of functions with a shared environment
-- **Trait impls** which are normal values of a trait type
 - **No global coherence** for easier extensibility, and local opt-in coherence where it matters via impl types
-- **Ownership and borrowing** for efficiency
+- **Ownership and borrowing** for efficiency, and **shared types** for opting out of it for simpler code
 - **Safe, shared mutability** for fewer borrowing errors (although immutability is preferred)
-- **Shared types** for opting out of borrowing errors when you want things to just work
 - And more!
 
 See the [website](https://antelang.org) or [language tour](https://antelang.org/docs/language/)
