@@ -41,8 +41,18 @@ extra_tests () =
     assert <| try (do reduce (iota 5) (+)) is Some 10
     assert <| try (do reduce (iota 0) (+)) is None
 
-    // map2: truncates to shorter input
+    // map2
     assert (map2 (iota 3) (iota 5) (+) |> joined == 1000204)
+
+    naturals () =
+        var i = 0usz
+        while true do
+            println "pull ${i}"
+            emit i
+            i += 1
+
+    assert (iota 2 |> map2 naturals (+) |> joined == 10002)
+    assert (zip naturals (iota 1) |> map second |> joined == 100)
 
     // zip
     zip (iota 3) (iota 4)
@@ -98,6 +108,10 @@ extra_tests () =
 // 2, 8
 // 3, 12
 // 4, 16
+// pull 0
+// pull 1
+// pull 0
+// pull 1
 // 0, 0
 // 1, 1
 // 2, 2

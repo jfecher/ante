@@ -1,10 +1,9 @@
-import Std.Collections.Vec
 import Std.Mem.forget
 
 /// Emit a single item of type `a`. Another name for this is `Yield`.
 #pub
 effect Emit a =
-    emit: fn a -> Unit
+    once emit: fn a -> Unit
 
 /// Common control-flow effects for looping
 /// - break: ends the loop early
@@ -180,19 +179,37 @@ reduce (stream: s) {Stream s a e} (f: fn a a [env] -> a can e) {Drop env e}: a c
     | Some value -> value
     | None -> fail ()
 
+/// Private helper for map2 to store a suspended stream
+type Pulled a env (e: effect) =
+    | Done
+    | More (Maybe a) (once fn Unit [env] -> Pulled a env e can e)
+
+impl drop_pulled {Drop a d} {Drop env d}: Drop (Pulled a env e) d with
+    drop _ = ()
+
 /// Given `a1, a2, .., aN` and `b1, b2, .., bN`, emit `f a1 b1, f a2 b2, .., f aN bN`.
 /// If the two input streams are not the same length, the length of the resulting stream
 /// will be the shorter of the two.
 #pub
-map2 (stream1: s1) (stream2: s2) {Stream s1 a e1} {Stream s2 b e2} {Copy a} {Copy b} (f: fn a b [env] -> c can e3) {Drop env e3} = move fn () ->
-    // TODO: Old impl was broken, rewrite again to remove collecting to Vec
-    v1 = Vec.of stream1
-    v2 = Vec.of stream2
-    n = if v1.len < v2.len then v1.len else v2.len
-    for i in 0 .. n do
-        a = (get_unchecked v1 i).*
-        b = (get_unchecked v2 i).*
-        emit (f a b)
+map2 (stream1: s1) (stream2: s2) {Stream s1 a e1} {Stream s2 b e2} {Drop a d} {Drop b d} (f: fn a b [env] -> c can e3) {Drop env e3} = move fn () ->
+    var rest = move handle
+            // Suspend before the first element is pulled
+            emit None
+            iter stream2 fn b -> emit (Some b)
+            Done
+        | emit b -> More b resume
+
+    handle Stream.stream stream1
+    | emit a ->
+        match rest
+        | Done -> rest := Done
+        | More _ next ->
+            match next ()
+            | More (Some b) next ->
+                rest := More None next
+                emit (f a b)
+                resume ()
+            | _ -> rest := Done
 
 /// Emit numbers from 0 to `n`, end-exclusive
 #pub
@@ -204,7 +221,7 @@ iota n = move fn () ->
 /// The length of the resulting stream will be the length of the shorter
 /// of the two streams given.
 #pub
-zip stream1 stream2 {sa: Stream s1 a e1} {sb: Stream s2 b e2} {Copy a} {Copy b} =
+zip stream1 stream2 {sa: Stream s1 a e1} {sb: Stream s2 b e2} {Drop a d} {Drop b d} =
     map2 stream1 stream2 {sa} {sb} (,)
 
 /// Apply the function `f` to all elements of the given stream,

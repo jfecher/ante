@@ -100,11 +100,11 @@ struct Specialization {
 }
 
 /// Returns the row generics of each definition. These are the generics which its own types splice
-/// evidence into, along with the row generics of any generic definition it refers to without
-/// instantiating, since such a definition shares its generics.
+/// evidence into, along with those it passes on as the row generics of a definition it refers to.
+/// A generic definition referred to without instantiating shares all of its generics.
 fn row_generics(program: &Program) -> FxHashMap<DefinitionId, Vec<u32>> {
     let mut generics: FxHashMap<DefinitionId, FxHashSet<u32>> = FxHashMap::default();
-    let mut referrers: FxHashMap<DefinitionId, Vec<DefinitionId>> = FxHashMap::default();
+    let mut referrers: FxHashMap<DefinitionId, Vec<(DefinitionId, Option<&[Type]>)>> = FxHashMap::default();
 
     for (id, definition) in &program.definitions {
         let mut own = FxHashSet::default();
@@ -120,12 +120,16 @@ fn row_generics(program: &Program) -> FxHashMap<DefinitionId, Vec<u32>> {
             continue;
         }
         for expr in definition.reachable_exprs() {
-            definition.exprs[expr].for_each_value(|value| {
+            let expr = &definition.exprs[expr];
+            if let Expr::Let { value: Prim::Instantiate(referenced, bindings), .. } = expr {
+                referrers.entry(*referenced).or_default().push((*id, Some(bindings.as_slice())));
+            }
+            expr.for_each_value(|value| {
                 if let Value::Definition(referenced) = value
                     && referenced != id
                     && program.is_generic(*referenced)
                 {
-                    referrers.entry(*referenced).or_default().push(*id);
+                    referrers.entry(*referenced).or_default().push((*id, None));
                 }
             });
         }
@@ -133,10 +137,19 @@ fn row_generics(program: &Program) -> FxHashMap<DefinitionId, Vec<u32>> {
 
     let mut grown: Vec<DefinitionId> = referrers.keys().copied().collect();
     while let Some(referenced) = grown.pop() {
-        for id in referrers.get(&referenced).into_iter().flatten() {
-            let [Some(own), Some(inherited)] = generics.get_disjoint_mut([id, &referenced]) else { unreachable!() };
+        let Some(rows) = generics.get(&referenced) else { continue };
+        let rows: Vec<u32> = rows.iter().copied().collect();
+        for (id, bindings) in referrers.get(&referenced).into_iter().flatten() {
+            let own = generics.get_mut(id).expect("every definition has its own generics");
             let count = own.len();
-            own.extend(inherited.iter().copied());
+            match bindings {
+                // Any evidence in a binding was already found among the types of the referrer
+                Some(bindings) => own.extend(rows.iter().filter_map(|row| match bindings[*row as usize].kind() {
+                    TypeKind::Generic(generic) => Some(generic.0),
+                    _ => None,
+                })),
+                None => own.extend(rows.iter().copied()),
+            }
             if own.len() != count {
                 grown.push(*id);
             }

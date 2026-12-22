@@ -20,6 +20,7 @@ use crate::{
     type_inference::{
         CurrentFunction, ImplState, Locateable, TypeChecker, Variance,
         errors::TypeErrorKind,
+        free_variables::BranchResume,
         get_type::{get_partial_type, implicit_result_omitted_type_args, try_get_generalized_type},
         kinds::Kind,
         places::{Mutability, Place},
@@ -1709,8 +1710,11 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         self.open_handle_rows.pop();
         self.propagate_effects(&combined, handle.expression);
         self.item.resume_sites.insert(handle.expression, (resume_places_end, combined));
-        // Only the resume of a once operation is a value which could go anywhere
-        if handle.cases.iter().any(|(pattern, _)| self.resume_kind(pattern.function) == cst::ResumeKind::Once) {
+        // Only a resume used as a value could go anywhere
+        let is_value = |(pattern, branch): &(cst::HandlePattern, ExprId)| {
+            self.handler_branch_resume_use(pattern.resume_name, *branch).0 == BranchResume::Value
+        };
+        if handle.cases.iter().any(is_value) {
             let branches = mapvec(&handle.cases, |(_, branch)| *branch);
             self.item.resume_value_handles.insert(handle.expression, branches);
         }

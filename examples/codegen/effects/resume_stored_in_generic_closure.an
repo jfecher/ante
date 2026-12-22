@@ -1,0 +1,29 @@
+// This used to panic without optimizations.
+import Std.Mem.ref_to_ptr
+
+effect Pause =
+    once pause: fn Unit -> Unit
+
+take (slot: mut (Maybe t)): Maybe t can Mutate 'slot =
+    old = deref slot
+    ptr_store (ref_to_ptr slot) None
+    old
+
+paused (f: fn Unit [env] -> Unit can e) {Drop env e} = move fn () ->
+    var rest = None
+    handle
+        pause ()
+        f ()
+    | pause () -> rest := Some resume
+
+    match take (mut rest)
+    | Some continue_ -> continue_ ()
+    | None -> ()
+
+main () =
+    run = paused fn () -> println "resumed"
+    run ()
+
+// args: --delete-binary --no-color
+// expected stdout:
+// resumed
