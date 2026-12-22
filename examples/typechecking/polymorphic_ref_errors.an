@@ -34,7 +34,8 @@ main () =
 // expected stderr:
 // examples/typechecking/polymorphic_ref_errors.an:5:5
 // 4 | set_poly (r: ref 'p I32): Unit =
-// 5 |     r.* := 1	// error: Cannot assign to r, declare it with var to make it mutable
+//   |     // error: Cannot assign through a value of type ref 'p I32, a mut reference is required
+// 5 |     r.* := 1
 //   |     ^
 // 
 // examples/typechecking/polymorphic_ref_errors.an:8:38
@@ -51,12 +52,14 @@ main () =
 // 
 // examples/typechecking/polymorphic_ref_errors.an:23:5
 // 22 |     rx = ref x
-// 23 |     rx.* := 3	// error: Cannot assign to rx, declare it with var to make it mutable
+//    |     // error: Cannot assign through a value of type ref 'x _, a mut reference is required
+// 23 |     rx.* := 3
 //    |     ^^
 // 
 // examples/typechecking/polymorphic_ref_errors.an:27:5
 // 26 |     either = if true then ref x else ref y
-// 27 |     either.* := 4	// error: Cannot assign to either, declare it with var to make it mutable
+//    |     // error: Cannot assign through a value of type ref '(x, y) _, a mut reference is required
+// 27 |     either.* := 4
 //    |     ^^^^^^
 // 
 // examples/typechecking/polymorphic_ref_errors.an:30:14

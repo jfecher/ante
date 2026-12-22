@@ -1,0 +1,112 @@
+import Std.C.malloc, free
+import Std.Mem.ptr_store, deref_ptr
+
+type Name = id: U64
+
+type Pair =
+    count: U64
+    name: Name
+
+type Counts = count: U64
+
+type Outer = counts: Counts
+
+type Holder =
+    counts: Array 2 Counts
+    ptr: Ptr Counts
+    index: Usz
+
+trait Indexer t =
+    index_of: fn t -> Usz
+
+impl at (index: Usz): Indexer I32 with
+    index_of _ = index
+
+impl drop_name: Drop Name pure with drop _ = ()
+impl drop_pair: Drop Pair pure with drop _ = ()
+impl drop_outer: Drop Outer pure with drop _ = ()
+impl drop_holder: Drop Holder pure with drop _ = ()
+impl copy_counts: Copy Counts with (.*) = deref
+
+// Accessing a field of a reference gives a reference, so an outer `ref` refers to that reference
+through_ref (var r: ref Pair): U64 =
+    p: ref (ref Name) = ref r.name
+    (deref p).id
+
+through_ref_param (r: ref Pair): U64 =
+    p = ref r.name
+    p.id
+
+// `Copy` fields aren't copied out either
+copy_field (r: mut Pair): Unit can Mutate 'r =
+    p: mut (mut U64) = mut r.count
+    p.*.* := 99
+
+nested_copy_field (r: mut Outer): Unit can Mutate 'r =
+    p = mut r.counts.count
+    p.*.* := 50
+
+through_ptr (var d: Ptr Pair): U64 =
+    p: ref (Ptr U64) = ref d.count
+    deref_ptr (deref p)
+
+index_ptr_field (var d: Ptr Pair): U64 =
+    d.count.[0usz] := 7
+    d.count.[0usz].*
+
+// The collection of an index isn't copied out under `mut` or in an assignment target
+index_collection (r: mut Holder) =
+    p = mut r.counts.[0usz].count
+    p.*.* := 9
+    r.counts.[1usz].count += 1
+
+// Only the collection is a place, the index is still copied out
+index_argument (r: mut Holder) =
+    r.ptr.[r.index].count := 5
+
+method_index (r: mut Holder) (d: ref Indexer I32) =
+    r.ptr.[d.index_of 3i32].count := 6
+
+main () =
+    var pair = Pair 1 (Name 2)
+    println (through_ref (ref pair))
+    println (through_ref_param (ref pair))
+    copy_field (mut pair)
+    println pair.count
+
+    var outer = Outer (Counts 3)
+    nested_copy_field (mut outer)
+    println outer.counts.count
+
+    d: Ptr Pair = malloc 16
+    ptr_store d (Pair 5 (Name 6))
+    println (through_ptr d)
+    println (index_ptr_field d)
+    free d
+
+    ptr: Ptr Counts = malloc 16
+    ptr_store ptr (Counts 0)
+    ptr_store (offset ptr 1) (Counts 0)
+    var holder = Holder [Counts 1, Counts 2] ptr 1
+    index_collection (mut holder)
+    println holder.counts.[0usz].count
+    println holder.counts.[1usz].count
+    index_argument (mut holder)
+    println ptr.[1usz].count
+    first = at 0
+    method_index (mut holder) (ref first)
+    println ptr.[0usz].count
+    free ptr
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 2
+// 2
+// 99
+// 50
+// 5
+// 7
+// 9
+// 3
+// 5
+// 6

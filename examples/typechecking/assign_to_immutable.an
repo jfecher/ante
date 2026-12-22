@@ -36,7 +36,7 @@ main () =
 // 
 // examples/typechecking/assign_to_immutable.an:11:5
 // 10 | non_lvalue () =
-//    |     // error: Cannot assign to lvalue, declare it as a mutable variable first with var
+//    |     // error: Cannot assign to a temporary value, declare it as a mutable variable first with var
 // 11 |     [1, 2] := [3, 4]
 //    |     ^^^^^^
 // 

@@ -35,6 +35,8 @@ enum ExprPosition {
     Value,
     /// The function of a call
     Callee,
+    /// The operand of an explicit `ref` or `mut`, or an assignment target
+    Referenced,
 }
 
 impl<'local, 'inner> TypeChecker<'local, 'inner> {
@@ -191,7 +193,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             Expr::Do(_) => unreachable!("Expr::Do should be desugared during GetItem"),
             Expr::TypeAnnotation(type_annotation) => {
                 let annotation = self.from_cst_type(&type_annotation.rhs, true);
-                self.check_expr(type_annotation.lhs, &annotation, TypeErrorKind::TypeAnnotationMismatch);
+                let actual = self.infer_expr_at(type_annotation.lhs, &annotation, position);
+                self.check_inferred(&actual, &annotation, type_annotation.lhs, TypeErrorKind::TypeAnnotationMismatch);
                 annotation
             },
             Expr::Handle(handle) => self.infer_handle(handle, expected),
@@ -839,7 +842,9 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 // TODO: Remove hack for Extract/Insert
                 _ if index_method.is_some() && index <= 1 => {
                     let hint = self.next_type_variable();
-                    self.infer_expr(arg.expr, &hint)
+                    let collection = index == 0 && position == ExprPosition::Referenced;
+                    let position = if collection { position } else { ExprPosition::Value };
+                    self.infer_expr_at(arg.expr, &hint, position)
                 },
                 _ => self.infer_expr(arg.expr, &expected_arg_type.typ),
             };
@@ -879,7 +884,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         // TODO: Take another stab at cleaning up these call rules, but this took much iteration.
         // A function returned to be called immediately, e.g. `(make_fn ()) x`, never needs a wider
         // effect row since it is given the evidence for its own effects by the outer call.
-        let widen_row = position == ExprPosition::Value;
+        let widen_row = position != ExprPosition::Callee;
         let result =
             self.coerce_with(&actual_return_type, expected, call_expr, None, TypeErrorKind::CallReturn, widen_row);
 
@@ -1205,7 +1210,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         &mut self, member_access: &cst::MemberAccess, expected: &Type, expr: ExprId, position: ExprPosition,
     ) -> Type {
         let hint = self.next_type_variable();
-        let struct_type = self.infer_expr(member_access.object, &hint);
+        let object_position = if position == ExprPosition::Referenced { position } else { ExprPosition::Value };
+        let struct_type = self.infer_expr_at(member_access.object, &hint, object_position);
         self.request_temporary_impls(member_access.object, false);
         self.poke_type_with_implicits(&struct_type);
         let member = member_access.member;
@@ -1232,7 +1238,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             // used as a value is wrapped in a lambda calling it: `fn p.. -> dictionary.method p..`
             let dictionary = struct_type.reference_or_pointer_element(&self.bindings).unwrap_or(&struct_type);
             let trait_application = dictionary.trait_application(&self.bindings, self.compiler);
-            if !self.inferring_assignment_lhs
+            if position != ExprPosition::Referenced
                 && let Some((trait_, arguments)) = trait_application
                 && trait_.is_method(field_index as usize, self.compiler)
             {
@@ -1243,13 +1249,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 }
                 return match position {
                     ExprPosition::Callee => method,
-                    ExprPosition::Value => self.wrap_trait_method(expr, method, expected),
+                    _ => self.wrap_trait_method(expr, method, expected),
                 };
             }
 
             // Accessing a field through a reference or pointer never moves it
-            let indirect = struct_type.reference_element(&self.bindings).is_some()
-                || struct_type.pointer_element(&self.bindings).is_some();
+            let indirect = struct_type.reference_or_pointer_element(&self.bindings).is_some();
 
             // Moving a field out of its owner leaves the owner to drop the rest
             if !indirect {
@@ -1257,7 +1262,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             }
 
             // Copy the field if the expected is not a reference and the field is Copy
-            if !self.inferring_assignment_lhs
+            if position != ExprPosition::Referenced
                 && expected.reference_element(&self.bindings).is_none()
                 && let Some((_, inner_field_type)) = field.reference_element(&self.bindings)
                 && self.type_is_copy(&inner_field_type, expr.locate(self))
@@ -1433,7 +1438,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             _ => self.next_type_variable(),
         };
 
-        let element = self.infer_expr(reference.rhs, &element_hint);
+        let position = if reference.implicit { ExprPosition::Value } else { ExprPosition::Referenced };
+        let element = self.infer_expr_at(reference.rhs, &element_hint, position);
         if reference.implicit && element.reference_element(&self.bindings).is_some() {
             return element;
         }
@@ -1767,9 +1773,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
     fn infer_assignment(&mut self, assignment: &cst::Assignment) -> Type {
         let lhs_hint = self.next_type_variable();
-        let was_inferring_lhs = std::mem::replace(&mut self.inferring_assignment_lhs, true);
-        let mut lhs_type = self.infer_expr(assignment.lhs, &lhs_hint);
-        self.inferring_assignment_lhs = was_inferring_lhs;
+        let mut lhs_type = self.infer_expr_at(assignment.lhs, &lhs_hint, ExprPosition::Referenced);
 
         let lhs_is_var = self.assigned_var(assignment.lhs).is_some();
         if !lhs_is_var && let Err(diagnostic) = self.check_lhs_mutable(assignment.lhs, true) {
@@ -1917,13 +1921,15 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         self.classify_place(expr).filter(|_| !self.place_is_indirect(expr))?.local()
     }
 
-    /// A place is mutable if any of these hold:
-    /// - it is declared with `var`
-    /// - the local's type is a mutable reference
-    /// - it is a deref of a mutable place
-    /// - it is a field access `l.r` where `l` is a mutable place
-    fn check_lhs_mutable(&self, lhs: ExprId, lvalue: bool) -> Result<(), Diagnostic> {
-        match &self.current_extended_context()[lhs] {
+    /// An assignment target must be a `var`, a field of one, or reached through a `mut` reference
+    fn check_lhs_mutable(&mut self, lhs: ExprId, top: bool) -> Result<(), Diagnostic> {
+        let expr = self.resolved_expr(lhs);
+        if !matches!(expr.as_ref(), Expr::Variable(_))
+            && let Some(result) = self.check_assign_through(lhs)
+        {
+            return result;
+        }
+        match expr.as_ref() {
             Expr::Variable(path) => {
                 let path_id = *path;
                 match self.path_origin(path_id) {
@@ -1951,12 +1957,13 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                     None => Ok(()),
                 }
             },
-            Expr::TypeAnnotation(ta) => self.check_lhs_mutable(ta.lhs, lvalue),
+            Expr::TypeAnnotation(ta) => self.check_lhs_mutable(ta.lhs, top),
             Expr::MemberAccess(access) => {
-                if let Some(result) = self.check_assign_through(lhs) {
-                    return result;
-                }
                 let object = access.object;
+                if let Some(typ) = self.pointer_field_type(lhs, object) {
+                    let location = self.current_extended_context().expr_location(lhs);
+                    return Err(Diagnostic::AssignThroughPointer { typ, location });
+                }
                 if let Some(typ) = self.expr_types.get(&object)
                     && self.is_mutable_indirection(typ)
                 {
@@ -1964,26 +1971,39 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 }
                 self.check_lhs_mutable(object, false)
             },
-            Expr::Call(call) => {
-                if let Some(result) = self.check_assign_through(lhs) {
-                    return result;
-                }
-                // Otherwise assume this is `a.* :=` and check the object being dereferenced.
-                // TODO: Make this check more rigorous
-                if let Some(obj) = call.arguments.first() {
-                    self.check_lhs_mutable(obj.expr, false)
-                } else {
-                    let location = self.current_extended_context().expr_location(lhs);
-                    Err(Diagnostic::AssignToImmutable { name: None, location })
+            // `r.* := value` assigns through `r`
+            Expr::Call(call) if top && self.is_dereference(lhs) => {
+                let operand = self.dereferenced_operand(call.arguments[0].expr);
+                match self.expr_types.get(&operand) {
+                    Some(typ) if !self.is_mutable_indirection(typ) => {
+                        let typ = self.type_to_string(typ);
+                        let location = self.current_extended_context().expr_location(operand);
+                        Err(Diagnostic::AssignThroughImmutableReference { typ, location })
+                    },
+                    _ => Ok(()),
                 }
             },
-            // TODO: We could have a different variant for lvalues instead of reusing ExprIds
-            _ if lvalue => {
+            _ => {
                 let location = self.current_extended_context().expr_location(lhs);
                 Err(Diagnostic::AssignToImmutable { name: None, location })
             },
-            _ => Ok(()),
         }
+    }
+
+    /// The operand of a dereference as written, without the `ref` inferred for it
+    fn dereferenced_operand(&self, operand: ExprId) -> ExprId {
+        match self.current_extended_context().extended_expr(operand) {
+            Some(Expr::Reference(reference)) => reference.rhs,
+            _ => operand,
+        }
+    }
+
+    /// The type of `access` if it is a pointer to a field reached through `object`
+    fn pointer_field_type(&self, access: ExprId, object: ExprId) -> Option<String> {
+        self.expr_types.get(&object)?.reference_or_pointer_element(&self.bindings)?;
+        let typ = self.expr_types.get(&access)?;
+        typ.pointer_element(&self.bindings)?;
+        Some(self.type_to_string(typ))
     }
 
     /// `None` if `lhs` is not a reference, otherwise whether it may be assigned through

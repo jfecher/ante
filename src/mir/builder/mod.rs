@@ -2496,7 +2496,14 @@ where
             },
             cst::Expr::Call(call) => LhsKind::DerefCall(call.arguments[0].expr),
             cst::Expr::TypeAnnotation(ta) => LhsKind::Annotation(ta.lhs),
-            cst::Expr::MemberAccess(ma) => LhsKind::FieldAccess(ma.object, expr),
+            cst::Expr::MemberAccess(ma) => {
+                let object_type = &self.types.result.maps.expr_types[&ma.object];
+                // A pointer to a field of a reference or pointer has no slot of its own
+                match object_type.reference_or_pointer_element(&self.types.bindings) {
+                    Some(_) => LhsKind::Other,
+                    None => LhsKind::FieldAccess(ma.object, expr),
+                }
+            },
             _ => LhsKind::Other,
         }
     }
@@ -2539,12 +2546,9 @@ where
                 let index = self.context().member_access_index(field_expr).unwrap_or(u32::MAX);
 
                 let struct_type = self.types.result.maps.expr_types[&object_expr].follow(&self.types.bindings);
-                let (struct_ptr, struct_type) = if let Some(inner) = self.shared_mut_inner_layout_of(struct_type) {
-                    (struct_ptr, inner)
-                } else {
-                    let element = struct_type.reference_or_pointer_element(&self.types.bindings).unwrap_or(struct_type);
-                    let (element, struct_ptr) = self.innermost_referent(element.clone(), struct_ptr);
-                    self.field_access_target(&element, struct_ptr)
+                let (struct_ptr, struct_type) = match self.shared_mut_inner_layout_of(struct_type) {
+                    Some(inner) => (struct_ptr, inner),
+                    None => self.field_access_target(struct_type, struct_ptr),
                 };
                 self.field_pointer(struct_ptr, &struct_type, index)
             },
