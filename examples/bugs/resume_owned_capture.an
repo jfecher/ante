@@ -1,0 +1,60 @@
+// None of these errors are reported yet
+import Std.Collections.Vec
+
+effect Yield =
+    once yield: fn Unit -> Unit
+
+type Kept k =
+   | Done I32
+   | Later (once fn Unit [k] -> Kept k)
+
+finish (kept: Kept k): I32 =
+    match kept
+    | Done x -> x
+    | Later k -> finish (k ())
+
+// The body owns r, so the resume holds a reference into the Vec
+start (r: ref Vec I32) =
+    move handle
+        first = get_unchecked r 0
+        yield ()
+        Kept.Done first.*
+    | yield () -> Kept.Later resume
+
+// error: mutated while kept still holds its resume
+mutates_after (): I32 can Panic =
+    var v = Vec.of [1, 2, 3]
+    kept = start v
+    push v 4
+    finish kept
+
+// error: moved while kept still holds its resume
+moves_after (): I32 can Panic =
+    v = Vec.of [1, 2, 3]
+    kept = start v
+    consume v
+    finish kept
+
+// error: the resume would outlive v
+outlives () =
+    v = Vec.of [1, 2, 3]
+    start v
+
+// error: the same with a local reference
+local_reference (): I32 can Panic =
+    var v = Vec.of [1, 2, 3]
+    r = ref v
+    kept = move handle
+            first = get_unchecked r 0
+            yield ()
+            Kept.Done first.*
+        | yield () -> Kept.Later resume
+    push v 4
+    finish kept
+
+consume (_v: Vec I32): Unit = ()
+
+main () = ()
+
+// args: --check --no-color
+// expected exit status: 0
