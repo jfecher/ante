@@ -4,46 +4,29 @@
 
 ---
 
-Ante is a low-level functional language for exploring safe, shared mutability, effect
-handlers, and other fun features. Here's a quick taste:
+Ante is a low-level functional language with:
+- **Effect handlers** used to implement exceptions, stream, async, and more as normal libraries
+- **Traits** which are ordinary structs of functions with a shared environment
+- **No global coherence** for easier extensibility, and local opt-in coherence where it matters via impl types
+- **Ownership and borrowing** for efficiency, and **shared types** for opting out of it for simpler code
+- **Safe, shared mutability** for fewer borrowing errors (although immutability is preferred)
+- And more!
 
-```scala
-foo (x: mut Bar) (y: ref a) {Clone a}: a can Fail =
-    // The `Fail` effect above lets us call `fail`
-    if not valid x then fail ()
-
-    // Safe, aliasable, borrowed mutable references
-    baz x x
-
-    // Traits via implicits (no more forced newtype wrappers)
-    clone y
-```
-
-Ante is built upon a core of ownership and borrowing rules similar to rust but aims to
-be as readable as possible by encouraging high-level approaches that can be optimized with
-low-level details later on.
-
-See the [website](https://antelang.org), [language tour](https://antelang.org/docs/language/),
-and [roadmap](https://antelang.org/docs/roadmap) for more information.
+See the [website](https://antelang.org) or [language tour](https://antelang.org/docs/language/)
+for more information, or try it out on the [online playground](https://antelang.org/playground/)
 
 ---
 
-### Contributing
+### Performance
 
-The compiler is still in a rather early state so any contributors are greatly welcome.
-Feel free to contribute to either any known issues/improvements or any standard library
-additions you think may be useful.
+Ante's performance is generally better than other languages with effect handlers, and
+roughly on par with C++, Rust, and Zig. Just look at the benchmarks:
 
-Each file in the codebase is prefixed with a module comment explaining the purpose of
-the file and any algorithms used. `src/main.rs` is a good place to start reading.
+<a href="assets/effect-handlers.svg"><img src="assets/effect-handlers.svg" alt="Effect handler benchmark run times for Ante, Effekt, OCaml, libmpeff and Koka"></a>
 
-Make sure any PRs pass the tests in the `examples` directory. These tests have commands
-in them which the [goldentests](https://github.com/jfecher/golden-tests) library uses
-to run the ante compiler and check its output for each file against the expected output
-contained within comments of that file. Run them with `cargo test --test goldentests`.
+<a href="assets/languages.svg"><img src="assets/languages.svg" alt="Benchmark run times for Ante, Rust, C++, Zig, OCaml and Haskell"></a>
 
-[**Good first issues**](https://github.com/jfecher/ante/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
-to contribute to
+Each of the benchmarks are of idiomatic code examples rather than micro-optimized code.
 
 ---
 

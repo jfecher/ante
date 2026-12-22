@@ -1,5 +1,16 @@
 Contributors welcome!
 
+Feel free to contribute to either any known issues/improvements or any standard library
+additions you think may be useful.
+
+Each file in the codebase is prefixed with a module comment explaining the purpose of
+the file and any algorithms used. `src/main.rs` is a good place to start reading.
+
+Make sure any PRs pass the tests in the `examples` directory. These tests have commands
+in them which the [goldentests](https://github.com/jfecher/golden-tests) library uses
+to run the ante compiler and check its output for each file against the expected output
+contained within comments of that file. Run them with `cargo test --test goldentests`.
+
 General guidelines:
 - Look for the [good first issue tag](https://github.com/jfecher/ante/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22good%20first%20issue%22) for issues which require minimal compiler-specific knowledge
 - Feel free to break up issues into smaller issues as long as it leaves the compiler in a consistent state
