@@ -1,8 +1,9 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    fxindexmap::FxIndexMap,
     incremental::{self, DbHandle, GetImplicitKey, GetItem, Resolve, VisibleDefinitions, VisibleImplicits},
     name_resolution::Origin,
     parser::{
@@ -34,7 +35,7 @@ use crate::{
 #[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Implicits {
     /// Maps each implicit, e.g. `Add` to its impls.
-    known_ability_to_impls: BTreeMap<TopLevelId, ImplicitImpls>,
+    known_ability_to_impls: FxIndexMap<TopLevelId, ImplicitImpls>,
 
     /// Maps any implicit that does not have a known type to its impls.
     /// We have to check these for every impl which makes these much more expensive.
@@ -47,7 +48,7 @@ type Implicit = (Name, TopLevelName);
 struct ImplicitImpls {
     /// Maps the first argument of this impl to the set of impls that may
     /// apply to that argument.
-    type_to_impls: BTreeMap<TypeKey, Vec<Implicit>>,
+    type_to_impls: FxIndexMap<TypeKey, Vec<Implicit>>,
 
     /// Any impls for generic types. These will need to be checked against
     /// all argument types even if an impl in `type_to_impls` matches.
@@ -63,7 +64,7 @@ struct ImplicitImpls {
 /// be checked against every argument type.
 ///
 /// TODO: [Origin] makes this enum too large
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TypeKey {
     Primitive(PrimitiveType),
     UserDefined(Origin),
@@ -130,6 +131,10 @@ pub fn visible_implicits_impl(context: &VisibleImplicits, db: &DbHandle) -> Arc<
     }
 
     incremental::exit_query();
+    // Return sorted keys to prevent combinatorial memory explosion
+    for impls in implicits.known_ability_to_impls.values_mut() {
+        impls.type_to_impls.sort_keys();
+    }
     Arc::new(implicits)
 }
 

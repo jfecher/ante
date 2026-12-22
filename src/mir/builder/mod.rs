@@ -3,9 +3,9 @@
 //! Each definition is first built as basic blocks, which are natural to build while walking the
 //! syntax tree since a block can be jumped to before it is filled in. Once an item is finished, its
 //! blocks are turned into nested continuations.
-use crate::mir::TypeKind;
+use crate::{fxindexmap::FxIndexMap, mir::TypeKind};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     sync::{Arc, LazyLock},
 };
 
@@ -2604,7 +2604,7 @@ where
         mut lower_field: impl FnMut(&mut Self, NameId, ExprId, u32) -> Value,
     ) -> Vec<Value> {
         // We must be careful here so that we can still produce Mir even if type-checking failed
-        let no_order = BTreeMap::new();
+        let no_order = FxIndexMap::default();
         let field_order = self.context().constructor_field_order(expr).unwrap_or(&no_order);
 
         // Side-effects are executed in source order but the type must

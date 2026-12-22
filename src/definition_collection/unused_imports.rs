@@ -1,7 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use crate::{
     diagnostics::Diagnostic,
+    fxindexmap::FxIndexMap,
     incremental::{
         self, CheckImports, DbHandle, ExportedDefinitions, ExportedTypes, ModuleFile, Parse, Resolve, TypeCheck,
         VisibleDefinitions,
@@ -66,7 +67,7 @@ fn origin_item(origin: Origin) -> Option<TopLevelId> {
 
 fn check_import(
     import: &Import, used_items: &BTreeSet<TopLevelId>, used_modules: &BTreeSet<Name>,
-    visible_modules: &BTreeMap<Name, SourceFileId>, db: &DbHandle,
+    visible_modules: &FxIndexMap<Name, SourceFileId>, db: &DbHandle,
 ) {
     // Imports from an ambiguous module already have an error
     let file = match get_module(&import.crate_name, &import.module_path, db) {

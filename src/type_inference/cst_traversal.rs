@@ -1,7 +1,8 @@
-use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
+use std::{borrow::Cow, sync::Arc};
 
 use crate::{
     diagnostics::{Diagnostic, NameKind, UnimplementedItem},
+    fxindexmap::FxIndexMap,
     incremental::{ExportedDefinitions, GetItem, GetItemRaw, GetType, RawItem, Resolve},
     iterator_extensions::mapvec,
     lexer::token::Token,
@@ -486,9 +487,9 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
     /// Map each field index of the constructor pattern `id` to its declared field name.
     /// Returns an empty map for non-struct types.
-    fn field_names_by_index(&mut self, id: PatternId) -> BTreeMap<u32, cst::Name> {
+    fn field_names_by_index(&mut self, id: PatternId) -> FxIndexMap<u32, cst::Name> {
         let Some(typ) = self.pattern_types.get(&id).cloned() else {
-            return BTreeMap::default();
+            return FxIndexMap::default();
         };
         self.get_field_types(&typ, None).into_iter().map(|(name, (_, index))| (index, name)).collect()
     }
@@ -1463,7 +1464,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
         // Map each field name to its index in the type's declaration order.
         // This is used when lowering to Mir when structs are converted into tuples.
-        let mut field_order = BTreeMap::new();
+        let mut field_order = FxIndexMap::default();
         let field_types = match impl_ {
             Some(_) => self.impl_member_types(&typ),
             None => self.get_field_types(&typ, None),

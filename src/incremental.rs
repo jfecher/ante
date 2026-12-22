@@ -23,6 +23,7 @@ use crate::{
     },
     diagnostics::{Diagnostic, Location, check_all, check_file},
     find_files::CrateGraph,
+    fxindexmap::FxIndexMap,
     name_resolution::{
         self, ResolutionResult,
         namespace::{CrateId, SourceFileId},
@@ -158,11 +159,11 @@ pub fn println(msg: std::fmt::Arguments) {
     println!("{:02?}: {spaces}- {msg}", std::thread::current().id());
 }
 
-#[derive(PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceFile {
     pub path: Arc<PathBuf>,
     pub contents: String,
-    pub submodules: BTreeMap<String, ModuleFile>,
+    pub submodules: FxIndexMap<String, ModuleFile>,
 }
 
 /// The module a module path refers to. Since the first letter of a file name is case-insensitive,
@@ -202,7 +203,7 @@ impl ModuleFile {
 
 impl SourceFile {
     pub fn new(path: Arc<PathBuf>, contents: String) -> SourceFile {
-        SourceFile { path, contents, submodules: BTreeMap::new() }
+        SourceFile { path, contents, submodules: FxIndexMap::default() }
     }
 }
 
@@ -214,7 +215,7 @@ define_input!(100, SourceFileId -> Arc<SourceFile>, DbStorage);
 /// The submodules of a given file module
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Submodules(pub SourceFileId);
-define_intermediate!(150, Submodules -> Arc<BTreeMap<String, ModuleFile>>, DbStorage, |context, db| {
+define_intermediate!(150, Submodules -> Arc<FxIndexMap<String, ModuleFile>>, DbStorage, |context, db| {
     enter_query();
     println(format_args!("Getting submodules of {:?}", context.0));
     let submodules = Arc::new(context.0.get(db).submodules.clone());
@@ -247,11 +248,11 @@ pub struct Crate {
     ///
     /// The path buf these are keyed on does not include the `src` directory.
     /// For example, a module `MyCrate.Foo.Bar` could correspond to the path `foo/bar.an`.
-    source_files: BTreeMap<Arc<PathBuf>, SourceFileId>,
+    source_files: FxIndexMap<Arc<PathBuf>, SourceFileId>,
 
     /// The entries of `source_files` grouped by their capitalized module path.
     /// E.g. `foo/bar.an` and `Foo/bar.an` are both under `Foo/Bar.an`.
-    modules: BTreeMap<PathBuf, ModuleCandidates>,
+    modules: FxIndexMap<PathBuf, ModuleCandidates>,
 
     /// Native libraries to link against, from this crate's `ante.toml` `link-lib` field.
     pub link_libs: Vec<String>,
@@ -266,8 +267,8 @@ impl Crate {
             name: capitalize_string(&name),
             path,
             dependencies: Vec::new(),
-            source_files: BTreeMap::new(),
-            modules: BTreeMap::new(),
+            source_files: FxIndexMap::default(),
+            modules: FxIndexMap::default(),
             link_libs: Vec::new(),
             link_search_paths: Vec::new(),
         }
@@ -292,8 +293,12 @@ impl Crate {
     }
 
     /// All source files within this crate, keyed by their path relative to the crate's `src` directory
-    pub fn source_files(&self) -> &BTreeMap<Arc<PathBuf>, SourceFileId> {
+    pub fn source_files(&self) -> &FxIndexMap<Arc<PathBuf>, SourceFileId> {
         &self.source_files
+    }
+
+    pub fn sort_source_files(&mut self) {
+        self.source_files.sort_keys();
     }
 
     /// Each module that can be imported without ambiguity, along with its module path
@@ -339,11 +344,11 @@ define_intermediate!(400, assume_changed Parse -> Arc<ParseResult>, DbStorage, p
 pub struct VisibleDefinitions(pub SourceFileId);
 define_intermediate!(500, VisibleDefinitions -> Arc<VisibleDefinitionsResult>, DbStorage, definition_collection::visible_definitions_impl);
 
-#[derive(Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VisibleDefinitionsResult {
     pub definitions: Definitions,
-    pub type_members: BTreeMap<TopLevelId, Definitions>,
-    pub imported_modules: BTreeMap<Name, SourceFileId>,
+    pub type_members: FxIndexMap<TopLevelId, Definitions>,
+    pub imported_modules: FxIndexMap<Name, SourceFileId>,
 }
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
@@ -356,7 +361,7 @@ define_intermediate!(600, VisibleTypes -> Arc<TypeDefinitions>, DbStorage, defin
 /// Maps each variant name visible in a file to its variant, or `None` if several share the name.
 #[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VisibleVariants(pub SourceFileId);
-define_intermediate!(650, VisibleVariants -> Arc<BTreeMap<Name, Option<TopLevelName>>>, DbStorage, definition_collection::visible_variants_impl);
+define_intermediate!(650, VisibleVariants -> Arc<FxIndexMap<Name, Option<TopLevelName>>>, DbStorage, definition_collection::visible_variants_impl);
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 /// Returns any global implicits visible to the given item in the context.
@@ -380,14 +385,14 @@ define_intermediate!(710, GetImplicitKey -> ImplicitKey, DbStorage, implicit_key
 /// as well as the local id of that name within the top-level item. This NameId is important
 /// to distinguish multiple names defined by the same top-level item. For example, `a, b = 1, 2`
 /// defines both `a` and `b`. Similarly, an ability may define multiple methods, etc.
-pub type Definitions = BTreeMap<Name, TopLevelName>;
+pub type Definitions = FxIndexMap<Name, TopLevelName>;
 
 /// Maps type names to their TopLevelName.
-pub type TypeDefinitions = BTreeMap<Name, TopLevelName>;
+pub type TypeDefinitions = FxIndexMap<Name, TopLevelName>;
 
 /// A map from each top-level type or trait in a file to its variants or members.
 /// A type without any may not be in the map.
-pub type TypeMembers = BTreeMap<TopLevelId, Definitions>;
+pub type TypeMembers = FxIndexMap<TopLevelId, Definitions>;
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 /// Collect all definitions in a file (unfiltered by export list). This is used so a file can

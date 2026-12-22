@@ -2,16 +2,14 @@
 //! during type-inference. This is most notably used when compiling match expressions
 //! where intermediate variables are created to simplify the decision tree structure.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    ops::Index,
-};
+use std::{collections::BTreeSet, ops::Index};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     diagnostics::Location,
+    fxindexmap::FxIndexMap,
     name_resolution::{Origin, ResolutionResult},
     parser::{
         cst::{Expr, Name, Path, Pattern},
@@ -30,11 +28,11 @@ pub struct ExtendedTopLevelContext {
 
     /// The TypeChecker may insert new variables into the code, most commonly
     /// during match compilation where each step is broken into a new variable.
-    name_origins: BTreeMap<NameId, Origin>,
+    name_origins: FxIndexMap<NameId, Origin>,
 
     /// The TypeChecker also resolves any paths with Origin::TypeResolution to
     /// a more specific origin (a union variant) if possible.
-    path_origins: BTreeMap<PathId, Origin>,
+    path_origins: FxIndexMap<PathId, Origin>,
 
     more_exprs: FxHashMap<ExprId, Expr>,
     more_patterns: FxHashMap<PatternId, Pattern>,
@@ -52,12 +50,12 @@ pub struct ExtendedTopLevelContext {
     /// The extra ExprId in the resulting pair refers to an extra Definition
     /// expression created by type-checking meant to be executed before the decision tree is.
     /// The final code should resemble `{ match_var = ...; decision_tree }`
-    decision_trees: BTreeMap<ExprId, (ExprId, DecisionTree)>,
+    decision_trees: FxIndexMap<ExprId, (ExprId, DecisionTree)>,
 
     /// Each member access expression translates to a tuple access in Mir
     /// so the type checker records which field index into the type the member
     /// access refers to to avoid later passes having to repeat this work.
-    member_access_indices: BTreeMap<ExprId, u32>,
+    member_access_indices: FxIndexMap<ExprId, u32>,
 
     /// For each constructor expression, we remember which order its type expects
     /// the fields to be packed into, regardless of the order the fields were given
@@ -65,7 +63,7 @@ pub struct ExtendedTopLevelContext {
     ///
     /// This maps expression to a map from each field name in the Constructor
     /// expresssion to the field's expected index in its type.
-    constructor_field_orders: BTreeMap<ExprId, BTreeMap<NameId, u32>>,
+    constructor_field_orders: FxIndexMap<ExprId, FxIndexMap<NameId, u32>>,
 
     /// Maps each [PathId] that has been instantiated during type inference to
     /// it's non-generic type before instantiation, along with the instantiation bindings that were
@@ -454,11 +452,11 @@ impl ExtendedTopLevelContext {
         self.member_access_indices.get(&expr).copied()
     }
 
-    pub(crate) fn push_constructor_field_order(&mut self, id: ExprId, field_order: BTreeMap<NameId, u32>) {
+    pub(crate) fn push_constructor_field_order(&mut self, id: ExprId, field_order: FxIndexMap<NameId, u32>) {
         self.constructor_field_orders.insert(id, field_order);
     }
 
-    pub fn constructor_field_order(&self, id: ExprId) -> Option<&BTreeMap<NameId, u32>> {
+    pub fn constructor_field_order(&self, id: ExprId) -> Option<&FxIndexMap<NameId, u32>> {
         self.constructor_field_orders.get(&id)
     }
 

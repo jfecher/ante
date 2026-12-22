@@ -2,16 +2,14 @@
 //!
 //! This entire file is adapted from https://github.com/yorickpeterse/pattern-matching-in-rust/tree/main/jacobs2021
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeSet, sync::Arc};
 
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     diagnostics::{Diagnostic, Location},
+    fxindexmap::FxIndexMap,
     incremental::{GetItem, GetItemRaw},
     iterator_extensions::{join_arc_str, map_btree, mapvec, opt_mapvec, try_mapvec},
     name_resolution::Origin,
@@ -33,7 +31,7 @@ struct MatchCompiler<'tc, 'local, 'db> {
     has_missing_cases: bool,
 
     /// This is a BTreeMap for deterministic iteration later on
-    unreachable_cases: BTreeMap<RowBody, Location>,
+    unreachable_cases: FxIndexMap<RowBody, Location>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -310,7 +308,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let variant_index = constructor.variant_index();
 
         // TODO: Make this more lightweight for the fast case
-        let mut matcher = MatchCompiler { checker: self, has_missing_cases: false, unreachable_cases: BTreeMap::new() };
+        let mut matcher =
+            MatchCompiler { checker: self, has_missing_cases: false, unreachable_cases: FxIndexMap::default() };
         let all = matcher.all_constructors(&constructor, location);
         let cases: BTreeSet<_> = all
             .iter()
@@ -457,7 +456,7 @@ impl<'tc, 'local, 'db> MatchCompiler<'tc, 'local, 'db> {
 
             return Ok(match row.guard {
                 None => {
-                    self.unreachable_cases.remove(&row.original_body);
+                    self.unreachable_cases.shift_remove(&row.original_body);
                     DecisionTree::Success(row.body)
                 },
                 Some(condition) => {
@@ -592,7 +591,7 @@ impl<'tc, 'local, 'db> MatchCompiler<'tc, 'local, 'db> {
             None => {
                 // Prevent irrelevant unreachable pattern errors
                 for row in rows {
-                    self.unreachable_cases.remove(&row.original_body);
+                    self.unreachable_cases.shift_remove(&row.original_body);
                 }
                 Ok(DecisionTree::Failure { missing_case: true })
             },
@@ -706,7 +705,7 @@ impl<'tc, 'local, 'db> MatchCompiler<'tc, 'local, 'db> {
                     // Type-checking should reject any other pattern shape at this position.
                     _ => {
                         // Prevent an irrelevant unreachable pattern warning
-                        self.unreachable_cases.remove(&row.original_body);
+                        self.unreachable_cases.shift_remove(&row.original_body);
                         continue;
                     },
                 };

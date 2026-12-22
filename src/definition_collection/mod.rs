@@ -1,11 +1,12 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use crate::{
     diagnostics::{Diagnostic, Location},
+    fxindexmap::FxIndexMap,
     incremental::{
         self, AllDefinitions, AllTypes, DbHandle, Definitions, ExportedDefinitions, ExportedTypes, GetCrateGraph,
         GetImports, IsImplicitItem, LocalExportedDefinitions, LocalExportedTypes, ModuleFile, Parse, Submodules,
@@ -257,10 +258,10 @@ fn resolve_submodule_imports(import: &Import, visible: &mut VisibleDefinitionsRe
     }
 }
 
-pub fn visible_variants_impl(context: &VisibleVariants, db: &DbHandle) -> Arc<BTreeMap<Name, Option<TopLevelName>>> {
+pub fn visible_variants_impl(context: &VisibleVariants, db: &DbHandle) -> Arc<FxIndexMap<Name, Option<TopLevelName>>> {
     incremental::enter_query();
     let visible = VisibleDefinitions(context.0).get(db);
-    let mut variants = BTreeMap::new();
+    let mut variants = FxIndexMap::default();
     let mut add = |members: &Definitions| {
         for (name, variant) in members {
             let entry = variants.entry(name.clone()).or_insert(Some(*variant));
@@ -434,7 +435,7 @@ fn pub_items(parse: &ParseResult) -> HashSet<TopLevelId> {
 
 impl ExportSet<'_> {
     /// The items of `local` which are marked `#pub` or named in the `export` clause
-    fn filter(&self, local: &BTreeMap<Name, TopLevelName>) -> BTreeMap<Name, TopLevelName> {
+    fn filter(&self, local: &FxIndexMap<Name, TopLevelName>) -> FxIndexMap<Name, TopLevelName> {
         let exported = |(name, item): &(&Name, &TopLevelName)| {
             self.names.contains(name) || self.pub_items.contains(&item.top_level_item)
         };
@@ -531,7 +532,7 @@ pub fn all_definitions_impl(context: &AllDefinitions, db: &DbHandle) -> Arc<Visi
     Arc::new(VisibleDefinitionsResult {
         definitions: declarer.definitions,
         type_members: declarer.type_members,
-        imported_modules: BTreeMap::new(),
+        imported_modules: FxIndexMap::default(),
     })
 }
 
@@ -561,13 +562,13 @@ pub fn local_exported_definitions_impl(
             .iter()
             .filter(|(name, _)| export_set.pub_items.contains(type_id) || qualified.contains(&(*type_id, *name)))
             .map(|(k, v)| (k.clone(), *v))
-            .collect::<BTreeMap<_, _>>();
+            .collect::<FxIndexMap<_, _>>();
         (*type_id, filtered)
     });
     let type_members = members.filter(|(_, members)| !members.is_empty()).collect();
 
     incremental::exit_query();
-    Arc::new(VisibleDefinitionsResult { definitions, type_members, imported_modules: BTreeMap::new() })
+    Arc::new(VisibleDefinitionsResult { definitions, type_members, imported_modules: FxIndexMap::default() })
 }
 
 /// Collect the definitions this file exports, which are those it defines and exports
@@ -603,7 +604,7 @@ fn reexported_names(parse: &ParseResult) -> impl Iterator<Item = &Name> {
 
 /// Add the imported item each name in this file's `export` clause refers to, unless the file defines it itself
 fn add_reexports(
-    db: &DbHandle, file: SourceFileId, parse: &ParseResult, exports: &mut BTreeMap<Name, TopLevelName>,
+    db: &DbHandle, file: SourceFileId, parse: &ParseResult, exports: &mut FxIndexMap<Name, TopLevelName>,
     namespace: Namespace,
 ) {
     for name in reexported_names(parse) {

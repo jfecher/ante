@@ -1,7 +1,6 @@
 use std::{
     borrow::Cow,
     cell::{Cell, OnceCell, RefCell},
-    collections::BTreeMap,
     rc::Rc,
     sync::Arc,
 };
@@ -13,11 +12,12 @@ use smallbitvec::SmallBitVec;
 
 use crate::{
     diagnostics::{Diagnostic, Location},
+    fxindexmap::FxIndexMap,
     incremental::{
         self, AllDefinitions, DbHandle, Definitions, ExportedDefinitions, ExportedTypes, GetItem, Resolve,
         TargetPointerSize, TypeCheck, TypeCheckSCC,
     },
-    iterator_extensions::{map_btree, mapvec},
+    iterator_extensions::{map, mapvec},
     lexer::token::{Integer, IntegerKind},
     name_resolution::{
         Origin, ResolutionResult,
@@ -143,7 +143,7 @@ enum OnceCoercion {
 /// the SCC for a particular TopLevelId
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TypeCheckSCCResult {
-    pub items: BTreeMap<TopLevelId, Shared<IndividualTypeCheckResult>>,
+    pub items: FxIndexMap<TopLevelId, Shared<IndividualTypeCheckResult>>,
     pub bindings: Shared<TypeBindings>,
 }
 
@@ -2111,7 +2111,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// `generics`. Unannotated parameters default to [Kind::Type].
     pub(crate) fn local_kinds_from_generics(generics: &cst::Generics) -> LocalKinds {
         use crate::type_inference::{kinds::Kind, types::kind_from_annotation};
-        map_btree(generics, |g| (g.name, g.kind.map(kind_from_annotation).unwrap_or(Kind::Type)))
+        map(generics, |g| (g.name, g.kind.map(kind_from_annotation).unwrap_or(Kind::Type)))
     }
 
     /// Like [from_cst_type], but threads the caller's `local_kinds` map so that kinds inferred
@@ -2182,7 +2182,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// Returns an empty map if unsuccessful.
     ///
     /// The map maps from the field name to a pair of (field type, field index).
-    fn get_field_types(&mut self, typ: &Type, generic_args: Option<&[Type]>) -> BTreeMap<Name, (Type, u32)> {
+    fn get_field_types(&mut self, typ: &Type, generic_args: Option<&[Type]>) -> FxIndexMap<Name, (Type, u32)> {
         self.get_field_types_and_method_generics(typ, generic_args, &mut None)
     }
 
@@ -2192,7 +2192,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// method rather than by the dictionary's type.
     fn get_field_types_and_method_generics(
         &mut self, typ: &Type, generic_args: Option<&[Type]>, method_generics: &mut Option<Vec<Type>>,
-    ) -> BTreeMap<Name, (Type, u32)> {
+    ) -> FxIndexMap<Name, (Type, u32)> {
         match self.follow_type(typ) {
             Type::Application(constructor, arguments) => {
                 // TODO: Error if `generic_args` is non-empty
@@ -2256,14 +2256,14 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                     *method_generics = arguments;
                     return fields.into_iter().enumerate().map(|(i, (name, typ))| (name, (typ, i as u32))).collect();
                 }
-                BTreeMap::default()
+                FxIndexMap::default()
             },
-            _ => BTreeMap::default(),
+            _ => FxIndexMap::default(),
         }
     }
 
     /// The types of the members of the trait dictionary `typ`, applied to any supplied generics.
-    fn impl_member_types(&mut self, typ: &Type) -> BTreeMap<Name, (Type, u32)> {
+    fn impl_member_types(&mut self, typ: &Type) -> FxIndexMap<Name, (Type, u32)> {
         if let Type::Application(constructor, arguments) = self.follow_type(typ)
             && let Type::UserDefined(Origin::TopLevelDefinition(name)) = self.follow_type(constructor)
             && let Some(arguments) = self.with_method_generics(*name, arguments, true)

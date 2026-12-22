@@ -4,10 +4,9 @@ use inc_complete::DbGet;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
-use std::collections::BTreeMap;
-
 use crate::{
     diagnostics::{Diagnostic, Location},
+    fxindexmap::FxIndexMap,
     incremental::{DbHandle, GetItem, Resolve},
     iterator_extensions::mapvec,
     lexer::token::{FloatKind, IntegerKind},
@@ -34,7 +33,7 @@ use crate::{
 
 /// Tracks the kind of each local type variable encountered while lowering a
 /// `cst::Type` into a `Type`
-pub(crate) type LocalKinds = BTreeMap<NameId, Kind>;
+pub(crate) type LocalKinds = FxIndexMap<NameId, Kind>;
 
 pub(crate) fn kind_from_annotation(kind: KindAnnotation) -> Kind {
     match kind {
