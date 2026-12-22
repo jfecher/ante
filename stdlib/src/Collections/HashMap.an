@@ -37,7 +37,7 @@ type MapEntry 'm 'slot k v h =
 #pub
 len (m: ref HashMap k v): Usz = m.len
 
-/// Returns true if this HashMap is empty. Equivalent to `map.len () == 0`
+/// Returns true if this HashMap is empty. Equivalent to `len map == 0`
 #pub
 is_empty (m: ref HashMap k v): Bool = m.len == 0
 

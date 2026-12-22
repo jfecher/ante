@@ -212,7 +212,7 @@ dedup (v: mut Vec t) {Eq t e} {Copy t}: Unit can e, Mutate 'v =
     v.len := write
 
 /// Shrink the vector to at most `new_len` elements, dropping any tail.
-/// Does nothing if `new_len >= v.len`.
+/// Does nothing if `new_len >= len v`.
 #pub
 truncate (v: mut Vec t) (new_len: Usz) {Drop t e}: Unit can e, Mutate 'v =
     if new_len >= v.len then return ()

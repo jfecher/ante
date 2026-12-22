@@ -1,4 +1,4 @@
-show (x: String) = puts (Std.C.String x.data)
+show (x: String) = puts (Std.C.String x.characters)
 
 main () =
     _ = match Maybe.Some (Maybe.Some 3)

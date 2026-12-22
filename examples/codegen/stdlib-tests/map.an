@@ -165,7 +165,7 @@ test_churn () =
         if i == 5000 then capacity := m.capacity
         assert <| remove m i is Some _
         assert <| insert m (i + 2000) i is None
-        assert <| (m.len + m.tombstones) * 2 <= m.capacity
+        assert <| (len m + m.tombstones) * 2 <= m.capacity
     assert <| len m == 2000
     assert <| m.capacity == capacity
     assert <| (get m 19999u64 ~> try) is None

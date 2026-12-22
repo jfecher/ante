@@ -41,7 +41,7 @@ extend (heap: mut MaxHeap t) (stream: s) {Stream s t e}: Unit can Panic, e, Muta
     iter stream (push heap _)
 
 #pub
-is_empty (heap: ref MaxHeap t): Bool = heap.data.len == 0
+is_empty (heap: ref MaxHeap t): Bool = len heap == 0
 
 #pub
 len (heap: ref MaxHeap t): Usz = heap.data.len
@@ -70,7 +70,7 @@ sift_up (heap: mut MaxHeap t) (start: Usz): Unit can Mutate 'heap =
             return ()
 
 sift_down (heap: mut MaxHeap t) (start: Usz): Unit can Mutate 'heap =
-    n = heap.data.len
+    n = len heap
     var i = start
     while true do
         left = 2 * i + 1
@@ -87,13 +87,13 @@ sift_down (heap: mut MaxHeap t) (start: Usz): Unit can Mutate 'heap =
 #pub
 push (heap: mut MaxHeap t) (elem: t): Unit can Panic, Mutate 'heap =
     Vec.push heap.data elem
-    sift_up heap (heap.data.len - 1)
+    sift_up heap (len heap - 1)
 
 /// Remove and return the greatest element in O(log n) time.
 /// Returns None if the heap is empty.
 #pub
 pop (heap: mut MaxHeap t): Maybe t can Mutate 'heap =
-    n = heap.data.len
+    n = len heap
     if n == 0 then return None
     swap_elements heap 0 (n - 1)
     result = Vec.pop heap.data
@@ -103,7 +103,7 @@ pop (heap: mut MaxHeap t): Maybe t can Mutate 'heap =
 /// A reference to the greatest element. Fails if the heap is empty.
 #pub
 peek (heap: ref MaxHeap t): ref t can Fail =
-    if heap.data.len == 0 then fail ()
+    if is_empty heap then fail ()
     element heap 0
 
 /// Remove and drop every element

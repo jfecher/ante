@@ -1,9 +1,12 @@
 import Std.Mem.transmute, deref_ptr
 import Std.Stream.any
+import Std.String.len
+
 /// A C string is a pointer to a null-terminated character array.
 /// This is meant to be used qualified as `C.String`
 #pub
 type String = ptr: Ptr Char
+
 #pub
 impl copy_cstring: Copy String with (.*) = deref
 
@@ -13,14 +16,14 @@ impl copy_cstring: Copy String with (.*) = deref
 /// This will Fail if the string already contains any '\0' bytes.
 #pub
 from_string (s: Std.Prelude.String): String can Fail =
-    length = Usz s.length
+    length = len s
 
-    has_null_terminator = length > 0 and s.data.[length - 1] == '\0'
+    has_null_terminator = length > 0 and s.characters.[length - 1] == '\0'
     content_length = if has_null_terminator then length - 1 else length
-    fail_if (any (0..content_length) fn i -> s.data.[i] == '\0')
+    fail_if (any (0..content_length) fn i -> s.characters.[i] == '\0')
         
     buffer: Ptr Char = malloc (content_length + 1)
-    memcpy buffer s.data length
+    memcpy buffer s.characters length
     if not has_null_terminator then
         ptr_store (offset buffer length) '\0'
         

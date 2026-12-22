@@ -1,4 +1,4 @@
-import Std.IO.create_dir, create_dir_all
+import Std.IO.create_dir, create_dir_all, read_file
 import Std.IO.File.module, impl, write
 import Std.C
 import Std.Mem.null
@@ -11,7 +11,7 @@ make_temp_dir (): String can Fs, Panic =
     panic_on_fail do
 
     template = "/tmp/ante_io_test_XXXXXX" ++ "\0"
-    dir = mkdtemp (C.String template.data)
+    dir = mkdtemp (C.String template.characters)
     if dir.ptr == null () then panic "mkdtemp failed to create a temporary directory"
     String.from_c_string dir
 
@@ -77,7 +77,7 @@ main () =
 
     // TODO: Add function to remove directories
     remove_dir = "rm -rf " ++ dir ++ "\0"
-    _ = system (C.String remove_dir.data)
+    _ = system (C.String remove_dir.characters)
 
 // args: --delete-binary --no-color
 // expected stdout:

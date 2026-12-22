@@ -76,7 +76,7 @@ type Data mode t =
     // been made since a claim was made. If it has not increased, then no new
     // ArcSeq has been made, and ArcSeq can mutably push even when shared.
     state: MaybeAtomic U64 mode
-    len: MaybeAtomic U32 mode // furthest length written
+    written: MaybeAtomic U32 mode // furthest length written
     collapsing: MaybeAtomic U32 mode
     claimed: MaybeAtomic U32 mode
     pinned: MaybeAtomic U32 mode
@@ -138,7 +138,7 @@ new_data (cap: U32): Ptr (Data mode t) =
     data: Ptr (Data mode t) = malloc size
     d = ptr_to_ref data
     d.state.value := 1
-    d.len.value := 0
+    d.written.value := 0
     d.collapsing.value := no_parents
     d.claimed.value := 0
     d.pinned.value := 0
@@ -147,8 +147,13 @@ new_data (cap: U32): Ptr (Data mode t) =
     d.parent := null ()
     data
 
+/// The number of elements currently in this Seq
 #pub
-len (seq: ref Seq a): U32 = seq.len
+len (seq: ref Seq a mode): Usz = Usz seq.len
+
+/// True if this Seq has no elements
+#pub
+is_empty (seq: ref Seq a mode): Bool = seq.len == 0
 
 /// Push an element to this sequence, returning a new sequence.
 #pub
@@ -161,9 +166,9 @@ push (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
 
     if not is_shared (MkType: Type mode) then
         // fast case: just insert the new element.
-        if seq.len < d.cap and seq.len == d.len.value then
+        if seq.len < d.cap and seq.len == d.written.value then
             array_insert seq.data.elements (Usz seq.len) elem
-            d.len.value := new_len
+            d.written.value := new_len
             seq.len := new_len
             return seq
 
@@ -176,13 +181,13 @@ push (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
     state = load_acquire d.state
     alone = rc_of state == 1
     if seq.len < d.cap then
-        if (alone or (state < saturated and load_acquire d.claimed == clones_of state and load_acquire d.pinned == seq.claim_start)) and seq.len == load_acquire d.len then
+        if (alone or (state < saturated and load_acquire d.claimed == clones_of state and load_acquire d.pinned == seq.claim_start)) and seq.len == load_acquire d.written then
             array_insert seq.data.elements (Usz seq.len) elem
-            store_release d.len new_len
+            store_release d.written new_len
             seq.len := new_len
             return seq
 
-        if not alone and compare_and_swap_acq_rel d.len seq.len new_len == seq.len then
+        if not alone and compare_and_swap_acq_rel d.written seq.len new_len == seq.len then
             array_insert seq.data.elements (Usz seq.len) elem
             store_release d.pinned seq.len
             seq.claim_start := seq.len
@@ -200,14 +205,14 @@ push_over_popped (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
     array_insert seq.data.elements (Usz seq.len) elem
     seq.len += 1
     d = ptr_to_ref seq.data
-    d.len.value := seq.len
+    d.written.value := seq.len
     seq
 
 truncate (data: Ptr (Data mode t)) (len: U32) {Drop t e}: Unit can e =
     d = ptr_to_ref data
-    for i in (max len d.fork_point).* .. d.len.value do
+    for i in (max len d.fork_point).* .. d.written.value do
         drop (deref_ptr (offset data.elements (Usz i)))
-    d.len.value := len
+    d.written.value := len
 
 push_exclusive (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
     d = ptr_to_ref seq.data
@@ -215,10 +220,10 @@ push_exclusive (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
     // If this is cloned then popped, the popped elements will not be dropped.
     // If the alias is then dropped, we will own elements past the length of this seq,
     // and thus need to drop them here before writing over any.
-    if seq.len < d.len.value then
-        for i in (max seq.len d.fork_point).* .. d.len.value do
+    if seq.len < d.written.value then
+        for i in (max seq.len d.fork_point).* .. d.written.value do
             drop (deref_ptr (offset seq.data.elements (Usz i)))
-        d.len.value := seq.len
+        d.written.value := seq.len
         d.pinned.value := 0
         if d.fork_point > seq.len then
             d.fork_point := seq.len
@@ -237,20 +242,20 @@ push_exclusive (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
     array_insert seq.data.elements (Usz seq.len) elem
     seq.len += 1
     d = ptr_to_ref seq.data
-    d.len.value := seq.len
+    d.written.value := seq.len
     seq
 
 push_fork (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
     collapse_parents seq.data
 
     buffer = new_data (max (seq.len * 2) 1)
-    memcpy buffer.elements seq.data.elements (Usz seq.len * size_of (MkType: Type t))
+    memcpy buffer.elements seq.data.elements (len seq * size_of (MkType: Type t))
     array_insert buffer.elements (Usz seq.len) elem
 
     b = ptr_to_ref buffer
-    b.len.value := seq.len + 1
+    b.written.value := seq.len + 1
 
-    if seq.len == 0 then
+    if is_empty seq then
         release seq.data
     else
         b.fork_point := seq.len
@@ -267,8 +272,8 @@ push_fork (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
 /// Returns the popped element if this seq was non-empty.
 #pub
 pop (var seq: Seq t mode) {Copy t}: Seq t mode, Maybe t =
-    if seq.len != 0 then
-        elem = get_copied seq (seq.len - 1)
+    if not is_empty seq then
+        elem = get_copied seq (len seq - 1)
         seq.len -= 1
         seq, elem
     else
@@ -278,28 +283,28 @@ pop (var seq: Seq t mode) {Copy t}: Seq t mode, Maybe t =
 /// does not require a `Copy` constraint
 #pub
 remove_last (var seq: Seq t mode): Seq t mode =
-    if seq.len != 0 then
+    if not is_empty seq then
         seq.len -= 1
     seq
 
 /// Retrieve the element at the given index and copy it.
 // TODO: This can probably be removed since ante changed its shared-ref semantics
 #pub
-get_copied (seq: ref Seq t mode) (index: U32) {Copy t}: Maybe t =
+get_copied (seq: ref Seq t mode) (index: Usz) {Copy t}: Maybe t =
     match get seq index
     | Some x -> Some x.*
     | None -> None
 
 /// Retrieve the element at the given index
 #pub
-get (seq: imm Seq t mode) (index: U32): Maybe (imm! t) =
-    if index < seq.len then
-        elem = offset seq.data.elements (Usz index)
+get (seq: imm Seq t mode) (index: Usz): Maybe (imm! t) =
+    if index < len seq then
+        elem = offset seq.data.elements index
         Some (ptr_to_ref elem)
     else None
 
 #pub
-impl extract_seq: Extract (ref 's Seq t mode) U32 (ref (imm 's!) t) Panic with
+impl extract_seq: Extract (ref 's Seq t mode) Usz (imm 's! t) Panic with
     (.[]) seq index =
         match get seq index
         | Some elem -> elem
@@ -352,7 +357,7 @@ impl drop_seq {Drop t e}: Drop (Seq t mode) e with
 
 claim_returnable (data: Ptr (Data mode t)) (claim_start: U32) (len: U32): Bool =
     d = ptr_to_ref data
-    if len == load_acquire d.len then
+    if len == load_acquire d.written then
         state = load_acquire d.state
         if rc_of state != 1 and state < saturated and load_acquire d.claimed == clones_of state and load_acquire d.pinned == claim_start then
             store_release d.claimed (wrapping_sub (clones_of state) 1)
@@ -375,7 +380,7 @@ collapse_parents (child_ptr: Ptr (Data mode t)) {Drop t e}: Unit can e =
         if rc_of (load_acquire parent.state) != 1 then break
 
         // Drop parent's private tail, otherwise it'd be leaked
-        for i in (max child.fork_point parent.fork_point).* .. parent.len.value do
+        for i in (max child.fork_point parent.fork_point).* .. parent.written.value do
             drop (deref_ptr (offset parent_ptr.elements (Usz i)))
 
         child.fork_point := (min child.fork_point parent.fork_point).*
@@ -392,7 +397,7 @@ release (var data: Ptr (Data mode t)) {Drop t e}: Unit can e =
         cur = ptr_to_ref data
         if rc_of (fetch_sub_acq_rel cur.state 1) != 1 then break
 
-        for i in cur.fork_point .. cur.len.value do
+        for i in cur.fork_point .. cur.written.value do
             drop (deref_ptr (offset data.elements (Usz i)))
 
         parent = cur.parent
@@ -402,7 +407,7 @@ release (var data: Ptr (Data mode t)) {Drop t e}: Unit can e =
 return_claim (data: Ptr (Data mode t)) (claim_start: U32) (len: U32) {Drop t e}: Unit can e =
     for i in claim_start .. len do
         drop (deref_ptr (offset data.elements (Usz i)))
-    store_release (ptr_to_ref data).len claim_start
+    store_release (ptr_to_ref data).written claim_start
 
 #pub
 impl stream_seq: Stream (ref Seq a mode) (ref a) e with

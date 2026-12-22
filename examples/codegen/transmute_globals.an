@@ -18,7 +18,7 @@ joined: U64 = transmute halves
 
 type Wrap = inner: String
 wrapped: Wrap = Wrap "hello"
-inner_data: Usz = transmute wrapped.inner.data
+inner_data: Usz = transmute wrapped.inner.characters
 
 main () =
     match x

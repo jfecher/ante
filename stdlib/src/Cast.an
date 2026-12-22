@@ -1,4 +1,3 @@
-import Std.C.malloc
 import Std.String
 import Std.Mem.transmute
 
@@ -253,28 +252,28 @@ impl cast_bool_i32: Cast Bool I32 pure with cast b = if b then 1 else 0
 #pub
 impl cast_bool_u8: Cast Bool U8 pure with cast b = if b then 1 else 0
 
-count_digits (x: U64): U32 =
+count_digits (x: U64): Usz =
     loop x (sum = 1) ->
         if x < 10 then sum
         else recur (x / 10) (sum + 1)
 
 /// Format `magnitude` in decimal, prefixed with `-` when `negative`
 decimal_string (var magnitude: U64) (negative: Bool): String =
-    sign_length: U32 = if negative then 1 else 0
+    sign_length = if negative then 1 else 0
     len = count_digits magnitude + sign_length
-    buf: Ptr Char = malloc (Usz len)
+    string = String.uninitialized len
     if negative then
-        ptr_store buf '-'
+        ptr_store string.characters '-'
 
-    var pos = Usz len
+    var pos = len
     while
         pos -= 1
         digit = magnitude % 10 + U64 '0'
-        array_insert buf pos (Char digit)
+        array_insert string.characters pos (Char digit)
         magnitude /= 10
         magnitude > 0
     do ()
-    String.from_parts buf len
+    string
 
 unsigned_to_string (x: U64): String = decimal_string x false
 
@@ -307,9 +306,9 @@ impl cast_isz_string: Cast Isz String pure with cast x = signed_to_string (I64 x
 #pub
 impl cast_char_string: Cast Char String pure with
     cast c =
-        buf: Ptr Char = malloc 1
-        ptr_store buf c
-        String.from_parts buf 1
+        string = String.uninitialized 1
+        ptr_store string.characters c
+        string
 
 #pub
 impl cast_bool_string: Cast Bool String pure with

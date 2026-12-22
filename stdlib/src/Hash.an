@@ -15,8 +15,8 @@ fibonacci_multiplier: U64 = 11400714819323198485
 impl hash_string: Hash String with
     hash s =
         var hash = 14695981039346656037u64
-        for i in 0 .. Usz s.length do
-            byte: Char = deref_ptr (offset s.data i)
+        for i in 0 .. len s do
+            byte: Char = deref_ptr (offset s.characters i)
             hash := wrapping_mul (bxor hash (U64 byte)) 1099511628211
         hash
 

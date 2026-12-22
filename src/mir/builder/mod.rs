@@ -645,7 +645,7 @@ where
     }
 
     /// Lower a string literal to the prelude String representation:
-    /// `(data: Ptr Char, refcount: Ptr U32, length: U32, offset: U32)`.
+    /// `(characters: Ptr Char, header: Ptr Header, len: U32)`.
     fn string_literal(&mut self, s: &str, string_type: Type) -> Value {
         let len = s.len() as u32;
 
@@ -653,12 +653,11 @@ where
         bytes.extend_from_slice(s.as_bytes());
         bytes.push(0);
 
-        let data_ptr = self.push(Prim::MakeBytes(bytes), Type::POINTER);
-        let null_rc = self.push(crate::mir::edit::null(), Type::POINTER);
+        let characters = self.push(Prim::MakeBytes(bytes), Type::POINTER);
+        let null_header = self.push(crate::mir::edit::null(), Type::POINTER);
         let length = Value::Integer(IntConstant::U32(len));
-        let offset = Value::Integer(IntConstant::U32(0));
 
-        self.push(Prim::MakeTuple(vec![data_ptr, null_rc, length, offset]), string_type)
+        self.push(Prim::MakeTuple(vec![characters, null_header, length]), string_type)
     }
 
     fn integer(value: Integer, kind: IntegerKind) -> Value {

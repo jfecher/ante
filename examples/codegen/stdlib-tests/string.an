@@ -15,13 +15,29 @@ main () =
     assert <| substr "abcdef" 1 4 == "bcd"
     assert <| substr "abc" 0 99 == "" // prints an empty string, should update to fail
 
+    // byte_at, char_at, and index_of
+    text = "hello world"
+    last = len text - 1
+    assert_eq last 10
+    assert_eq (byte_at text last) 100
+    assert_eq (char_at text last) text.[last]
+    assert <| index_of text "world" is Some i and String.char_at text i == 'w'
+    assert <| index_of text "word" is None
+    assert <| index_of text "" is Some 0
+
     // string_of:
     assert <| string_of (chars "hi") == "hi"
 
+    // with_capacity & push:
+    built = foldl (chars "hello") (String.with_capacity 2) String.push
+    snapshot = clone built
+    assert_eq (String.push built '!') "hello!"
+    assert_eq snapshot "hello"
+
     // reverse:
-    assert <| reverse "hello" == "olleh"
+    assert_eq (reverse "hello") "olleh"
     fresh = string_of (chars "world")
-    assert <| reverse fresh == "dlrow"
+    assert_eq (reverse fresh) "dlrow"
 
     // split:
     split "foo bar  baz " ' ' |> iter println

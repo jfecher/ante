@@ -47,7 +47,7 @@ main () =
     assert <| indexed.[4].* == 4
 
     // get_copied:
-    assert <| get_copied built 1u32 is Some 1
+    assert <| get_copied built 1 is Some 1
 
     // Regression: push used to silently overwrite the `Tag 4` slot at seq.len
     // and shrink data.len so the `Tag 5` slot was never dropped.
