@@ -1,8 +1,4 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
-    sync::Arc,
-};
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 
 use inc_complete::DbGet;
 use namespace::{Namespace, SourceFileId};
@@ -14,6 +10,7 @@ pub mod namespace;
 
 use crate::{
     diagnostics::{Diagnostic, Location, NameKind},
+    fxindexmap::FxIndexMap,
     incremental::{
         self, DbHandle, ExportedDefinitions, ExportedTypes, GetCrateGraph, GetItem, ModuleFile, Resolve, Submodules,
         VisibleDefinitions, VisibleDefinitionsResult, VisibleVariants,
@@ -37,8 +34,8 @@ use crate::{
 pub struct ResolutionResult {
     /// This resolution is for a single top level id so all expressions within are in the
     /// context of that id.
-    pub path_origins: BTreeMap<PathId, Origin>,
-    pub name_origins: BTreeMap<NameId, Origin>,
+    pub path_origins: FxIndexMap<PathId, Origin>,
+    pub name_origins: FxIndexMap<NameId, Origin>,
 
     /// Each other top-level item this item referenced. Used to build a dependency graph for type
     /// inference.
@@ -84,10 +81,10 @@ impl Deferral {
 
 struct Resolver<'local, 'inner> {
     item: TopLevelId,
-    path_links: BTreeMap<PathId, Origin>,
-    name_links: BTreeMap<NameId, Origin>,
+    path_links: FxIndexMap<PathId, Origin>,
+    name_links: FxIndexMap<NameId, Origin>,
     names_in_global_scope: Arc<VisibleDefinitionsResult>,
-    names_in_local_scope: Vec<BTreeMap<Name, NameId>>,
+    names_in_local_scope: Vec<FxIndexMap<Name, NameId>>,
     context: &'local DesugarContext,
     compiler: &'local DbHandle<'inner>,
     referenced_items: BTreeSet<TopLevelId>,
@@ -303,7 +300,7 @@ fn follow_alias_body_to_constructor(
 
 /// If the head of `typ` names a trait, possibly through type aliases, return the trait.
 /// `path_origins` are the origins of the paths within `typ`.
-pub fn trait_of_type(typ: &Type, path_origins: &BTreeMap<PathId, Origin>, db: &DbHandle) -> Option<TraitDefinition> {
+pub fn trait_of_type(typ: &Type, path_origins: &FxIndexMap<PathId, Origin>, db: &DbHandle) -> Option<TraitDefinition> {
     let Origin::TopLevelDefinition(name) = *path_origins.get(&typ.head_path()?)? else { return None };
     let name = match follow_alias_to_constructor(name, db, &mut Vec::new()) {
         Some(Origin::TopLevelDefinition(target)) => target,
@@ -398,7 +395,7 @@ impl<'local, 'inner> Resolver<'local, 'inner> {
     }
 
     /// Pop a local scope, warning about any value binding in it that was never used.
-    fn pop_local_scope(&mut self) -> BTreeMap<Name, NameId> {
+    fn pop_local_scope(&mut self) -> FxIndexMap<Name, NameId> {
         let scope = self.names_in_local_scope.pop().unwrap();
         for (name, id) in &scope {
             self.warn_if_unused(name, *id);
@@ -420,7 +417,7 @@ impl<'local, 'inner> Resolver<'local, 'inner> {
     }
 
     /// Pop a local scope without checking for unused names.
-    fn pop_scratch_scope(&mut self) -> BTreeMap<Name, NameId> {
+    fn pop_scratch_scope(&mut self) -> FxIndexMap<Name, NameId> {
         self.names_in_local_scope.pop().unwrap()
     }
 
@@ -1115,7 +1112,7 @@ impl<'local, 'inner> Resolver<'local, 'inner> {
 
         // For each name bound by any alternative, emit one diagnostic per alt that
         // doesn't bind it. Wildcards are skipped so `One a | Two a _` is allowed.
-        let all_names: BTreeSet<&Name> = names_in_each_alt.iter().flat_map(BTreeMap::keys).collect();
+        let all_names: BTreeSet<&Name> = names_in_each_alt.iter().flat_map(FxIndexMap::keys).collect();
         for name in &all_names {
             if name.as_str() == "_" {
                 continue;
@@ -1358,7 +1355,7 @@ impl<'local, 'inner> Resolver<'local, 'inner> {
     fn check_handler_methods(&mut self, handle: &Handle, expr: ExprId) {
         // The BTreeSet here determines ordering in the 'missing methods' error so we can't use a FxHashSet
         let mut effect_info: Option<(TopLevelId, Name, BTreeSet<Name>)> = None;
-        let mut seen_methods: BTreeMap<Name, Location> = BTreeMap::new();
+        let mut seen_methods: FxIndexMap<Name, Location> = FxIndexMap::default();
 
         for (pattern, branch) in &handle.cases {
             let path = pattern.function;

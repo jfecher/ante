@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use cst::{
     Attribute, Constructor, Declaration, ExportEntry, ImportItem, Lambda, MemberAccess, Name, PUB_ATTRIBUTE, Parameter,
@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     diagnostics::{ConfusingBodyKind, Diagnostic, DiagnosticKind, ErrorDefault, Hint, Location, Span},
+    fxindexmap::FxIndexMap,
     incremental,
     iterator_extensions::mapvec,
     lexer::{
@@ -36,10 +37,10 @@ pub mod desugar_context;
 pub mod get_item;
 pub mod ids;
 
-#[derive(Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
 pub struct ParseResult {
     pub cst: Cst,
-    pub top_level_data: BTreeMap<TopLevelId, Shared<TopLevelContext>>,
+    pub top_level_data: FxIndexMap<TopLevelId, Shared<TopLevelContext>>,
 }
 
 type Result<T> = std::result::Result<T, ParseError>;
@@ -63,7 +64,7 @@ struct Parser<'tokens> {
     file_id: SourceFileId,
     tokens: &'tokens [(Token, Span)],
     diagnostics: Vec<Diagnostic>,
-    top_level_data: BTreeMap<TopLevelId, Shared<TopLevelContext>>,
+    top_level_data: FxIndexMap<TopLevelId, Shared<TopLevelContext>>,
 
     /// Keep track of any name collisions in the top level items
     top_level_item_hashes: FxHashSet<u64>,

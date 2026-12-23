@@ -57,7 +57,7 @@ pub fn set_file_content(db: &mut Db, roots: &CrateRoots, path: &Path, rope: &Rop
     // placeholder, leaving our local Arc as the sole strong reference. `make_mut` then
     // hands us `&mut CrateGraph` in place (no clone), and we put the modified Arc back.
     let mut graph_arc = GetCrateGraph.get(db);
-    GetCrateGraph.set(db, Arc::new(CrateGraph::new()));
+    GetCrateGraph.set(db, Arc::new(CrateGraph::default()));
     let graph = Arc::make_mut(&mut graph_arc);
     if let Some(crate_) = graph.get_mut(&crate_id) {
         crate_.insert_source_file(key, file_id);

@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use petgraph::graph::DiGraph;
 use rayon::iter::{IntoParallelIterator, IntoParallelRefIterator, ParallelIterator};
@@ -6,6 +6,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    fxindexmap::FxIndexMap,
     incremental::{
         self, DbHandle, ExportedDefinitions, GetCrateGraph, GetItem, GetTypeCheckSCC, Parse, Resolve, TypeCheck,
         TypeCheckDependencyGraph, TypeCheckSCC,
@@ -27,7 +28,7 @@ use crate::{
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 pub struct TypeCheckDependencyGraphResult {
     /// Maps each top-level id to the index of its SCC in the outer `sccs` Vec.
-    id_to_scc: BTreeMap<TopLevelId, u32>,
+    id_to_scc: FxIndexMap<TopLevelId, u32>,
 
     /// TODO: Explore using small vecs for the inner Vec with a size of 1.
     /// The majority of all SCCs should be a single item
@@ -120,7 +121,7 @@ pub fn get_type_check_graph_impl(_: &TypeCheckDependencyGraph, db: &DbHandle) ->
 
     // tarjan_scc returns SCCs in post_order, which is the order we want to analyze in.
     let sccs = petgraph::algo::tarjan_scc(&graph);
-    let mut id_to_scc = BTreeMap::new();
+    let mut id_to_scc = FxIndexMap::default();
     let order = mapvec(sccs.into_iter().enumerate(), |(scc_index, scc)| {
         let mut scc = mapvec(scc, |index| {
             let item = index_to_item[&index];

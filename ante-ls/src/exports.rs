@@ -1,11 +1,14 @@
 use std::collections::HashMap;
 
 use ante::{
+    fxindexmap::FxIndexMap,
     incremental::{Db, LocalExportedDefinitions, LocalExportedTypes, Parse},
     name_resolution::namespace::SourceFileId,
-    parser::context::TopLevelContext,
-    parser::cst::{Cst, ItemName},
-    parser::ids::{NameStore, TopLevelId},
+    parser::{
+        context::TopLevelContext,
+        cst::{Cst, ItemName},
+        ids::{NameStore, TopLevelId},
+    },
 };
 use lsp_types::{CodeAction, CodeActionKind, TextEdit, Url, WorkspaceEdit};
 
@@ -57,8 +60,7 @@ fn is_exported(compiler: &Db, file_id: SourceFileId, item: TopLevelId) -> bool {
 
 /// Find the top-level item whose own declaration contains `byte_offset`.
 fn find_top_level_item_at(
-    cst: &Cst, top_level_data: &std::collections::BTreeMap<TopLevelId, ante::shared_arc::Shared<TopLevelContext>>,
-    byte_offset: usize,
+    cst: &Cst, top_level_data: &FxIndexMap<TopLevelId, ante::shared_arc::Shared<TopLevelContext>>, byte_offset: usize,
 ) -> Option<ItemAtCursor> {
     let mut searcher = SpanSearcher::new(byte_offset);
     let mut hit = None;

@@ -325,7 +325,7 @@ impl TypeChecker<'_, '_> {
         };
         for segment in &owned.path {
             typ = match segment {
-                OwnedSegment::Field(field) => self.get_field_types(&typ, None).remove(field)?.0,
+                OwnedSegment::Field(field) => self.get_field_types(&typ, None).swap_remove(field)?.0,
                 OwnedSegment::VariantField(variant, index) => {
                     let (name, arguments) = typ.definition_head(&self.bindings)?;
                     let TypeBody::Sum(variants) = name.type_body(arguments, self.compiler) else { return None };

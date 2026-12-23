@@ -1,9 +1,7 @@
-use std::{
-    collections::BTreeMap,
-    fmt::{Display, Formatter},
-};
+use std::fmt::{Display, Formatter};
 
 use crate::{
+    fxindexmap::FxIndexMap,
     incremental::{Db, GetItem, Resolve, TypeCheck},
     lexer::token::INDEX_OPERATOR_FUNCTION_NAME,
     name_resolution::{Origin, namespace::SourceFileId},
@@ -31,7 +29,7 @@ use super::{
 
 pub struct CstDisplayContext<'a> {
     cst: &'a Cst,
-    context: &'a BTreeMap<TopLevelId, Shared<TopLevelContext>>,
+    context: &'a FxIndexMap<TopLevelId, Shared<TopLevelContext>>,
     config: CstDisplayConfig<'a>,
 }
 
@@ -53,14 +51,16 @@ pub struct CstDisplayConfig<'db> {
 }
 
 impl Cst {
-    pub fn display<'a>(&'a self, context: &'a BTreeMap<TopLevelId, Shared<TopLevelContext>>) -> CstDisplayContext<'a> {
+    pub fn display<'a>(
+        &'a self, context: &'a FxIndexMap<TopLevelId, Shared<TopLevelContext>>,
+    ) -> CstDisplayContext<'a> {
         CstDisplayContext { cst: self, context, config: CstDisplayConfig::default() }
     }
 
     /// Display this Cst, annotating each name with a number pointing to its
     /// resolved definition
     pub fn display_resolved<'a>(
-        &'a self, context: &'a BTreeMap<TopLevelId, Shared<TopLevelContext>>, compiler: &'a Db,
+        &'a self, context: &'a FxIndexMap<TopLevelId, Shared<TopLevelContext>>, compiler: &'a Db,
     ) -> CstDisplayContext<'a> {
         let config = CstDisplayConfig { show_resolved: true, db: Some(compiler), ..Default::default() };
         CstDisplayContext { cst: self, context, config }
@@ -68,7 +68,7 @@ impl Cst {
 
     /// Display this Cst, annotating each name with its type
     pub fn display_typed<'a>(
-        &'a self, context: &'a BTreeMap<TopLevelId, Shared<TopLevelContext>>, compiler: &'a Db,
+        &'a self, context: &'a FxIndexMap<TopLevelId, Shared<TopLevelContext>>, compiler: &'a Db,
     ) -> CstDisplayContext<'a> {
         let config = CstDisplayConfig { show_types: true, db: Some(compiler), ..Default::default() };
         CstDisplayContext { cst: self, context, config }
@@ -102,7 +102,7 @@ impl TopLevelItem {
 
 impl<'a, C: IdStore> Display for SignatureDisplayContext<'a, C> {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
-        let empty = BTreeMap::new();
+        let empty = FxIndexMap::default();
         let mut printer = CstDisplay::new(&empty, self.config);
         printer.current_item_id = Some(self.item.id);
         let context = self.context;
@@ -145,7 +145,7 @@ impl PatternId {
 
 impl<'a> Display for PatternDisplayContext<'a> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        CstDisplay::new(&BTreeMap::new(), self.config).fmt_pattern(self.pattern, self.context, f)
+        CstDisplay::new(&FxIndexMap::default(), self.config).fmt_pattern(self.pattern, self.context, f)
     }
 }
 
@@ -163,7 +163,7 @@ impl ExprId {
 
 impl<'a> Display for ExprDisplayContext<'a> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        CstDisplay::new(&BTreeMap::new(), self.config).fmt_expr(self.expr, self.context, f)
+        CstDisplay::new(&FxIndexMap::default(), self.config).fmt_expr(self.expr, self.context, f)
     }
 }
 
@@ -181,7 +181,7 @@ impl Type {
 
 impl<'a> Display for TypeDisplayContext<'a> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        CstDisplay::new(&BTreeMap::new(), self.config).fmt_type(self.typ, self.context, f)
+        CstDisplay::new(&FxIndexMap::default(), self.config).fmt_type(self.typ, self.context, f)
     }
 }
 
@@ -190,7 +190,7 @@ impl<'a> Display for TypeDisplayContext<'a> {
 struct CstDisplay<'a> {
     indent_level: u32,
     current_item_id: Option<TopLevelId>,
-    context: &'a BTreeMap<TopLevelId, Shared<TopLevelContext>>,
+    context: &'a FxIndexMap<TopLevelId, Shared<TopLevelContext>>,
     config: CstDisplayConfig<'a>,
 }
 
@@ -201,7 +201,7 @@ impl<'a> Display for CstDisplayContext<'a> {
 }
 
 impl<'a> CstDisplay<'a> {
-    fn new(context: &'a BTreeMap<TopLevelId, Shared<TopLevelContext>>, config: CstDisplayConfig<'a>) -> Self {
+    fn new(context: &'a FxIndexMap<TopLevelId, Shared<TopLevelContext>>, config: CstDisplayConfig<'a>) -> Self {
         Self { context, current_item_id: None, indent_level: 0, config }
     }
 

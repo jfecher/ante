@@ -10,6 +10,7 @@ use rustc_hash::FxHashSet;
 use crate::{
     dependencies::DEPENDENCIES_DIR_NAME,
     files::read_file,
+    fxindexmap::FxIndexMap,
     incremental::{AllDefinitions, Crate, Db, GetCrateGraph, ModuleCandidates, ModuleFile, SourceFile},
     manifest::{MANIFEST_FILE_NAME, Manifest},
     name_resolution::namespace::{CrateId, SourceFileId},
@@ -18,7 +19,7 @@ use crate::{
     project::{MAIN_FILE, SRC_FOLDER},
 };
 
-pub type CrateGraph = BTreeMap<CrateId, Crate>;
+pub type CrateGraph = FxIndexMap<CrateId, Crate>;
 
 /// Default name of the local crate when its `ante.toml` has no `name` field.
 pub const DEFAULT_LOCAL_CRATE_NAME: &str = "Local";
@@ -97,6 +98,7 @@ pub fn populate_crates_from_memory(compiler: &mut Db, stdlib: &[(&str, &str)], l
         // Every crate currently depends on the stdlib
         crate_.dependencies = vec![CrateId::STDLIB];
 
+        // this temporary map was left as a BTree to maintain read order
         let mut source_files = BTreeMap::new();
         for (path, contents) in files {
             let path = Arc::new(PathBuf::from(path));
@@ -133,6 +135,7 @@ fn populate_local_crate_with_starting_files(
     if let Some(manifest) = Manifest::read(local_crate_root) {
         manifest.apply(&mut crate_);
     }
+    crate_.sort_source_files();
     crates.insert(CrateId::LOCAL, crate_);
 }
 
@@ -150,6 +153,7 @@ fn add_source_files_of_crate(compiler: &mut Db, crates: &mut CrateGraph, crate_i
     src_folder.push(SRC_FOLDER);
 
     let mut remaining = vec![src_folder.clone()];
+    // this temporary map was left as a BTree to maintain read order
     let mut source_files = BTreeMap::new();
 
     while let Some(current_dir) = remaining.pop() {
@@ -232,6 +236,7 @@ fn register_source_files(
         dir_id.set(compiler, Arc::new(source_file));
         crate_.insert_source_file(Arc::new(dir), dir_id);
     }
+    crate_.sort_source_files();
 }
 
 /// A directory `X/` beside a file `X.an` extends that file's module instead of shadowing it.

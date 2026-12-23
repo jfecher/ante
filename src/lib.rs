@@ -14,6 +14,7 @@ pub mod type_inference;
 pub mod cli;
 pub mod diagnostics;
 pub mod files;
+pub mod fxindexmap;
 pub mod incremental;
 mod iterator_extensions;
 pub mod manifest;

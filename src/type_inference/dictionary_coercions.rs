@@ -1,10 +1,9 @@
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 use smallbitvec::SmallBitVec;
 
 use crate::{
     diagnostics::Diagnostic,
+    fxindexmap::FxIndexMap,
     incremental::GetType,
     iterator_extensions::mapvec,
     name_resolution::Origin,
@@ -302,4 +301,4 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 }
 
 /// The pending dictionary coercions of each item in an SCC
-pub(super) type PendingDictionaryCoercions = BTreeMap<(TopLevelId, ExprId), PendingDictionaryCoercion>;
+pub(super) type PendingDictionaryCoercions = FxIndexMap<(TopLevelId, ExprId), PendingDictionaryCoercion>;

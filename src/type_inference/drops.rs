@@ -253,7 +253,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let mut typ = self.name_types.get(&root)?.clone();
         for segment in &place.segments {
             let PlaceSegment::Field(field) = segment else { return None };
-            typ = self.get_field_types(&typ, None).remove(field)?.0;
+            typ = self.get_field_types(&typ, None).swap_remove(field)?.0;
         }
         Some(typ)
     }
