@@ -1,5 +1,5 @@
 import Std.C.malloc, free
-import Std.Mem.Type, forget, null, ref_to_ptr
+import Std.Mem.Type, forget, null, replace
 
 /// An ordered map using an AVL tree.
 ///
@@ -43,8 +43,7 @@ get (map: ref 'm OrdMap k v) (key: ref k): ref 'm! v can Fail =
     node = find map key
     if node == null () then fail ()
 
-    entry = ptr_to_ref node
-    ptr_to_ref (ref_to_ptr entry.value)
+    (ptr_to_ref node).value
 
 /// Returns true if the key is in the map.
 #pub
@@ -87,7 +86,7 @@ clear (map: mut OrdMap k v) {Drop k d} {Drop v d}: Unit can d, Mutate 'map =
 keys (map: ref 'm OrdMap k v) = move fn () can Emit (ref 'm! k) ->
     for node in (do stream_nodes map.root) do
         entry = ptr_to_ref node
-        key: ref 'm! k = ptr_to_ref (ref_to_ptr entry.key)
+        key: ref 'm! k = entry.key
         emit key
 
 /// Emit a reference to each value in key order.
@@ -95,7 +94,7 @@ keys (map: ref 'm OrdMap k v) = move fn () can Emit (ref 'm! k) ->
 values (map: ref 'm OrdMap k v) = move fn () can Emit (ref 'm! v) ->
     for node in (do stream_nodes map.root) do
         entry = ptr_to_ref node
-        value: ref 'm! v = ptr_to_ref (ref_to_ptr entry.value)
+        value: ref 'm! v = entry.value
         emit value
 
 /// Streams key-value pairs in key order.
@@ -112,8 +111,8 @@ impl stream_ref_ordmap: Stream (ref 'm OrdMap k v) (ref 'm! k, ref 'm! v) pure w
     stream map =
         for node in (do stream_nodes map.root) do
             entry = ptr_to_ref node
-            key: ref 'm! k = ptr_to_ref (ref_to_ptr entry.key)
-            value: ref 'm! v = ptr_to_ref (ref_to_ptr entry.value)
+            key: ref 'm! k = entry.key
+            value: ref 'm! v = entry.value
             emit (key, value)
 
 /// Drop all keys and values and free the tree nodes.
@@ -152,16 +151,14 @@ insert_node (node: Ptr (Node k v)) (cmp: Cmp k c) (key: k) (value: v) {Drop k d}
     entry = ptr_to_ref node
     if cmp.(<) key entry.key then
         left, previous = insert_node entry.left cmp key value
-        ptr_store (ref_to_ptr entry.left) left
+        entry.left := left
         (balance node, previous)
     else if cmp.(<) entry.key key then
         right, previous = insert_node entry.right cmp key value
-        ptr_store (ref_to_ptr entry.right) right
+        entry.right := right
         (balance node, previous)
     else
-        previous = deref entry.value
-        ptr_store (ref_to_ptr entry.value) value
-        (node, Some previous)
+        (node, Some (replace entry.value value))
 
 remove_node (node: Ptr (Node k v)) (cmp: Cmp k c) (key: ref k): (Ptr (Node k v), Ptr (Node k v)) =
     if node == null () then return (node, node)
@@ -169,12 +166,12 @@ remove_node (node: Ptr (Node k v)) (cmp: Cmp k c) (key: ref k): (Ptr (Node k v),
     entry = ptr_to_ref node
     if cmp.(<) key entry.key then
         left, removed = remove_node entry.left cmp key
-        ptr_store (ref_to_ptr entry.left) left
+        entry.left := left
         return (balance node, removed)
 
     if cmp.(<) entry.key key then
         right, removed = remove_node entry.right cmp key
-        ptr_store (ref_to_ptr entry.right) right
+        entry.right := right
         return (balance node, removed)
 
     if entry.left == null () then return (entry.right, node)
@@ -182,8 +179,8 @@ remove_node (node: Ptr (Node k v)) (cmp: Cmp k c) (key: ref k): (Ptr (Node k v),
 
     right, successor = detach_min entry.right
     replacement = ptr_to_ref successor
-    ptr_store (ref_to_ptr replacement.left) entry.left
-    ptr_store (ref_to_ptr replacement.right) right
+    replacement.left := entry.left
+    replacement.right := right
     (balance successor, node)
 
 detach_min (node: Ptr (Node k v)): (Ptr (Node k v), Ptr (Node k v)) =
@@ -191,7 +188,7 @@ detach_min (node: Ptr (Node k v)): (Ptr (Node k v), Ptr (Node k v)) =
     if entry.left == null () then return (entry.right, node)
 
     left, smallest = detach_min entry.left
-    ptr_store (ref_to_ptr entry.left) left
+    entry.left := left
     (balance node, smallest)
 
 height (node: Ptr (Node k v)): I32 =
@@ -199,7 +196,7 @@ height (node: Ptr (Node k v)): I32 =
 
 update_height (node: Ptr (Node k v)): Unit =
     entry = ptr_to_ref node
-    ptr_store (ref_to_ptr entry.height) ((max (height entry.left) (height entry.right)).* + 1)
+    entry.height := (max (height entry.left) (height entry.right)).* + 1
 
 balance (node: Ptr (Node k v)): Ptr (Node k v) =
     entry = ptr_to_ref node
@@ -209,13 +206,13 @@ balance (node: Ptr (Node k v)): Ptr (Node k v) =
     if left_height > right_height + 1 then
         left = ptr_to_ref entry.left
         if height left.right > height left.left then
-            ptr_store (ref_to_ptr entry.left) (rotate_left entry.left)
+            entry.left := rotate_left entry.left
         return rotate_right node
 
     if right_height > left_height + 1 then
         right = ptr_to_ref entry.right
         if height right.left > height right.right then
-            ptr_store (ref_to_ptr entry.right) (rotate_right entry.right)
+            entry.right := rotate_right entry.right
         return rotate_left node
 
     update_height node
@@ -225,8 +222,8 @@ rotate_left (node: Ptr (Node k v)): Ptr (Node k v) =
     entry = ptr_to_ref node
     pivot = entry.right
     next = ptr_to_ref pivot
-    ptr_store (ref_to_ptr entry.right) next.left
-    ptr_store (ref_to_ptr next.left) node
+    entry.right := next.left
+    next.left := node
     update_height node
     update_height pivot
     pivot
@@ -235,8 +232,8 @@ rotate_right (node: Ptr (Node k v)): Ptr (Node k v) =
     entry = ptr_to_ref node
     pivot = entry.left
     next = ptr_to_ref pivot
-    ptr_store (ref_to_ptr entry.left) next.right
-    ptr_store (ref_to_ptr next.right) node
+    entry.left := next.right
+    next.right := node
     update_height node
     update_height pivot
     pivot

@@ -1,0 +1,118 @@
+type Plain = n: I32
+
+type Q 'a = x: mut 'a I32
+
+impl copy_plain: Copy Plain with (.*) = deref
+
+make (): Plain = Plain 1
+
+id (x: I32): I32 = x
+
+// Only a `var` or a `mut` reference can be assigned to
+field_of_call () =
+    (make ()).n := 3
+
+call_result () =
+    var y: I32 = 1
+    (id y) := 3
+
+field_of_copy (r: mut Plain) =
+    (r.*).n := 3
+
+field_of_deref (r: mut Plain) =
+    (deref r).n := 3
+
+field_of_literal () =
+    (1i32, 2i32).first := 3
+
+field_of_if (r: mut Plain) =
+    (if true then r.* else r.*).n := 3
+
+// A `var` that isn't a reference has nothing to dereference
+deref_of_var () =
+    var y: I32 = 1
+    y.* := 3
+
+// Nor does being a `var` make the reference it holds mutable
+deref_of_var_ref () =
+    z: I32 = 1
+    var a = ref z
+    a.* := 3
+
+// Each of these is assignable
+deref_of_mut (a: mut I32) =
+    a.* := 3
+
+deref_of_var_mut () =
+    var x: I32 = 1
+    var a = mut x
+    a.* := 3
+
+deref_function (a: mut I32) =
+    deref a := 3
+
+field_deref (q: mut Q 'a) =
+    q.x.* := 5
+
+field_of_var () =
+    var p = Plain 1
+    p.n := 2
+
+mut_of_if (a: mut I32) (b: mut I32) =
+    (if true then a else b) := 3
+
+main () = ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/assign_to_temporary.an:13:6
+// 12 | field_of_call () =
+//    |     // error: Cannot assign to a temporary value, declare it as a mutable variable first with var
+// 13 |     (make ()).n := 3
+//    |      ^^^^^^^
+// 
+// examples/typechecking/assign_to_temporary.an:17:6
+// 16 |     var y: I32 = 1
+//    |     // error: Cannot assign to a temporary value, declare it as a mutable variable first with var
+// 17 |     (id y) := 3
+//    |      ^^^^
+// 
+// examples/typechecking/assign_to_temporary.an:20:7
+// 19 | field_of_copy (r: mut Plain) =
+//    |     // error: Cannot assign to a temporary value, declare it as a mutable variable first with var
+// 20 |     (r.*).n := 3
+//    |       ^^
+// 
+// examples/typechecking/assign_to_temporary.an:23:6
+// 22 | field_of_deref (r: mut Plain) =
+//    |     // error: Cannot assign to a temporary value, declare it as a mutable variable first with var
+// 23 |     (deref r).n := 3
+//    |      ^^^^^^^
+// 
+// examples/typechecking/assign_to_temporary.an:26:6
+// 25 | field_of_literal () =
+//    |     // error: Cannot assign to a temporary value, declare it as a mutable variable first with var
+// 26 |     (1i32, 2i32).first := 3
+//    |      ^^^^^^^
+// 
+// examples/typechecking/assign_to_temporary.an:29:6
+// 28 | field_of_if (r: mut Plain) =
+//    |     // error: Cannot assign to a temporary value, declare it as a mutable variable first with var
+// 29 |     (if true then r.* else r.*).n := 3
+//    |      ^^^^^^^^^^^^^^^^^^^^^^^^^
+// 
+// examples/typechecking/assign_to_temporary.an:34:5
+// 33 |     var y: I32 = 1
+//    |     // error: Cannot assign through a value of type I32, a mut reference is required
+// 34 |     y.* := 3
+//    |     ^
+// 
+// examples/typechecking/assign_to_temporary.an:40:5
+// 39 |     var a = ref z
+//    |     // error: Cannot assign through a value of type ref 'z I32, a mut reference is required
+// 40 |     a.* := 3
+//    |     ^
+// 
+// Found 8 errors and 0 warnings
+

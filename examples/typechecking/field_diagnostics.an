@@ -31,15 +31,15 @@ main () =
 //     (_: mut 'tuple.first I32) = mut (tuple: I32, I32).first
 //     (_: mut 'tuple.missing (error)) = mut (tuple: I32, I32).missing
 //     (imm_ref: ref 'tuple (I32, I32)) = ref (tuple: I32, I32)
-//     (_: mut 'tuple.first (ref 'tuple.first I32)) = mut (imm_ref: ref 'tuple (I32, I32)).first
-//     (_: mut 'tuple.missing (error)) = mut (imm_ref: ref 'tuple (I32, I32)).missing
+//     (_: mut '_24 (ref 'tuple.first I32)) = mut (imm_ref: ref 'tuple (I32, I32)).first
+//     (_: mut '_28 (error)) = mut (imm_ref: ref 'tuple (I32, I32)).missing
 //     mut (mut_tuple: I32, I32) = 1 (,: fn I32 I32 -> I32, I32 is pure) 1
 //     (_: ref 'mut_tuple.missing (error)) = ref (mut_tuple: I32, I32).missing
 //     (_: mut 'mut_tuple.missing (error)) = mut (mut_tuple: I32, I32).missing
 //     (mut_ref: mut 'mut_tuple (I32, I32)) = mut (mut_tuple: I32, I32)
-//     (_: mut 'mut_tuple.missing (error)) = ref (mut_ref: mut 'mut_tuple (I32, I32)).missing
-//     (_: mut 'mut_tuple.missing (error)) = mut (mut_ref: mut 'mut_tuple (I32, I32)).missing
-//     (_: mut 'tuple.first (ref 'tuple.first I32)) = mut (mut ref (tuple: I32, I32)).first
+//     (_: ref '_48 (error)) = ref (mut_ref: mut 'mut_tuple (I32, I32)).missing
+//     (_: mut '_52 (error)) = mut (mut_ref: mut 'mut_tuple (I32, I32)).missing
+//     (_: mut '_58 (ref 'tuple.first I32)) = mut (mut ref (tuple: I32, I32)).first
 
 // expected stderr:
 // examples/typechecking/field_diagnostics.an:7:18

@@ -4,7 +4,7 @@ import Std.Collections.Vec
 make (): String = "temporary" ++ "!"
 
 longest (a: ref 'a String) (b: ref 'a String): ref 'a String =
-    if a.length > b.length then a else b
+    if len a > len b then a else b
 
 held () =
     kept = "kept"

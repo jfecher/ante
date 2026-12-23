@@ -1,6 +1,6 @@
 import Std.C.malloc, calloc, realloc, free
 import Std.Hash.type, fibonacci_multiplier
-import Std.Mem.Type, null, ref_to_ptr
+import Std.Mem.Type, null, ref_to_ptr, replace
 import Std.Bitwise.type, band, bor, shr, bitwise_u32, bitwise_u64
 import Std.Num.wrapping_mul, wrapping_u64
 import Std.Stream.enumerate, all
@@ -52,7 +52,7 @@ type ArcSeqMap k v (h = _) = SeqMap k v h Shared
 
 type Data mode k v =
     rc: MaybeAtomic U32 mode
-    len: MaybeAtomic U32 mode
+    written: MaybeAtomic U32 mode
     collapsing: MaybeAtomic U32 mode
     pinned: MaybeAtomic U32 mode
     occupied_slots: MaybeAtomic U32 mode
@@ -115,9 +115,7 @@ to_slot (entry_index: U32): U32 = entry_index + 1
 
 from_slot (slot: U32): U32 = slot - 1
 
-slot_at (index: Ptr (MaybeAtomic U32 mode)) (i: U32): ref MaybeAtomic U32 mode = ptr_to_ref (offset index (Usz i))
-
-slot (index: Ptr (MaybeAtomic U32 mode)) (i: U32): U32 = load_acquire (slot_at index i)
+slot (d: ref Data mode k v) (i: U32): U32 = load_acquire d.index.[Usz i]
 
 new_index (index_cap: U32): Ptr (MaybeAtomic U32 mode) =
     slots = if is_shared (MkType: Type mode) then index_cap * 2 else index_cap
@@ -133,25 +131,25 @@ probe_start (hasher: Hash k h) (key: ref k) (index_cap: U32): U32 =
 probe (d: ref Data mode k v) (hasher: Hash k h) (key: ref k) (stop: fn U32 [env] -> Bool can e) {Drop env e}: U32 can e =
     mask = d.index_cap - 1
     loop (pos = probe_start hasher key d.index_cap) ->
-        if stop (slot d.index pos) then pos
+        if stop (slot d pos) then pos
         else recur (band (pos + 1) mask)
 
-entry_at (entries: Ptr (Entry mode k v)) (i: U32): ref Entry mode k v =
-    ptr_to_ref (offset entries (Usz i))
+entry_at (d: ref 'd Data mode k v) (i: U32): ref 'd! (Entry mode k v) =
+    offset d.entries (Usz i) |> ptr_to_ref
 
-store_entry (entries: Ptr (Entry mode k v)) (i: U32) (key: k) (value: v) (link: U32): Unit =
-    ptr_store (offset entries (Usz i)) (Entry key value (MaybeAtomic link) (MaybeAtomic no_entry))
+store_entry (d: ref Data mode k v) (i: U32) (key: k) (value: v) (link: U32): Unit =
+    d.entries.[Usz i] := Entry key value (MaybeAtomic link) (MaybeAtomic no_entry)
 
-key_holder (entries: Ptr (Entry mode k v)) (i: U32): U32 =
-    entry = entry_at entries i
+key_holder (d: ref Data mode k v) (i: U32): U32 =
+    entry = entry_at d i
     link = load_acquire entry.link
     if link >= tombstone_bit and band link keyed_bit == 0 then band link no_previous else i
 
-holder_at (entries: Ptr (Entry mode k v)) (i: U32): ref Entry mode k v =
-    entry_at entries (key_holder entries i)
+holder_at (d: ref 'd Data mode k v) (i: U32): ref 'd! (Entry mode k v) =
+    entry_at d (key_holder d i)
 
-drop_entry (entries: Ptr (Entry mode k v)) (i: U32) {Drop k e} {Drop v e}: Unit can e =
-    entry = entry_at entries i
+drop_entry (d: ref Data mode k v) (i: U32) {Drop k e} {Drop v e}: Unit can e =
+    entry = entry_at d i
     link = load_acquire entry.link
     if link < tombstone_bit then
         key = deref entry.key
@@ -162,7 +160,7 @@ drop_entry (entries: Ptr (Entry mode k v)) (i: U32) {Drop k e} {Drop v e}: Unit 
         drop (deref entry.key)
 
 drop_private (d: ref Data mode k v) {Drop k e} {Drop v e}: Unit can e =
-    iter (d.fork_point .. d.len.value) (drop_entry d.entries _)
+    iter (d.fork_point .. d.written.value) (drop_entry d _)
 
 free_data (data: Ptr (Data mode k v)): Unit =
     d = ptr_to_ref data
@@ -179,7 +177,7 @@ new_data (cap: U32): Ptr (Data mode k v) =
     data = malloc (size_of (MkType: Type (Data mode k v)))
     contents = Data with
         rc = MaybeAtomic 1
-        len = MaybeAtomic 0
+        written = MaybeAtomic 0
         collapsing = MaybeAtomic 0
         pinned = MaybeAtomic 0
         occupied_slots = MaybeAtomic 0
@@ -220,7 +218,7 @@ arc_of (stream: s) {Stream s (k, v) e} {Hash k h} {Eq k e} {Drop k d} {Drop v d}
 
 find_slot (d: ref Data mode k v) (hasher: Hash k h) (key: ref k) {Eq k e}: U32 can e =
     probe d hasher key fn s ->
-        s == empty_slot or (s != vacated_slot and (holder_at d.entries (from_slot s)).key == key)
+        s == empty_slot or (s != vacated_slot and (holder_at d (from_slot s)).key == key)
 
 reindex (d: mut Data mode k v) (hasher: Hash k h): Unit can Mutate 'd =
     free d.index
@@ -228,50 +226,50 @@ reindex (d: mut Data mode k v) (hasher: Hash k h): Unit can Mutate 'd =
     d.index := new_index d.index_cap
     d.bases := bases_after d.index d.index_cap
     var occupied = 0
-    for i in 0 .. d.len.value do
-        if (entry_at d.entries i).superseded_at.value == no_entry then
-            holder = holder_at d.entries i
+    for i in 0 .. d.written.value do
+        if (entry_at d i).superseded_at.value == no_entry then
+            holder = holder_at d i
             pos = probe d hasher holder.key (_ == empty_slot)
-            put (slot_at d.index pos) (to_slot i) true
+            put d.index.[Usz pos] (to_slot i) true
             occupied += 1
     d.occupied_slots.value := occupied
 
 rollback (d: mut Data mode k v) (hasher: Hash k h) (len: U32) {Drop k e} {Drop v e}: Unit can e, Mutate 'd =
-    var i = d.len.value
+    var i = d.written.value
     while i > len do
         i -= 1
         own_slot = to_slot i
-        holder = holder_at d.entries i
+        holder = holder_at d i
         pos = probe d hasher holder.key (_ == own_slot)
-        previous = previous_version (entry_at d.entries i)
+        previous = previous_version (entry_at d i)
         if previous == no_previous then
-            put (slot_at d.index pos) empty_slot true
+            put d.index.[Usz pos] empty_slot true
             d.occupied_slots.value := d.occupied_slots.value - 1
         else
-            put (slot_at d.index pos) (to_slot previous) true
-            restored = entry_at d.entries previous
+            put d.index.[Usz pos] (to_slot previous) true
+            restored = entry_at d previous
             restored.superseded_at.value := no_entry
-        drop_entry d.entries i
-    d.len.value := len
+        drop_entry d i
+    d.written.value := len
     d.pinned.value := 0
 
 compact_in_place (d: mut Data mode k v) {Drop k e} {Drop v e}: Unit can e, Mutate 'd =
     var kept = 0
     var borrowed = 0
-    for i in 0 .. d.len.value do
-        entry = entry_at d.entries i
-        if is_live entry d.len.value then
+    for i in 0 .. d.written.value do
+        entry = entry_at d i
+        if is_live entry d.written.value then
             if i != kept then
-                ptr_store (offset d.entries (Usz kept)) (deref entry)
+                d.entries.[Usz kept] := deref entry
             if i < d.fork_point then
                 borrowed += 1
             else
-                moved = entry_at d.entries kept
+                moved = entry_at d kept
                 moved.link.value := no_previous
             kept += 1
         else if i >= d.fork_point then
-            drop_entry d.entries i
-    d.len.value := kept
+            drop_entry d i
+    d.written.value := kept
     d.pinned.value := 0
     d.fork_point := borrowed
 
@@ -289,9 +287,9 @@ collapse_parents (child: mut Data mode k v) {Drop k e} {Drop v e}: Unit can e, M
 
         var borrowed = 0
         for i in 0 .. child.fork_point do
-            entry = entry_at child.entries i
+            entry = entry_at child i
             source_index = load_acquire entry.link
-            source = entry_at parent.entries source_index
+            source = entry_at parent source_index
             if source_index < parent.fork_point then
                 store_release entry.link source.link.value
                 borrowed += 1
@@ -328,25 +326,25 @@ discard_unseen (map: ref SeqMap k v h mode) {Drop k d} {Drop v d}: Unit can d =
         data = ptr_to_ref map.data
         if load_acquire data.rc != 1 then
             pinned = load_acquire data.pinned
-            if map.log_len > pinned and map.log_len == load_acquire data.len then
+            if map.log_len > pinned and map.log_len == load_acquire data.written then
                 return_claim data map.hasher pinned
 
 return_claim (d: mut Data mode k v) (hasher: Hash k h) (len: U32) {Drop k e} {Drop v e}: Unit can e, Mutate 'd =
-    var i = load_acquire d.len
+    var i = load_acquire d.written
     while i > len do
         i -= 1
         own_slot = to_slot i
-        holder = holder_at d.entries i
+        holder = holder_at d i
         pos = probe d hasher holder.key (_ == own_slot)
-        previous = previous_version (entry_at d.entries i)
+        previous = previous_version (entry_at d i)
         if previous == no_previous then
-            store_release (slot_at d.index pos) empty_slot
+            store_release d.index.[Usz pos] empty_slot
             store_release d.occupied_slots (load_acquire d.occupied_slots - 1)
         else
-            store_release (slot_at d.index pos) (to_slot previous)
-            store_release (entry_at d.entries previous).superseded_at no_entry
-        drop_entry d.entries i
-    store_release d.len len
+            store_release d.index.[Usz pos] (to_slot previous)
+            store_release (entry_at d previous).superseded_at no_entry
+        drop_entry d i
+    store_release d.written len
 
 fork (var map: SeqMap k v h mode) {Drop k d} {Drop v d}: SeqMap k v h mode can d =
     old = ptr_to_ref map.data
@@ -360,12 +358,12 @@ fork (var map: SeqMap k v h mode) {Drop k d} {Drop v d}: SeqMap k v h mode can d
     new = ptr_to_ref data
     var kept = 0
     for i in 0 .. map.log_len do
-        entry = entry_at old.entries i
+        entry = entry_at old i
         if is_live entry map.log_len then
-            store_entry new.entries kept (deref entry.key) (deref entry.value) i
+            store_entry new kept (deref entry.key) (deref entry.value) i
             kept += 1
 
-    new.len.value := kept
+    new.written.value := kept
     reindex new map.hasher
 
     if kept == 0 then
@@ -381,9 +379,9 @@ fork (var map: SeqMap k v h mode) {Drop k d} {Drop v d}: SeqMap k v h mode can d
 make_room (var map: SeqMap k v h mode) {Drop k d} {Drop v d}: SeqMap k v h mode can d =
     d = ptr_to_ref map.data
     collapse_parents d
-    if entry_count map * 2 <= d.len.value then
+    if entry_count map * 2 <= d.written.value then
         compact_in_place d
-        map.log_len := d.len.value
+        map.log_len := d.written.value
     else
         grow d
     reindex d map.hasher
@@ -393,7 +391,7 @@ prepare (map: SeqMap k v h mode) {Drop k d} {Drop v d}: SeqMap k v h mode, Bool 
     if map.data == null () then
         return make_ready map
     d = ptr_to_ref map.data
-    if map.log_len == load_acquire d.len and map.log_len < d.cap and not index_is_crowded d then
+    if map.log_len == load_acquire d.written and map.log_len < d.cap and not index_is_crowded d then
         exclusive = load_acquire d.rc == 1
         return map, exclusive
     make_ready map
@@ -405,7 +403,7 @@ make_ready (var map: SeqMap k v h mode) {Drop k d} {Drop v d}: SeqMap k v h mode
 
     d = ptr_to_ref map.data
     if load_acquire d.rc != 1 then
-        if map.log_len == load_acquire d.len and map.log_len < d.cap then
+        if map.log_len == load_acquire d.written and map.log_len < d.cap then
             if not index_is_crowded d then
                 return map, false
             if not is_shared (MkType: Type mode) then
@@ -413,10 +411,10 @@ make_ready (var map: SeqMap k v h mode) {Drop k d} {Drop v d}: SeqMap k v h mode
                 return map, false
         return fork map, true
 
-    if map.log_len != d.len.value then
+    if map.log_len != d.written.value then
         rollback d map.hasher map.log_len
 
-    if d.len.value == d.cap then
+    if d.written.value == d.cap then
         return make_room map, true
 
     if index_is_crowded d then
@@ -434,21 +432,21 @@ claim (map: ref SeqMap k v h mode): Bool =
     d = ptr_to_ref map.data
     new_len = map.log_len + 1
     if map.log_len > load_acquire d.pinned then
-        store_release d.len new_len
+        store_release d.written new_len
         true
     else
-        compare_and_swap_acq_rel d.len map.log_len new_len == map.log_len
+        compare_and_swap_acq_rel d.written map.log_len new_len == map.log_len
 
 advance (var map: SeqMap k v h mode) (pos: U32) (exclusive: Bool): SeqMap k v h mode =
     d = ptr_to_ref map.data
     if is_shared (MkType: Type mode) and not exclusive then
-        old = slot d.index pos
+        old = slot d pos
         if old != empty_slot and old != vacated_slot and from_slot old < load_acquire d.pinned then
-            store_release (slot_at d.bases pos) old
-    put (slot_at d.index pos) (to_slot map.log_len) exclusive
+            store_release d.bases.[Usz pos] old
+    put d.index.[Usz pos] (to_slot map.log_len) exclusive
     map.log_len += 1
     if exclusive then
-        d.len.value := map.log_len
+        d.written.value := map.log_len
     map
 
 /// Insert a new key, value pair in the map. This will drop the previous entry of the
@@ -469,16 +467,14 @@ insert (map: SeqMap k v h mode) (key: k) (value: v) {Eq k e} {Drop k d} {Drop v 
     var pos = find_slot (ptr_to_ref map.data) map.hasher key
     if not claimed then
         d = ptr_to_ref map.data
-        s = slot d.index pos
+        s = slot d pos
         if s != empty_slot then
             newest_index = from_slot s
             if is_unpinned map newest_index then
-                newest = entry_at d.entries newest_index
+                newest = entry_at d newest_index
                 link = load_acquire newest.link
                 if link < tombstone_bit then
-                    old = deref newest.value
-                    ptr_store (ref_to_ptr newest.value) value
-                    drop old
+                    drop (replace newest.value value)
                     return map
 
                 if band link keyed_bit == 0 then
@@ -496,25 +492,25 @@ insert (map: SeqMap k v h mode) (key: k) (value: v) {Eq k e} {Drop k d} {Drop v 
             exclusive := true
 
     d = ptr_to_ref map.data
-    s = slot d.index pos
+    s = slot d pos
     var previous = no_previous
     if s == empty_slot then
         put d.occupied_slots (load_acquire d.occupied_slots + 1) exclusive
         map.count += 1
     else
         previous := from_slot s
-        newest = entry_at d.entries previous
+        newest = entry_at d previous
         if is_tombstone newest then
             map.count += 1
 
         if exclusive and previous >= d.fork_point then
             link = previous_version newest
-            drop_entry d.entries previous
-            store_entry d.entries previous key value link
+            drop_entry d previous
+            store_entry d previous key value link
             return map
         put newest.superseded_at map.log_len exclusive
 
-    store_entry d.entries map.log_len key value previous
+    store_entry d map.log_len key value previous
     advance map pos exclusive
 
 /// If the given key isn't already in the map, insert it with the given value.
@@ -531,13 +527,13 @@ insert_with (map: SeqMap k v h mode) (key: k) (value: v) (update: once fn v -> v
             | None -> value
         return insert map key new_value
     d = ptr_to_ref map.data
-    s = slot d.index (find_slot d map.hasher key)
+    s = slot d (find_slot d map.hasher key)
     if s == empty_slot then
         return insert map key value
 
     newest_index = from_slot s
     if (if exclusive then newest_index >= d.fork_point else is_unpinned map newest_index) then
-        newest = entry_at d.entries newest_index
+        newest = entry_at d newest_index
         if is_tombstone newest then
             return insert map key value
         new_value = update (deref newest.value)
@@ -547,7 +543,7 @@ insert_with (map: SeqMap k v h mode) (key: k) (value: v) (update: once fn v -> v
     current = visible_version map newest_index
     if current == no_previous then
         return insert map key value
-    entry = entry_at d.entries current
+    entry = entry_at d current
     if is_tombstone entry then
         return insert map key value
     new_value = update (clone entry.value)
@@ -574,9 +570,9 @@ remove (map: SeqMap k v h mode) (key: ref k) {Eq k e} {Drop k d} {Drop v d}: Seq
     var pos = find_slot (ptr_to_ref map.data) map.hasher key
     if not claimed then
         d = ptr_to_ref map.data
-        removed = from_slot (slot d.index pos)
+        removed = from_slot (slot d pos)
         if is_unpinned map removed then
-            newest = entry_at d.entries removed
+            newest = entry_at d removed
             link = load_acquire newest.link
             store_release newest.link (bor link (bor tombstone_bit keyed_bit))
             map.count -= 1
@@ -591,18 +587,18 @@ remove (map: SeqMap k v h mode) (key: ref k) {Eq k e} {Drop k d} {Drop v d}: Seq
             exclusive := true
 
     d = ptr_to_ref map.data
-    removed = from_slot (slot d.index pos)
-    newest = entry_at d.entries removed
+    removed = from_slot (slot d pos)
+    newest = entry_at d removed
     map.count -= 1
 
     previous = previous_version newest
-    if exclusive and removed >= d.fork_point and previous != no_previous and not (is_tombstone (entry_at d.entries previous)) then
-        drop_entry d.entries removed
+    if exclusive and removed >= d.fork_point and previous != no_previous and not (is_tombstone (entry_at d previous)) then
+        drop_entry d removed
         newest.link.value := bor previous tombstone_bit
         return map
 
     put newest.superseded_at map.log_len exclusive
-    tombstone = entry_at d.entries map.log_len
+    tombstone = entry_at d map.log_len
     tombstone.link.value := bor removed tombstone_bit
     tombstone.superseded_at.value := no_entry
     advance map pos exclusive
@@ -611,7 +607,7 @@ visible_version (map: ref SeqMap k v h mode) (newest: U32): U32 =
     d = ptr_to_ref map.data
     var i = newest
     while i != no_previous and i >= map.log_len do
-        i := previous_version (entry_at d.entries i)
+        i := previous_version (entry_at d i)
     i
 
 readable_version (map: ref SeqMap k v h mode) (pos: U32) (s: U32): U32 =
@@ -626,11 +622,11 @@ readable_version (map: ref SeqMap k v h mode) (pos: U32) (s: U32): U32 =
             if i < map.log_len then
                 result := i
             else if i < load_acquire d.pinned then
-                again = slot d.index pos
+                again = slot d pos
                 if again == current then result := i
                 else current := again
             else
-                base = load_acquire (slot_at d.bases pos)
+                base = load_acquire d.bases.[Usz pos]
                 result := if base == empty_slot then no_previous else from_slot base
     result
 
@@ -638,12 +634,12 @@ find_visible (map: ref SeqMap k v h mode) (key: ref k) {Eq k e}: U32 can e =
     d = ptr_to_ref map.data
     mask = d.index_cap - 1
     loop (pos = probe_start map.hasher key d.index_cap) ->
-        s = slot d.index pos
+        s = slot d pos
         if s == empty_slot then no_previous
         else
             i = from_slot s
             version = if i < map.log_len then i else readable_version map pos s
-            if version != no_previous and (holder_at d.entries version).key == key then visible_version map version
+            if version != no_previous and (holder_at d version).key == key then visible_version map version
             else recur (band (pos + 1) mask)
 
 /// Retrieves the entry with the given key from the map, if it exists.
@@ -658,12 +654,12 @@ get (map: imm SeqMap k v h mode) (key: ref k) {Eq k e}: Maybe (imm 'map! v) can 
     d = ptr_to_ref map.data
     i = if is_shared (MkType: Type mode) then find_visible map key
         else
-            s = slot d.index (find_slot d map.hasher key)
+            s = slot d (find_slot d map.hasher key)
             if s == empty_slot then no_previous else visible_version map (from_slot s)
     if i == no_previous then
         return None
 
-    entry = entry_at d.entries i
+    entry = entry_at d i
     if is_tombstone entry then None else Some entry.value
 
 #pub
@@ -679,7 +675,7 @@ contains (map: ref SeqMap k v h mode) (key: ref k) {Eq k e}: Bool can e =
     get map key is Some _
 
 entry_of (m: ref 'm SeqMap k v h mode) (i: U32): ref 'm! (Entry mode k v) =
-    entry_at (ptr_to_ref m.data).entries i
+    entry_at (ptr_to_ref m.data) i
 
 live_entries (m: ref 'm SeqMap k v h mode) =
     map (0 .. m.log_len) (move fn i -> entry_of m i)

@@ -983,38 +983,23 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 // TODO: Track places for globals
                 _ => self.next_variable(Kind::Place),
             },
-            Expr::MemberAccess(access) => {
-                let object = access.object;
-                match self.expr_types.get(&object) {
-                    // Object is already a reference. If it is a reference to a reference, the
-                    // field belongs to whatever the innermost reference points to.
-                    Some(t) if t.reference_element(&self.bindings).is_some() => {
-                        let mut innermost = t.clone();
-                        while let Some((_, element)) = innermost.reference_element(&self.bindings)
-                            && element.reference_element(&self.bindings).is_some()
-                        {
-                            innermost = element;
-                        }
-                        match innermost.reference_places(&self.bindings) {
-                            Some(places) => {
-                                let field = [PlaceSegment::Field(self.member_name(access).clone())];
-                                Type::project_place(&places, &field, &self.bindings, &TypeBindings::default())
-                            },
-                            None => self.next_variable(Kind::Place),
-                        }
-                    },
-                    _ => match self.try_build_move_path(expr) {
-                        Some(path) => self.open_place(path),
-                        None => self.infer_place(object),
-                    },
+            Expr::MemberAccess(access) if !self.is_reference_or_pointer(access.object) => {
+                match self.try_build_move_path(expr) {
+                    Some(path) => self.open_place(path),
+                    None => self.infer_place(access.object),
                 }
             },
             Expr::TypeAnnotation(annotation) => self.infer_place(annotation.lhs),
             // A diverging expr may be coerced to any place
             _ if self.expr_types.get(&expr).is_some_and(|t| self.diverges(t)) => self.next_variable(Kind::Place),
-            // Otherwise we have an anonymous local like `ref my_call ()`
+            // Otherwise we have a temporary like `ref my_call ()` or a field of a reference
             _ => self.open_place(Place::anonymous(expr, self.current_scope_depth())),
         }
+    }
+
+    /// True if `expr` has a reference or pointer type
+    fn is_reference_or_pointer(&self, expr: ExprId) -> bool {
+        self.expr_types.get(&expr).is_some_and(|typ| typ.reference_or_pointer_element(&self.bindings).is_some())
     }
 
     /// Split `typ` into the type a pattern matches and the reference it matches through, if any

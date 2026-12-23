@@ -1,4 +1,4 @@
-import Std.C.fwrite, ungetc, malloc, realloc, free, copy_file, copy_cstring
+import Std.C.fwrite, ungetc, free, copy_file, copy_cstring
 import Std.C
 import Std.Mem.null
 import Std.String
@@ -31,7 +31,7 @@ mode_to_c_mode (mode: FileMode): C.String =
         | AppendBinary -> "ab+"
         | ReadWriteBinary -> "rb+"
 
-    C.String s.data
+    C.String s.characters
 
 /// Open the file at `path` with the given `FileMode`.
 /// Fails if it cannot be opened.
@@ -62,7 +62,7 @@ eof (f: ref File): Bool can Fs =
 
 #pub
 write (f: mut File) (text: String): Unit can Fs =
-    _ = fwrite (transmute text.data) 1 (Usz text.length) f.c_file
+    _ = fwrite (transmute text.characters) 1 (String.len text) f.c_file
 
 /// Handles `Print` by writing everything printed to `file`
 #pub
@@ -81,27 +81,21 @@ next_char (f: ref File): Char can Fs, Fail =
 next_line (f: mut File): String can Fs =
     if eof f then return ""
 
-    len, cstr = loop (len = 0) (capacity = 32) (cstr = malloc 32) ->
+    // TODO: Need better heuristic for the length of a line
+    var line = String.with_capacity 32
+    while true do
         next = fgetc f.c_file
-        if next < 0 then return (len, cstr)
+        if next < 0 then break
         c = Char next
 
         //Flag feof if eof occurs after terminating newline
         if c == '\n' then
             peek = fgetc f.c_file
             if peek >= 0 then _ = ungetc peek f.c_file
-            return (len, cstr)
+            break
 
-        new_capacity, new_cstr = if len + 1 >= capacity then
-            new_cap = capacity * 2
-            (new_cap, realloc cstr new_cap)
-        else (capacity, cstr)
-
-        array_insert new_cstr len c
-        recur (len + 1) new_capacity new_cstr
-
-    array_insert cstr len '\0'
-    String.from_parts cstr (U32 len)
+        line := String.push line c
+    line
 
 /// Consumes the file, emitting each line. The file is closed when the stream ends.
 #pub

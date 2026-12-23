@@ -311,7 +311,7 @@ chain (stream1: s1) {Stream s1 a e1} (stream2: s2) {Stream s2 a e2} = move fn ()
 
 /// Consume the stream, returning the total number of elements in it
 #pub
-count (stream: s) {Stream s a e} {Drop a d}: U32 can e, d =
+count (stream: s) {Stream s a e} {Drop a d}: Usz can e, d =
     // bug: Need `ignore element` or `drop element`, without it, the compiler says dropping
     // `element` performs `d` which the function cannot do (even though it can with ignore/drop)
     foldl stream 0 fn total element ->
@@ -344,7 +344,7 @@ find_map (stream: s) {Stream s a e} (predicate: fn a [env] -> Maybe b can e) {Dr
 
 /// Re-emit only the first `n` items from the stream
 #pub
-take (stream: s) {Stream s a e} {Drop a d} (initial_n: U32) = move fn () ->
+take (stream: s) {Stream s a e} {Drop a d} (initial_n: Usz) = move fn () ->
     var n = initial_n
     handle Stream.stream stream
     | emit a ->
@@ -365,7 +365,7 @@ take_while (stream: s) {Stream s a e} {Drop a d} (predicate: fn (ref a) [env] ->
 
 /// Skips the first `n` items from the stream, emitting the rest as normal.
 #pub
-skip (stream: s) {Stream s a e} {Drop a d} (initial_n: U32) = move fn () ->
+skip (stream: s) {Stream s a e} {Drop a d} (initial_n: Usz) = move fn () ->
     var n = initial_n
     handle Stream.stream stream
     | emit a ->

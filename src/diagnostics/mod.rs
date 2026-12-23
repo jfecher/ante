@@ -476,6 +476,10 @@ pub enum Diagnostic {
         typ: String,
         location: Location,
     },
+    AssignThroughPointer {
+        typ: String,
+        location: Location,
+    },
     MutableReferenceToImmutable {
         name: String,
         location: Location,
@@ -1105,13 +1109,17 @@ impl Diagnostic {
                     let name = color_name(name);
                     format!("Cannot assign to {name}, declare it with {var} to make it mutable")
                 } else {
-                    format!("Cannot assign to lvalue, declare it as a mutable variable first with {var}")
+                    format!("Cannot assign to a temporary value, declare it as a mutable variable first with {var}")
                 }
             },
             Diagnostic::AssignThroughImmutableReference { typ, location: _ } => {
                 let typ = color_type(typ);
                 let mutable = color_keyword("mut");
                 format!("Cannot assign through a value of type {typ}, a {mutable} reference is required")
+            },
+            Diagnostic::AssignThroughPointer { typ, location: _ } => {
+                let typ = color_type(typ);
+                format!("Cannot assign through a value of type {typ}, convert the pointer to a reference first")
             },
             Diagnostic::MutableReferenceToImmutable { name, location: _ } => {
                 let name = color_name(name);
@@ -1254,6 +1262,7 @@ impl Diagnostic {
             | Diagnostic::HandlerCrossEffect { location, .. }
             | Diagnostic::AssignToImmutable { location, .. }
             | Diagnostic::AssignThroughImmutableReference { location, .. }
+            | Diagnostic::AssignThroughPointer { location, .. }
             | Diagnostic::MutableReferenceToImmutable { location, .. }
             | Diagnostic::ConfusingOperatorAfterBody { operator_location: location, .. }
             | Diagnostic::ResumeUsedAsValue { location, .. }

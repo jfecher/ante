@@ -10,7 +10,7 @@ section (n: ref I32) = sum_with n _
 
 nested (n: ref I32) = fn () -> fn (m: I32) -> n.* * m
 
-size (s: ref String): U32 = s.length
+size (s: ref String): Usz = len s
 
 main () =
     var x = 0
@@ -41,7 +41,7 @@ main () =
 
     // The closure may also be called from elsewhere, and others may read the `var` meanwhile
     var seen = "" ++ ""
-    kept = map [1u32, 2, 3, 4] (fn (x: U32) -> x + size seen)
+    kept = map [1usz, 2, 3, 4] (fn (x: Usz) -> x + size seen)
         |> filter fn x ->
             seen := seen ++ "."
             x.* % 2 == 1

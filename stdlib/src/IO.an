@@ -6,22 +6,13 @@ import Std.String
 /// Read a line from stdin, ending with (and not including) a terminating '\n'
 #pub
 read_line (): String can Fs =
-    buffer, len = loop (buffer = null ()) (len = 0) ->
+    // TODO: What is a good heuristic for the length of a line in a file?
+    var line = String.with_capacity 32
+    while true do
         c = getchar ()
-        c_char = Char c
-
-        buffer2 = if len %% 32
-            then realloc buffer (len + 32)
-            else buffer
-
-        array_insert buffer2 len c_char
-
-        if c_char != '\n' and c >= 0
-        then recur buffer2 (len + 1)
-        else buffer2, len
-
-    array_insert buffer len '\0'
-    String.from_parts buffer (U32 len)
+        if c < 0 or Char c == '\n' then break
+        line := push line (Char c)
+    line
 
 /// Read a line from stdin and gives a vector of bytes.
 #pub
@@ -46,10 +37,27 @@ read_file_bytes (path: String): Vec U8 can Fs, Fail =
 /// Fails if the file can't be read or its contents aren't UTF-8.
 #pub
 read_file (path: String): String can Fs, Fail =
-    bytes = read_file_bytes path
-    fail_if (bytes.len > 0xFFFF_FFFF)
+    file = File.open path ReadBinary
+    var contents = ""
+    var chunk = 4096usz
 
-    String.from_bytes bytes
+    while chunk != 0 do
+        start = len contents
+        contents := extend_uninitialized contents chunk
+        read = fread (transmute (offset contents.characters start)) 1 chunk file.c_file
+        if read < chunk then
+            contents := substr contents 0 (start + read)
+            break
+        // Double the string each time, up to the largest length a String can have
+        // TODO: Add a u32_max constant
+        chunk := min (len contents) (0xFFFF_FFFF - len contents)
+
+    // Filling the string without a short read means the file is too large
+    read_error = chunk == 0 or ferror file.c_file != 0
+    close file
+    fail_if read_error
+    fail_if (not String.is_valid_utf8 contents)
+    contents
 
 create_dir_: fn C.String -> I32 can Fs = extern "ante_create_dir"
 
@@ -67,9 +75,9 @@ create_dir (path: String): Unit can Fs, Fail =
 #pub
 create_dir_all (path: String): Unit can Fs, Fail =
     _ = split path '/' |> foldl "" fn prefix component ->
-        if component.length == 0 then
+        if is_empty component then
             // An empty first component means the path is absolute.
-            if prefix.length == 0 then "/" else prefix
+            if len prefix == 0 then "/" else prefix
         else
             prefix = prefix ++ component ++ "/"
             create_dir (clone prefix)

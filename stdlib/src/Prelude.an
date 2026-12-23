@@ -8,7 +8,7 @@ import Std.Fail.type, fail, try, on_fail, fail_if, or_panic, panic_on_fail, abor
 import Std.Stream.type, impl, stream, Emit, emit, iter, map, filter, foldl, (for), (while), Loop, (break), (continue)
 import Std.Collections.Vec.module, type, impl
 import Std.Collections.Seq.module, type, impl
-import Std.String.type, append_string, clone_string, drop_string, eq_string, cmp_string
+import Std.String.type, len, append_string, clone_string, drop_string, eq_string, cmp_string
 import Std.Slice.impl
 import Std.Cast.type, impl, cast, TryCast, try_cast
 import Std.Num.Add, (+), add_i8, add_i16, add_i32, add_i64, add_isz, add_u8, add_u16, add_u32, add_u64, add_usz, add_f32, add_f64,
@@ -168,9 +168,9 @@ impl extract_ptr_usz: Extract (ref 'p Ptr t) Usz (ref 'p! t) pure with
 #pub
 impl extract_string: Extract (ref 's String) Usz (ref 's! Char) Panic with
     (.[]) s index =
-        if index >= Usz s.length then
+        if index >= len s then
             panic "extract_string: character index out of bounds"
-        ptr_to_ref <| offset s.data index
+        ptr_to_ref <| offset s.characters index
 
 /// Dereference without a Copy constraint. This is unsafe to use directly
 #pub
@@ -388,7 +388,7 @@ display (x: ref t) {Display t e}: String can e =
     var result = ""
     handle print x
     | write s -> result := result ++ clone s; resume ()
-    | write_char c -> result := result ++ cast c; resume ()
+    | write_char c -> result := push result c; resume ()
     | write_u64 n -> result := result ++ cast n; resume ()
     | write_i64 n -> result := result ++ cast n; resume ()
     | write_f64 n -> result := result ++ cast n; resume ()

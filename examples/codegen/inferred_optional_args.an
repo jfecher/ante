@@ -9,7 +9,7 @@ build (): HashMap U8 I32 can Panic =
 
 main () =
     map = build ()
-    println map.len
+    println (len map)
 
 // args: --delete-binary --no-color
 // expected stdout: 2

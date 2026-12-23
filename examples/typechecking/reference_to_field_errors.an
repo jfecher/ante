@@ -1,0 +1,70 @@
+type Name = id: U64
+
+type Pair =
+    count: U64
+    name: Name
+
+// `r.name` is a new reference held in a temporary
+escaping (r: ref Pair) = ref r.name
+
+escaping_ptr (d: Ptr Pair) = ref d.name
+
+// `p` is a `mut (mut U64)`
+wrong_level (r: mut Pair) =
+    p = mut r.count
+    p := 99
+
+assign_through_ptr (var d: Ptr Pair) (count: Ptr U64) =
+    d.count := count
+
+assign_through_ref_to_ptr (d: mut (Ptr Pair)) (count: Ptr U64) =
+    d.count := count
+
+// An annotated target is still a reference to the field
+annotated_target (r: mut Pair) =
+    (r.count: U64) := 3
+
+main () = ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/reference_to_field_errors.an:8:26
+//  7 | // `r.name` is a new reference held in a temporary
+//    | // error: This reference to a temporary value outlives its scope
+//    | // note: this value is only valid until the end of this scope
+//  8 | escaping (r: ref Pair) = ref r.name
+//    |                          ^^^^^^^^^^
+// 
+// examples/typechecking/reference_to_field_errors.an:10:30
+//    | // error: This reference to a temporary value outlives its scope
+//    | // note: this value is only valid until the end of this scope
+// 10 | escaping_ptr (d: Ptr Pair) = ref d.name
+//    |                              ^^^^^^^^^^
+// 
+// examples/typechecking/reference_to_field_errors.an:15:10
+// 14 |     p = mut r.count
+//    |     // error: Cannot assign a value of type I32 to a target of type mut 'r.count U64
+// 15 |     p := 99
+//    |          ^^
+// 
+// examples/typechecking/reference_to_field_errors.an:18:6
+// 17 | assign_through_ptr (var d: Ptr Pair) (count: Ptr U64) =
+//    |     // error: Cannot assign through a value of type Ptr U64, convert the pointer to a reference first
+// 18 |     d.count := count
+//    |      ^^^^^^
+// 
+// examples/typechecking/reference_to_field_errors.an:21:6
+// 20 | assign_through_ref_to_ptr (d: mut (Ptr Pair)) (count: Ptr U64) =
+//    |     // error: Cannot assign through a value of type Ptr U64, convert the pointer to a reference first
+// 21 |     d.count := count
+//    |      ^^^^^^
+// 
+// examples/typechecking/reference_to_field_errors.an:25:7
+// 24 | annotated_target (r: mut Pair) =
+//    |     // error: Type annotation U64 does not match the inferred type mut 'r.count U64
+// 25 |     (r.count: U64) := 3
+//    |       ^^^^^^
+// 
+// Found 6 errors and 0 warnings
+

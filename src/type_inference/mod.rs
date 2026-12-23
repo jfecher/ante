@@ -328,9 +328,6 @@ struct TypeChecker<'local, 'inner> {
     /// The Prelude's `Insert` trait
     insert_name: TopLevelName,
 
-    /// True while inferring the left-hand side of an assignment
-    inferring_assignment_lhs: bool,
-
     /// Type variables created for polymorphic integer literals. Entries are never removed.
     /// Used during unification to restrict these variables to integer types so mismatches error
     /// at the unification site instead of a confusing error when defaulting to I32 later.
@@ -507,7 +504,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             mutate_name: prelude_type_name(compiler, "Mutate"),
             extract_name: prelude_type_name(compiler, "Extract"),
             insert_name: prelude_type_name(compiler, "Insert"),
-            inferring_assignment_lhs: false,
             integer_literal_vars: Default::default(),
             float_literal_vars: Default::default(),
             value_type_vars: Default::default(),
@@ -1660,18 +1656,28 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         }
     }
 
-    /// True if `expr` is a call to the Prelude's `deref`, which reads a value in place
-    pub(super) fn is_deref_call(&mut self, expr: ExprId) -> bool {
+    /// The origin of the function `expr` calls, if it is a call to a named function
+    fn callee_origin(&self, expr: ExprId) -> Option<Origin> {
         let function = match self.resolved_expr(expr).as_ref() {
             cst::Expr::Call(call) => call.function,
-            _ => return false,
+            _ => return None,
         };
         let path = match self.resolved_expr(function).as_ref() {
-            cst::Expr::Variable(path) => *path,
-            _ => return false,
+            cst::Expr::Variable(path) => Some(*path),
+            _ => self.current_extended_context().trait_member_path(function),
         };
-        let origin = self.path_origin(path);
-        origin.is_some() && origin == Some(self.prelude_definition_origin("deref"))
+        self.path_origin(path?)
+    }
+
+    /// True if `expr` is a call to the Prelude's `deref`, which reads a value in place
+    pub(super) fn is_deref_call(&mut self, expr: ExprId) -> bool {
+        self.callee_origin(expr).is_some_and(|origin| origin == self.prelude_definition_origin("deref"))
+    }
+
+    /// True if `expr` is a dereference, `r.*` or `deref r`
+    fn is_dereference(&mut self, expr: ExprId) -> bool {
+        let copy = self.callee_origin(expr).is_some_and(|origin| origin == self.prelude_definition_origin(".*"));
+        copy || self.is_deref_call(expr)
     }
 
     /// Synthesize a `(.*) expr` call expression for auto-deref coercion.

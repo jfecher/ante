@@ -62,7 +62,7 @@ push (v: mut Vec t) (elem: t): Unit can Panic, Mutate 'v =
     if v.len >= v.cap then
         reserve v (if v.cap == 0 then 1 else v.cap)
 
-    array_insert v.data v.len elem
+    v.data.[v.len] := elem
     v.len += 1
 
 /// Removes the last element of this vector and returns it.
@@ -72,7 +72,7 @@ pop (v: mut Vec t): Maybe t can Mutate 'v =
     if is_empty v then None
     else
         v.len -= 1
-        Some (deref_ptr (offset v.data v.len))
+        Some <| deref v.data.[len v]
 
 /// Retrieves a reference to the element at the given 0-based index.
 /// Fails if the index is out of bounds
@@ -86,8 +86,7 @@ get (v: ref Vec t) (i: Usz): ref! t can Fail =
 /// without checking if the index is inbounds
 #pub
 get_unchecked (v: ref Vec t) (i: Usz): ref! t =
-    ptr = offset v.data i
-    transmute ptr
+    offset v.data i |> ptr_to_ref
 
 /// Remove the element at the given index and return it.
 /// will Fail if the index is out of bounds.
@@ -96,7 +95,7 @@ remove_index (v: mut Vec t) (idx: Usz): t can Fail, Mutate 'v =
     if idx >= 0 and idx < v.len then
         item = get_unchecked v idx |> deref
         for i in idx .. v.len - 1 do
-            array_insert v.data i (deref_ptr (offset v.data (i+1)))
+            v.data.[i] := deref v.data.[i + 1]
 
         v.len -= 1
         item
@@ -130,11 +129,11 @@ remove_indices (v: mut Vec t) (idxs: Vec Usz): Unit can Fail, Mutate 'v =
             nxt = idxs.data.[i + 1]
             for j in 0 .. (nxt - cur - 1) do
                 j = j + cur + 1
-                array_insert v.data (j - moved) (get_unchecked v j |> deref)
+                v.data.[j - moved] := deref v.data.[j]
         else
-            for j in 0 .. (v.len - cur - 1) do
+            for j in 0 .. v.len - cur - 1 do
                 j = j + cur + 1
-                array_insert v.data (j - moved) (get_unchecked v j |> deref)
+                v.data.[j - moved] := deref v.data.[j]
 
     v.len -= moved
 
@@ -161,8 +160,8 @@ remove_all (v: mut Vec t) (elem: t) {Eq t e} {Copy t}: Usz can Panic, e, Mutate 
 swap_last (v: mut Vec t) (idx: Usz) : Bool can Mutate 'v =
     if idx >= v.len or idx + 1 == v.len then false
     else
-        v.len := v.len - 1
-        array_insert v.data idx (deref_ptr (offset v.data v.len))
+        v.len -= 1
+        v.data.[idx] := deref v.data.[v.len]
         true
 
 /// Reverse the elements of this vector in place.
@@ -172,18 +171,18 @@ reverse (v: mut Vec t): Unit can Mutate 'v! =
     half = v.len / 2
     for i in 0 .. half do
         opposite = v.len - i - 1
-        tmp = deref_ptr (offset v.data i)
-        array_insert v.data i (deref_ptr (offset v.data opposite))
-        array_insert v.data opposite tmp
+        tmp = deref v.data.[i]
+        v.data.[i] := deref v.data.[opposite]
+        v.data.[opposite] := tmp
 
 /// Swap the elements at indices `i` and `j`. Fails if either index is out of bounds.
 #pub
 swap (v: mut Vec t) (i: Usz) (j: Usz): Unit can Fail, Mutate 'v! =
     if i >= v.len or j >= v.len then fail ()
     if i == j then return ()
-    tmp = deref_ptr (offset v.data i)
-    array_insert v.data i (deref_ptr (offset v.data j))
-    array_insert v.data j tmp
+    tmp = deref v.data.[i]
+    v.data.[i] := deref v.data.[j]
+    v.data.[j] := tmp
 
 /// Insert `elem` at `idx`, shifting elements at `[idx, len)` one position right.
 /// Fails if `idx > len`.
@@ -194,9 +193,9 @@ insert (v: mut Vec t) (idx: Usz) (elem: t): Unit can Fail, Panic, Mutate 'v =
         reserve v (if v.cap == 0 then 1 else v.cap)
     var i = v.len
     while i > idx do
-        array_insert v.data i (deref_ptr (offset v.data (i - 1)))
+        v.data.[i] := deref v.data.[i - 1]
         i -= 1
-    array_insert v.data idx elem
+    v.data.[idx] := elem
     v.len += 1
 
 /// Remove consecutive runs of equal elements, keeping only the first of each run.
@@ -207,18 +206,17 @@ dedup (v: mut Vec t) {Eq t e} {Copy t}: Unit can e, Mutate 'v =
     for i in 1 .. v.len do
         if v.data.[i] != v.data.[write - 1] then
             if write != i then
-                array_insert v.data write (deref_ptr (offset v.data i))
+                v.data.[write] := deref v.data.[i]
             write += 1
     v.len := write
 
 /// Shrink the vector to at most `new_len` elements, dropping any tail.
-/// Does nothing if `new_len >= v.len`.
+/// Does nothing if `new_len >= len v`.
 #pub
 truncate (v: mut Vec t) (new_len: Usz) {Drop t e}: Unit can e, Mutate 'v =
     if new_len >= v.len then return ()
     for i in new_len .. v.len do
-        elem = offset v.data i
-        drop (deref_ptr elem)
+        deref v.data.[i] |> drop
     v.len := new_len
 
 /// Remove and drop every element.
@@ -227,26 +225,26 @@ truncate (v: mut Vec t) (new_len: Usz) {Drop t e}: Unit can e, Mutate 'v =
 clear (v: mut Vec t) {Drop t e}: Unit can e, Mutate 'v =
     truncate v 0
 
-insertion_sort (data: Ptr t) (start: Usz) (end: Usz) (cmp: ref (fn (ref t) (ref t) [env] -> Bool can e)): Unit can e =
+insertion_sort (var data: Ptr t) (start: Usz) (end: Usz) (cmp: ref (fn (ref t) (ref t) [env] -> Bool can e)): Unit can e =
     for i in (start + 1) .. end do
-        elem = deref_ptr (offset data i)
+        elem = deref data.[i]
         var j = i
-        while j > start and cmp (ref elem) (ptr_to_ref (offset data (j - 1))) do
-            array_insert data j (deref_ptr (offset data (j - 1)))
+        while j > start and cmp (ref elem) data.[j - 1] do
+            data.[j] := deref data.[j - 1]
             j -= 1
-        array_insert data j elem
+        data.[j] := elem
 
-merge_runs (src: Ptr t) (dst: Ptr t) (lo: Usz) (mid: Usz) (hi: Usz) (cmp: ref (fn (ref t) (ref t) [env] -> Bool can e)): Unit can e =
+merge_runs (src: Ptr t) (var dst: Ptr t) (lo: Usz) (mid: Usz) (hi: Usz) (cmp: ref (fn (ref t) (ref t) [env] -> Bool can e)): Unit can e =
     elem_size = size_of (MkType: Type t)
     var left = lo
     var right = mid
     var out = lo
     while left < mid and right < hi do
-        if cmp (ptr_to_ref (offset src right)) (ptr_to_ref (offset src left)) then
-            array_insert dst out (deref_ptr (offset src right))
+        if cmp src.[right] src.[left] then
+            dst.[out] := deref src.[right]
             right += 1
         else
-            array_insert dst out (deref_ptr (offset src left))
+            dst.[out] := deref src.[left]
             left += 1
         out += 1
     memcpy (offset dst out) (offset src left) ((mid - left) * elem_size)
@@ -328,24 +326,24 @@ chunks (v: ref 'v Vec t) (n: Usz) = move fn () can Emit (Slice 'v! t) ->
 permutations (v: ref 'v Vec t) = move fn () can Emit (Slice 'v! t) ->
     n = v.len
     elem_size = size_of (MkType: Type t)
-    buffer: Ptr t = allocate n
+    var buffer: Ptr t = allocate n
     memcpy buffer v.data (n * elem_size)
-    counters: Ptr Usz = calloc n (size_of (MkType: Type Usz))
+    var counters: Ptr Usz = calloc n (size_of (MkType: Type Usz))
 
     emit (Slice.from_parts buffer n)
     var i = 1usz
     while i < n do
-        count = deref_ptr (offset counters i)
+        count = counters.[i].*
         if count < i then
             other = if i % 2 == 0 then 0 else count
-            tmp = deref_ptr (offset buffer other)
-            array_insert buffer other (deref_ptr (offset buffer i))
-            array_insert buffer i tmp
+            tmp = deref buffer.[other]
+            buffer.[other] := deref buffer.[i]
+            buffer.[i] := tmp
             emit (Slice.from_parts buffer n)
-            array_insert counters i (count + 1)
+            counters.[i] := count + 1
             i := 1
         else
-            array_insert counters i 0
+            counters.[i] := 0
             i += 1
 
     deallocate buffer
@@ -367,7 +365,7 @@ impl extract_vec: Extract (ref 'v Vec t) Usz (ref 'v! t) Panic with
     (.[]) v i =
         if i >= len v then
             panic "Vec index out of bounds"
-        transmute (offset v.data i)
+        get_unchecked v i
 
 /// Note that this impl is different from `insert`.
 /// insert will insert into a slot, moving the previous element and each
@@ -402,9 +400,9 @@ impl clone_vec {Clone t}: Clone (Vec t) with
         if v.len == 0 then
             return empty ()
 
-        data: Ptr t = allocate v.len
+        var data: Ptr t = allocate v.len
         for i in 0 .. v.len do
-            array_insert data i (clone (get_unchecked v i))
+            data.[i] := clone (get_unchecked v i)
         Vec data v.len v.len
 
 #pub
@@ -412,8 +410,7 @@ impl drop_vec {Drop t e}: Drop (Vec t) e with
     drop (v: Vec t) =
         if v.cap != 0 then
             for i in 0 .. v.len do
-                elem = offset v.data i
-                drop (deref_ptr elem)
+                deref v.data.[i] |> drop
             deallocate v.data
 
 #pub
@@ -423,9 +420,7 @@ impl eq_vec {Eq t e}: Eq (Vec t) e with
             return false
 
         for i in 0 .. l.len do
-            le = l.data.[i]
-            re = r.data.[i]
-            if le != re then
+            if l.data.[i] != r.data.[i] then
                 return false
         true
 

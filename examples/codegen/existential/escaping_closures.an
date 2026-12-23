@@ -30,7 +30,7 @@ main () =
     ((a, b), c) = g ()
     println "${a} ${b} ${c}"
 
-    h = compose (fn (x: U32) -> x * 2) (fn (s: String) -> s.length)
+    h = compose (fn (x: Usz) -> x * 2) (fn (s: String) -> len s)
     println (h "four")
 
     println (twice (fn x -> x + 1) 40)

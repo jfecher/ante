@@ -15,8 +15,8 @@ main () =
     println (abs_fs (-4))
 
     s = "hello"
-    println (strlen_ptr s.data)
-    println (strlen_cstring (C.String s.data))
+    println (strlen_ptr s.characters)
+    println (strlen_cstring (C.String s.characters))
 
 // args: --delete-binary
 // expected stdout:
