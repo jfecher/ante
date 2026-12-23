@@ -1,0 +1,19 @@
+/// A marker effect meant to mark functions which may violate some
+/// safety constraints and need to ensure careful use by users.
+/// The exact nature of what is a safety violation is left to each
+/// type's invariants, but one example would be a function constructing
+/// a `String` from a raw pointer buffer without first validating if
+/// it is valid UTF-8.
+///
+/// The actual `unsafe ()` call is expected to do nothing. It is only
+/// intended to get the `Unsafe` marker in a function's effect row.
+#pub
+effect Unsafe =
+    unsafe: fn Unit -> Unit
+
+/// Remove an `Unsafe` effect. This does not perform any actual safety
+/// checks, it is up to users to ensure any safety invariants from any
+/// unsafe functions they called are held.
+trust_me (f: a can Unsafe, e): a can e =
+    handle f ()
+    | unsafe () -> resume ()
