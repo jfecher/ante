@@ -409,7 +409,7 @@ return_claim (data: Ptr (Data mode t)) (claim_start: U32) (len: U32) {Drop t e}:
     store_release (ptr_to_ref data).written claim_start
 
 #pub
-impl stream_seq: Stream (ref Seq a mode) (ref a) e with
+impl stream_seq: Stream (imm Seq a mode) (imm a) e with
     stream seq =
         for i in 0 .. len seq do
             offset seq.data.elements i |> ptr_to_ref |> emit
