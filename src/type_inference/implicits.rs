@@ -726,22 +726,94 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// Whether any implicit in scope could match `target_type`. Does not recursively check
     /// each impl's requirements.
     pub(super) fn implicit_candidate_exists(&mut self, target_type: &Type) -> bool {
-        let no_bindings = TypeBindings::default();
+        !self.implicit_matches(target_type, &TypeBindings::default(), 1).is_empty()
+    }
+
+    /// The bindings of up to `limit` implicits in scope matching `target_type`, ignoring their requirements
+    fn implicit_matches(&mut self, target_type: &Type, bindings: &TypeBindings, limit: usize) -> Vec<TypeBindings> {
+        let mut found = Vec::new();
         for name in self.collect_implicits_in_scope() {
             let typ = self.name_types[&name].clone();
-            if !matches!(self.implicit_type_matches(&typ, target_type, &no_bindings), ImplicitMatch::NoMatch) {
-                return true;
+            found.extend(self.implicit_match_bindings(&typ, target_type, bindings));
+            if found.len() >= limit {
+                return found;
             }
         }
 
-        let Some(item) = self.current_item else { return false };
-        let mut found = false;
+        let Some(item) = self.current_item else { return found };
         VisibleImplicits(item.source_file).get(self.compiler).iter_possibly_matching_impls(target_type, |_, name| {
             let (typ, _) = self.type_and_bindings_of_top_level_name(name);
-            found = !matches!(self.implicit_type_matches(&typ, target_type, &no_bindings), ImplicitMatch::NoMatch);
-            found
+            found.extend(self.implicit_match_bindings(&typ, target_type, bindings));
+            found.len() >= limit
         });
         found
+    }
+
+    /// The bindings `implicit_type` matches `target_type` with, if it does
+    fn implicit_match_bindings(
+        &mut self, implicit_type: &Type, target_type: &Type, bindings: &TypeBindings,
+    ) -> Option<TypeBindings> {
+        match self.implicit_type_matches(implicit_type, target_type, bindings) {
+            ImplicitMatch::NoMatch => None,
+            ImplicitMatch::MatchedAsIs(bindings) | ImplicitMatch::Call(_, bindings) => Some(bindings),
+        }
+    }
+
+    /// The target of a trait implicit requested since `previous` whose subject is the unbound `typ`
+    pub(super) fn pending_implicit_of_subject(&self, typ: &Type, previous: ImplicitsMark) -> Option<Type> {
+        let Type::Variable(id) = self.follow_type(typ) else { return None };
+        let scope = self.implicits.last()?;
+        let start = previous.delayed.min(scope.delayed_implicits.len());
+        scope.delayed_implicits[start..].iter().filter(|implicit| !implicit.optional).find_map(|implicit| {
+            let target = self.follow_type(&self.expr_types[&implicit.destination]);
+            let (_, args) = target.trait_application(&self.bindings, self.compiler)?;
+            let is_subject = matches!(self.follow_type(args?.first()?), Type::Variable(subject) if subject == id);
+            is_subject.then(|| target.clone())
+        })
+    }
+
+    /// The function type of the impl pending for `parameter`, if `actual` only fits it with its effects in other slots
+    pub(super) fn function_subject_of_impl(
+        &mut self, parameter: &Type, previous: ImplicitsMark, actual: &Type,
+    ) -> Option<Type> {
+        let Type::Function(function) = self.follow_type(actual).clone() else { return None };
+        // `resume` can't be wrapped in an evidence adapter
+        if self.is_resume_env(&function.environment) {
+            return None;
+        }
+        let target = self.pending_implicit_of_subject(parameter, previous)?;
+        let open = FunctionType {
+            environment: self.next_type_variable(),
+            effects: self.fresh_effect_row(),
+            ..(*function).clone()
+        };
+        let search = target.with_arg(0, Type::Function(Shared::new(open.clone())))?;
+
+        let mut bindings = TypeBindings::default();
+        let mut matches = self.implicit_matches(&search, &bindings, 2);
+        // An undecided function is made a `once fn` when several impls match, see [Self::decide_once]
+        if matches.len() > 1
+            && let Type::Variable(once) = self.follow_type(&function.once)
+        {
+            bindings.insert(*once, Type::ONCE);
+            matches = self.implicit_matches(&search, &bindings, 2);
+        }
+        let [found] = matches.as_slice() else { return None };
+
+        let effects = open.effects.follow_all_two(&self.bindings, found);
+        let same_effects = self.same_effects_in_other_slots(&function.effects, &effects)?;
+        self.bindings.extend(same_effects);
+        Some(Type::Function(Shared::new(FunctionType { effects, ..open })))
+    }
+
+    /// The bindings for both rows to hold the same effects, unless they also fit slot for slot
+    fn same_effects_in_other_slots(&self, a: &Type, b: &Type) -> Option<TypeBindings> {
+        if self.row_unify(a, b, &mut TypeBindings::default()).is_ok() {
+            return None;
+        }
+        let mut bindings = TypeBindings::default();
+        let same = self.row_subtype(a, b, &mut bindings).is_ok() && self.row_subtype(b, a, &mut bindings).is_ok();
+        same.then_some(bindings)
     }
 
     /// Whether the implicit requested for `destination` has been found yet

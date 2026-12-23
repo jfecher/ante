@@ -17,7 +17,10 @@ use crate::{
     type_inference::{
         TypeChecker, Variance,
         kinds::Kind,
-        row::{RowEnd, RowKind, RowMatch, RowMode, canonicalize_row, construct_row, flatten_row_into, is_open},
+        row::{
+            RowEnd, RowKind, RowMatch, RowMode, canonicalize_row, construct_row, effects_before_row_variables,
+            flatten_row_into, is_open,
+        },
     },
 };
 
@@ -690,7 +693,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         if m.a_open.is_empty() {
             self.bind_projections(&mut m.b_leftover, &[], sides.1, new_bindings)?;
         }
-        self.row_unify_generic(RowKind::Places, m, sides, new_bindings)
+        self.row_unify_places(m, sides, new_bindings)
     }
 
     /// True if the unbound `variable` is itself an entry of `places`
@@ -744,6 +747,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let none = TypeBindings::default();
         let mut now = Vec::new();
         let mut deferred = Vec::new();
+
+        let open = || self.collect_effects(&self.current_effect_row, &none).iter().any(is_open);
         for entry in self.collect_effects(effects, &none) {
             match (self.mutated_places(&entry), entry) {
                 (Some(places), _) => {
@@ -756,6 +761,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                     self.push_mutate(&mut deferred, local);
                 },
                 (None, entry @ Type::Variable(_)) => deferred.push(entry),
+                (None, entry @ Type::Generic(_)) if open() => deferred.push(entry),
                 (None, entry) => now.push(entry),
             }
         }
@@ -857,6 +863,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         if is_loop_part {
             kept.push(self.next_variable(Kind::Effect));
         }
+        effects_before_row_variables(&mut kept);
         let kept = Type::effects(&kept, &self.bindings, &none);
         self.unify(&kept, &function.effects, TypeErrorKind::Effects, lambda);
 

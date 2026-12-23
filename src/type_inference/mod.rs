@@ -1486,24 +1486,24 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let expected_fn = expected_fn.clone();
 
         // Without an environment to infer (e.g. a bare `fn` annotation) we can't introduce a
-        // closure, so the rows need to match slot for slot. See [row::RowRelation::Same].
+        // closure, so the rows need to match slot for slot. See [Self::row_unify].
         if !already_coerced && !matches!(self.follow_type(&expected_fn.environment), Type::Variable(_)) {
+            let mut bindings = TypeBindings::default();
+            if self.row_unify(&actual_fn.effects, &expected_fn.effects, &mut bindings).is_ok() {
+                self.bindings.extend(bindings);
+                return false;
+            }
             if !self.unify(actual, expected, kind, expr) {
                 return true;
             }
-            // `unify` already found the actual row within the expected one. If the reverse holds as
-            // well then both rows have the same effects, although not necessarily in the same
-            // slots.
-            let same_effects =
-                self.try_unify(&expected_fn.effects, &actual_fn.effects).map(|b| self.bindings.extend(b));
-            let mut bindings = TypeBindings::default();
-            let same_slots = self.row_unify(&actual_fn.effects, &expected_fn.effects, &mut bindings);
-            if same_effects.is_ok() && same_slots.is_ok() {
-                self.bindings.extend(bindings);
-            } else if same_effects.is_ok() && self.is_top_level_function(expr) {
+            // `unify` found actual within expected, the reverse too means the same effects in other slots
+            if let Ok(bindings) = self.try_unify(&expected_fn.effects, &actual_fn.effects)
+                && self.is_top_level_function(expr)
+            {
                 // Top-level functions and effect operations can be called without an environment,
                 // so we can wrap them in a function which passes each effect from the slot it
                 // resolves to
+                self.bindings.extend(bindings);
                 self.current_extended_context_mut().insert_function_coercion(expr, expected.clone());
             } else {
                 self.report_function_part(FunctionPart::Effects, &actual_fn.effects, &expected_fn.effects, kind, expr);

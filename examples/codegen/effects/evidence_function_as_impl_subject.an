@@ -1,0 +1,30 @@
+main () =
+    handle
+        forward (do emit 100)
+        println (total (do emit 100))
+    | emit (x: I32) ->
+        print "outer "
+        println x
+        resume ()
+
+// Streams require `Emit elem` then the effect polymorphic `e`. `forward` here is written the other
+// way around so it requires a compiler-inserted wrapper when it gets called.
+forward (k: fn Unit -> Unit can e): Unit can e, Print =
+    both k one |> iter println
+
+// `foldl` also widens the `Stream` dictionary of the wrapped function to add `Panic`
+total (k: fn Unit -> Unit can e) =
+    both k one |> foldl 0 (fn acc x -> assert true; acc + x)
+
+both (g: fn Unit -> Unit can a) (h: fn Unit -> Unit can b) = move fn () ->
+    g ()
+    h ()
+
+one (): Unit can Emit I32 = emit 1
+
+// args: --delete-binary --no-color
+// expected stdout:
+// outer 100
+// 1
+// outer 100
+// 1

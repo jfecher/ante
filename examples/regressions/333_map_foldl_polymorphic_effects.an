@@ -1,0 +1,8 @@
+main () =
+    repro []
+
+repro (xs: s) {Stream s Unit e} =
+    foldl (map xs fn x -> x) () (fn _ _ -> assert true)
+
+// args: --delete-binary --no-color
+// expected stdout:

@@ -833,6 +833,9 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             if index > 0 && matches!(self.follow_type(&expected_arg_type.typ), Type::Function(_)) {
                 self.resolve_call_implicits_early(implicits_before_call);
             }
+            let parameter = &expected_arg_type.typ;
+            let is_subject =
+                index_method.is_none() && self.pending_implicit_of_subject(parameter, implicits_before_call).is_some();
             let actual = match &first_argument {
                 // Already inferred to resolve the callee, inferring it again would repeat its side effects
                 Some((first, typ)) if *first == arg.expr => typ.clone(),
@@ -841,8 +844,18 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                     let hint = self.next_type_variable();
                     self.infer_expr(arg.expr, &hint)
                 },
-                _ => self.infer_expr(arg.expr, &expected_arg_type.typ),
+                // The subject of an impl is left unbound since the impl may need a function wrapped
+                _ if is_subject => {
+                    let hint = self.next_type_variable();
+                    self.infer_expr(arg.expr, &hint)
+                },
+                _ => self.infer_expr(arg.expr, parameter),
             };
+            if is_subject
+                && let Some(subject) = self.function_subject_of_impl(parameter, implicits_before_call, &actual)
+            {
+                self.unify(&subject, parameter, kind, arg.expr);
+            }
             errors_before = self.type_errors_reported.get();
             let actual = match index_method {
                 Some(method) if index == 0 => {

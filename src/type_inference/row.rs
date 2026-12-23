@@ -262,6 +262,34 @@ pub(super) fn effects_before_row_variables(entries: &mut [Type]) {
     entries.sort_by_key(|entry| RowKind::Effects.head(entry).is_none());
 }
 
+/// Which of a row's `len` entries `slots` resolved to
+fn matched_slots(slots: &[Option<usize>], len: usize) -> Vec<bool> {
+    let mut matched = vec![false; len];
+    slots.iter().flatten().for_each(|slot| matched[*slot] = true);
+    matched
+}
+
+/// The entries of `list` that `other` lacks, in order, given whether each concrete one was `matched`
+fn lacking_entries(list: &[Type], other: &[Type], matched: impl IntoIterator<Item = bool>) -> Vec<Type> {
+    let mut matched = matched.into_iter();
+    let lacking = |entry: &&Type| match is_open(entry) {
+        true => !other.contains(entry),
+        false => !matched.next().unwrap(),
+    };
+    list.iter().filter(lacking).cloned().collect()
+}
+
+/// Removes repeated entries, keeping the first of each
+fn dedup_row(entries: &mut Vec<Type>) {
+    let mut kept = Vec::with_capacity(entries.len());
+    for entry in entries.drain(..) {
+        if !kept.contains(&entry) {
+            kept.push(entry);
+        }
+    }
+    *entries = kept;
+}
+
 /// True if this is an effect over places like `Mutate 'p`. These have no handlers, so there is no
 /// need to distinguish between repeats of them.
 fn is_places_effect(effect: &Type) -> bool {
@@ -316,8 +344,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     fn row_match_from_slots(
         a_open: Vec<Type>, a_concrete: Vec<Type>, b_open: Vec<Type>, b_concrete: Vec<Type>, slots: Vec<Option<usize>>,
     ) -> RowMatch {
-        let mut b_matched = vec![false; b_concrete.len()];
-        slots.iter().flatten().for_each(|slot| b_matched[*slot] = true);
+        let b_matched = matched_slots(&slots, b_concrete.len());
 
         let a_leftover =
             a_concrete.into_iter().zip(slots).filter_map(|(item, slot)| slot.is_none().then_some(item)).collect();
@@ -326,21 +353,24 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         RowMatch { a_open, b_open, a_leftover, b_leftover }
     }
 
-    /// Flattens two effect rows and resolves `a`'s concrete effects against `b`'s according to
-    /// `relation`, see [resolve_row]. Returns `None` if either row contains an error type.
-    fn match_rows(
-        &self, a: &Type, b: &Type, variance: Variance, relation: RowRelation, new_bindings: &mut TypeBindings,
-    ) -> Result<Option<RowMatch>, ()> {
+    /// Flattens two effect rows, or `None` if either holds an error type
+    fn flatten_effect_rows(
+        &self, a: &Type, b: &Type, new_bindings: &mut TypeBindings,
+    ) -> Option<(Vec<Type>, Vec<Type>)> {
         let a_list = self.collect_and_merge_effects(a, new_bindings);
         let b_list = self.collect_and_merge_effects(b, new_bindings);
+        let error = a_list.iter().chain(&b_list).any(|effect| effect.is_error());
+        (!error).then_some((a_list, b_list))
+    }
 
-        if a_list.iter().chain(b_list.iter()).any(|effect| effect.is_error()) {
-            return Ok(None);
-        }
-
-        let (a_open, a_concrete): (Vec<Type>, Vec<Type>) = a_list.into_iter().partition(is_open);
-        let (b_open, b_concrete): (Vec<Type>, Vec<Type>) = b_list.into_iter().partition(is_open);
-
+    /// Resolves each entry of the effect row `a` to an entry of `b`, see [resolve_row]
+    fn resolve_effects(
+        &self, a: &[Type], b: &[Type], relation: RowRelation, new_bindings: &mut TypeBindings,
+    ) -> Result<Vec<Option<usize>>, ()> {
+        let variance = match relation {
+            RowRelation::Same => Variance::Invariant,
+            RowRelation::Within => Variance::Contravariant,
+        };
         let head = |effect: &Type| RowKind::Effects.head(effect);
         let ordered = |effect: &Type| !is_places_effect(effect);
         // `subtype_matching_effect` tries each comparison on a copy of the bindings, so a failed
@@ -349,27 +379,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             let b_effect = std::slice::from_ref(b_effect);
             self.subtype_matching_effect(b_effect, |_| false, a_effect, variance, new_bindings).is_some()
         };
-        let slots = resolve_row(&a_concrete, &b_concrete, relation, head, ordered, same)?;
-
-        let mut row_match = Self::row_match_from_slots(a_open, a_concrete, b_open, b_concrete, slots);
-
-        // The effects performed within a row are a set, so remove any repeats from the leftover
-        // effects and row variables
-        if relation == RowRelation::Within {
-            let dedup = |entries: &mut Vec<Type>| {
-                let mut kept: Vec<Type> = Vec::with_capacity(entries.len());
-                entries.retain(|entry| {
-                    let new = !kept.contains(entry);
-                    if new {
-                        kept.push(entry.clone());
-                    }
-                    new
-                });
-            };
-            dedup(&mut row_match.a_leftover);
-            dedup(&mut row_match.a_open);
-        }
-        Ok(Some(row_match))
+        resolve_row(a, b, relation, head, ordered, same)
     }
 
     /// Row-subtype two rows, adding `a`'s open ends to `b` rather than binding them to `b`'s other entries.
@@ -395,16 +405,22 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
     /// Row-subtype two effect rows: is `a`'s actual set of effects permitted by `b`'s expected set?
     pub(super) fn row_subtype(&self, a: &Type, b: &Type, new_bindings: &mut TypeBindings) -> Result<(), ()> {
-        let Some(m) = self.match_rows(a, b, Variance::Contravariant, RowRelation::Within, new_bindings)? else {
-            return Ok(());
-        };
+        let Some((a_list, b_list)) = self.flatten_effect_rows(a, b, new_bindings) else { return Ok(()) };
+        let (a_open, a_concrete): (Vec<Type>, Vec<Type>) = a_list.into_iter().partition(is_open);
+        let (b_open, b_concrete): (Vec<Type>, Vec<Type>) = b_list.into_iter().partition(is_open);
+        let slots = self.resolve_effects(&a_concrete, &b_concrete, RowRelation::Within, new_bindings)?;
+        let mut m = Self::row_match_from_slots(a_open, a_concrete, b_open, b_concrete, slots);
+
+        // The effects performed within a row are a set
+        dedup_row(&mut m.a_leftover);
+        dedup_row(&mut m.a_open);
         self.row_subtype_generic(RowKind::Effects, m, (RowEnd::Exact, RowEnd::Exact), new_bindings)
     }
 
-    /// Unify two rows, both must end up with the same set of entries.
+    /// Unify two places rows, both must end up with the same set of entries.
     /// `sides` are how `a`'s and `b`'s ends are bound, see [RowEnd].
-    pub(super) fn row_unify_generic(
-        &self, kind: RowKind, m: RowMatch, sides: (RowEnd, RowEnd), new_bindings: &mut TypeBindings,
+    pub(super) fn row_unify_places(
+        &self, m: RowMatch, sides: (RowEnd, RowEnd), new_bindings: &mut TypeBindings,
     ) -> Result<(), ()> {
         let RowMatch { a_open, b_open, mut a_leftover, mut b_leftover } = m;
         let (mut a_open, mut b_open) = cancel_shared_open(a_open, b_open);
@@ -412,10 +428,10 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         // Against a closed row, every open end is bound to that row's remaining entries
         match (a_open.is_empty(), b_open.is_empty()) {
             (false, true) if a_leftover.is_empty() => {
-                return a_open.iter().try_for_each(|end| self.bind_end(kind, end, &b_leftover, sides.0, new_bindings));
+                return a_open.iter().try_for_each(|end| self.bind_places_end(end, &b_leftover, sides.0, new_bindings));
             },
             (true, false) if b_leftover.is_empty() => {
-                return b_open.iter().try_for_each(|end| self.bind_end(kind, end, &a_leftover, sides.1, new_bindings));
+                return b_open.iter().try_for_each(|end| self.bind_places_end(end, &a_leftover, sides.1, new_bindings));
             },
             _ => (),
         }
@@ -436,21 +452,68 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             },
             (Some(a_end), Some(b_end)) => {
                 // Each end absorbs what the other side has that it lacks, sharing a fresh end
-                let fresh = self.next_variable(kind.variable_kind());
+                let fresh = self.next_variable(Kind::Place);
                 a_leftover.push(fresh.clone());
                 b_leftover.push(fresh);
-                self.bind_end(kind, a_end, &b_leftover, sides.0, new_bindings)?;
-                self.bind_end(kind, b_end, &a_leftover, sides.1, new_bindings)
+                self.bind_places_end(a_end, &b_leftover, sides.0, new_bindings)?;
+                self.bind_places_end(b_end, &a_leftover, sides.1, new_bindings)
             },
         }
     }
 
     /// Unify two effect rows
     pub(super) fn row_unify(&self, a: &Type, b: &Type, new_bindings: &mut TypeBindings) -> Result<(), ()> {
-        let Some(m) = self.match_rows(a, b, Variance::Invariant, RowRelation::Same, new_bindings)? else {
-            return Ok(());
+        let Some((mut a_list, mut b_list)) = self.flatten_effect_rows(a, b, new_bindings) else { return Ok(()) };
+        // A row variable in both rows is an entry of each, so neither row grows through it
+        let a_end = a_list.pop_if(|entry| is_open(entry) && !b_list.contains(entry));
+        let b_end = b_list.pop_if(|entry| is_open(entry) && !a_list.contains(entry));
+
+        let concrete = |list: &[Type]| list.iter().filter(|entry| !is_open(entry)).cloned().collect::<Vec<_>>();
+        let (a_concrete, b_concrete) = (concrete(&a_list), concrete(&b_list));
+        let slots = self.resolve_effects(&a_concrete, &b_concrete, RowRelation::Same, new_bindings)?;
+        let b_matched = matched_slots(&slots, b_concrete.len());
+        let mut a_leftover = lacking_entries(&a_list, &b_list, slots.iter().map(Option::is_some));
+        let mut b_leftover = lacking_entries(&b_list, &a_list, b_matched);
+
+        // With both rows open, each takes what it lacks from the other and they share a new end
+        if a_end.is_some() && b_end.is_some() {
+            let fresh = self.next_variable(Kind::Effect);
+            a_leftover.push(fresh.clone());
+            b_leftover.push(fresh);
+        }
+        self.bind_end_to_leftover(a_end, &b_leftover, new_bindings)?;
+        self.bind_end_to_leftover(b_end, &a_leftover, new_bindings)?;
+        self.same_slots(a, b, new_bindings).then_some(()).ok_or(())
+    }
+
+    /// Bind a row's end to the entries it lacks, which for a closed row may only be empty row variables
+    fn bind_end_to_leftover(
+        &self, end: Option<Type>, leftover: &[Type], new_bindings: &mut TypeBindings,
+    ) -> Result<(), ()> {
+        match end {
+            Some(end) => self.bind_row_end(RowKind::Effects, &end, leftover, new_bindings),
+            None => leftover.iter().try_for_each(|entry| match is_open(entry) {
+                true => self.bind_row_end(RowKind::Effects, entry, &[], new_bindings),
+                false => Err(()),
+            }),
+        }
+    }
+
+    /// True if both rows hold the same entries in the same slots
+    fn same_slots(&self, a: &Type, b: &Type, new_bindings: &mut TypeBindings) -> bool {
+        // `Mutate` carries no evidence
+        let mut slots = |row: &Type| {
+            let mut entries = self.collect_and_merge_effects(row, new_bindings);
+            entries.retain(|entry| !is_places_effect(entry));
+            entries
         };
-        self.row_unify_generic(RowKind::Effects, m, (RowEnd::Exact, RowEnd::Exact), new_bindings)
+        let head = |entry: &Type| RowKind::Effects.head(entry);
+        let same = |(a, b): (&Type, &Type)| match (head(a), head(b)) {
+            (None, None) => a == b,
+            (a_head, b_head) => a_head == b_head,
+        };
+        let (a, b) = (slots(a), slots(b));
+        a.len() == b.len() && a.iter().zip(&b).all(same)
     }
 
     /// Bind a row's open end to the row of `entries`, checking any mode a places end has

@@ -65,6 +65,20 @@ run () =
     _a = if true then twice seven else once_ seven
     _b = if true then first 3 else second 4
 
+// Effects are ordered, so swapping order is invalid. Functions get around this via compiler-inserted wrappers
+swap_boxed (b: Boxed (e & d)): Boxed (d & e) = b
+
+swap_function (f: fn Unit [env] -> Unit can e, d): fn Unit [env] -> Unit can d, e = f
+
+join (g: fn Unit -> Unit can a) (h: fn Unit -> Unit can b) = move fn () ->
+    g ()
+    h ()
+
+// Nor can an effect move to the other side of a row variable
+effect_past_variable (k: fn Unit -> Unit can e) (l: fn Unit -> Unit can Log) =
+    joined = Some (join k l)
+    _moved: Maybe (fn Unit [_] -> Unit can Log, e) = joined
+
 main () = ()
 
 impl drop_boxed: Drop (Boxed e) pure with
@@ -121,5 +135,22 @@ impl drop_boxed: Drop (Boxed e) pure with
 // 66 |     _b = if true then first 3 else second 4
 //    |                                    ^^^^^^^^
 // 
-// Found 8 errors and 0 warnings
+// examples/typechecking/effect_row_mismatch.an:69:48
+// 68 | // Effects are ordered, so swapping order is invalid. Functions get around this via compiler-inserted wrappers
+//    | // error: The body of this function has type Boxed (e, d) but it is expected to return Boxed (d, e)
+// 69 | swap_boxed (b: Boxed (e & d)): Boxed (d & e) = b
+//    |                                                ^
+// 
+// examples/typechecking/effect_row_mismatch.an:71:85
+//    | // error: This function can perform e, d but it is expected to perform d, e
+// 71 | swap_function (f: fn Unit [env] -> Unit can e, d): fn Unit [env] -> Unit can d, e = f
+//    |                                                                                     ^
+// 
+// examples/typechecking/effect_row_mismatch.an:80:54
+// 79 |     joined = Some (join k l)
+//    |     // error: Type annotation Maybe (fn Unit => Unit can Log, e) does not match the inferred type Maybe (fn Unit => Unit can e, Log)
+// 80 |     _moved: Maybe (fn Unit [_] -> Unit can Log, e) = joined
+//    |                                                      ^^^^^^
+// 
+// Found 11 errors and 0 warnings
 
