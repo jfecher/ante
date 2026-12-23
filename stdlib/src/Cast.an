@@ -261,15 +261,15 @@ count_digits (x: U64): Usz =
 decimal_string (var magnitude: U64) (negative: Bool): String =
     sign_length = if negative then 1 else 0
     len = count_digits magnitude + sign_length
-    string = String.uninitialized len
+    var string = String.uninitialized len
     if negative then
-        ptr_store string.characters '-'
+        string.characters.[0] := '-'
 
     var pos = len
     while
         pos -= 1
         digit = magnitude % 10 + U64 '0'
-        array_insert string.characters pos (Char digit)
+        string.characters.[pos] := Char digit
         magnitude /= 10
         magnitude > 0
     do ()
@@ -306,8 +306,8 @@ impl cast_isz_string: Cast Isz String pure with cast x = signed_to_string (I64 x
 #pub
 impl cast_char_string: Cast Char String pure with
     cast c =
-        string = String.uninitialized 1
-        ptr_store string.characters c
+        var string = String.uninitialized 1
+        string.characters.[0] := c
         string
 
 #pub

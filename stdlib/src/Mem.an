@@ -28,6 +28,16 @@ deref_ptr (p: Ptr t): t =
 ptr_store (p: Ptr a) (value: a): Unit =
     intrinsic "Write" p value
 
+/// Store `value` in `slot`, returning the previous value in the slot.
+///
+/// This is identical to `slot.* := value` except it returns the previous
+/// value in the reference instead of dropping it.
+#pub
+replace (slot: mut t) (value: t): t =
+    old = deref slot
+    ptr_store (ref_to_ptr slot) value
+    old
+
 #pub
 array_insert (p: Ptr a) (index: Usz) (value: a): Unit =
     offset p index |> ptr_store value

@@ -86,8 +86,8 @@ with_capacity (capacity: Usz): String =
 #pub
 push (s: String) (c: Char): String =
     length = len s
-    result = extend_uninitialized s 1
-    array_insert result.characters length c
+    var result = extend_uninitialized s 1
+    result.characters.[length] := c
     result
 
 /// True if no other string shares this string's characters and they may be mutated
@@ -189,7 +189,7 @@ is_valid_utf8_bytes (data: Ptr U8) (len: Usz): Bool =
         if state == accept and i + 8 <= len and is_ascii_word (offset_bytes data i) then
             i += 8
         else
-            b = deref_ptr (offset_bytes data i)
+            b = data.[i].*
 
             // SAFETY: `table` has 400 entries: 256 byte-class entries followed by
             // 9 states * 16 classes = 144 transition entries. The unchecked reads
@@ -231,14 +231,14 @@ reverse (var s: String): String =
         for i in 0 .. len / 2 do
             opposite_i = len - i - 1
             c: Char = s.characters.[i]
-            array_insert s.characters i (s.characters.[opposite_i])
-            array_insert s.characters opposite_i c
+            s.characters.[i] := s.characters.[opposite_i].*
+            s.characters.[opposite_i] := c
         s
     else
         len = len s
-        reversed = uninitialized len
+        var reversed = uninitialized len
         for i in 0 .. len do
-            array_insert reversed.characters i (deref_ptr (offset s.characters (len - i - 1)))
+            reversed.characters.[i] := s.characters.[len - i - 1].*
         reversed
 
 /// Split a string at the given character. Emits substrings
@@ -350,10 +350,7 @@ chars (s: String) =
 /// Accesses the byte at the `i` index of this string. This is an unchecked version of `byte_at` and should be avoided unless you can verify that `i` does not go out of bounds. This can cause UB if the invariant was not followed.
 #pub
 byte_at_unchecked (s: ref String) (i: Usz): U8 =
-    var data = transmute s.characters : Usz
-
-    ptr = data + i
-    deref_ptr <| transmute ptr : Ptr U8
+    U8 s.characters.[i].*
 
 /// Accesses the byte at the `i` index of this string. Panics if `i` is out of bounds. `byte_at_unchecked` is the unchecked version of this function
 #pub
@@ -409,14 +406,14 @@ power_of_two_radix_string (var n: U64) (bits: U64): String =
         length += 1
         rest := shr rest bits
 
-    string = uninitialized length
+    var string = uninitialized length
     mask = shl 1 bits - 1
     var pos = length
     while pos > 0 do
         pos -= 1
         digit = U8 (band n mask)
         char = if digit < 10 then U8 '0' + digit else U8 'A' + digit - 10
-        array_insert string.characters pos (Char char)
+        string.characters.[pos] := Char char
         n := shr n bits
     string
 
@@ -771,9 +768,9 @@ to_ascii_lowercase (s: ref String): String =
     all_lower = all (chars (clone s)) fn c -> c < 'A' or c > 'Z'
     if all_lower then return clone s
 
-    result = uninitialized len
+    var result = uninitialized len
     for i in 0 .. len do
-        array_insert result.characters i (to_ascii_lower s.characters.[i])
+        result.characters.[i] := to_ascii_lower s.characters.[i]
     result
 
 /// Returns the given string with each ASCII letter converted to uppercase.
@@ -784,9 +781,9 @@ to_ascii_uppercase (s: ref String): String =
     all_upper = all (chars (clone s)) fn c -> c < 'a' or c > 'z'
     if all_upper then return clone s
 
-    result = uninitialized len
+    var result = uninitialized len
     for i in 0 .. len do
-        array_insert result.characters i (to_ascii_upper s.characters.[i])
+        result.characters.[i] := to_ascii_upper s.characters.[i]
     result
 
 #pub

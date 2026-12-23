@@ -14,8 +14,8 @@ array_get_unchecked (array: ref Array n t) (i: Usz): ref t =
 /// Unsafe set without bounds-checking
 #pub
 array_set_unchecked (array: mut Array n t) (i: Usz) (v: t): Unit can Mutate 'array =
-    ptr: Ptr t = transmute array
-    ptr_store (offset ptr i) v
+    var ptr: Ptr t = transmute array
+    ptr.[i] := v
 
 #pub
 array_get (array: ref Array n t) (index: Usz): ref t can Panic =

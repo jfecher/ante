@@ -47,8 +47,8 @@ physical_index (d: ref Deque t) (i: Usz): Usz =
     index = d.head + i
     if index >= d.cap then index - d.cap else index
 
-slot (d: ref Deque t) (i: Usz): Ptr t =
-    offset d.data (physical_index d i)
+slot (d: ref Deque t) (i: Usz): ref! t =
+    offset d.data (physical_index d i) |> ptr_to_ref
 
 allocate (n: Usz): Ptr t =
     elem_size = size_of (MkType: Type t)
@@ -89,7 +89,8 @@ reserve (d: mut Deque t) (additional: Usz): Unit can Panic, Mutate 'd =
 push_back (d: mut Deque t) (elem: t): Unit can Panic, Mutate 'd =
     if d.len == d.cap then
         reserve d 1
-    ptr_store (slot d d.len) elem
+
+    d.data.[physical_index d d.len] := elem
     d.len += 1
 
 /// Push an element onto the front of the deque
@@ -98,7 +99,7 @@ push_front (d: mut Deque t) (elem: t): Unit can Panic, Mutate 'd =
     if d.len == d.cap then
         reserve d 1
     d.head := if d.head == 0 then d.cap - 1 else d.head - 1
-    ptr_store (offset d.data d.head) elem
+    d.data.[d.head] := elem
     d.len += 1
 
 /// Remove and return the last element, returning None if the deque was empty
@@ -107,14 +108,14 @@ pop_back (d: mut Deque t): Maybe t can Mutate 'd =
     if d.len == 0 then None
     else
         d.len -= 1
-        Some (deref_ptr (slot d d.len))
+        Some (slot d d.len |> deref)
 
 /// Remove and return the first element, returning None if the deque was empty
 #pub
 pop_front (d: mut Deque t): Maybe t can Mutate 'd =
     if d.len == 0 then None
     else
-        elem = deref_ptr (offset d.data d.head)
+        elem = deref d.data.[d.head]
         d.head := physical_index d 1
         d.len -= 1
         Some elem
@@ -124,7 +125,7 @@ pop_front (d: mut Deque t): Maybe t can Mutate 'd =
 #pub
 get (d: ref Deque t) (i: Usz): ref! t can Fail =
     fail_if (i >= d.len)
-    transmute (slot d i)
+    slot d i
 
 /// A reference to the first element. Fails if the deque is empty.
 #pub
@@ -135,13 +136,13 @@ front (d: ref Deque t): ref! t can Fail = get d 0
 back (d: ref Deque t): ref! t can Fail =
     if d.len == 0 then fail ()
     // Using get here would perform an additional bounds check
-    transmute (slot d (d.len - 1))
+    slot d (d.len - 1)
 
 /// Remove and drop every element. The capacity is unchanged.
 #pub
 clear (d: mut Deque t) {Drop t e}: Unit can e, Mutate 'd =
-    for i in 0 .. d.len do
-        drop (deref_ptr (slot d i))
+    for i in 0 .. len d do
+        slot d i |> deref |> drop
     d.head := 0
     d.len := 0
 
@@ -151,8 +152,7 @@ impl print_deque {Display t e}: Display (Deque t) e with
         print "["
         for i in 0 .. d.len do
             if i != 0 then print ", "
-            elem: ref t = ptr_to_ref (slot d i)
-            print elem
+            print (slot d i)
         print "]"
 
 #pub
@@ -160,7 +160,7 @@ impl extract_deque: Extract (ref 'd Deque t) Usz (ref 'd! t) Panic with
     (.[]) d i =
         if i >= d.len then
             panic "Deque index out of bounds"
-        transmute (slot d i)
+        slot d i
 
 #pub
 impl insert_deque {Drop t e}: Insert (mut 'd Deque t) Usz t (Panic & Mutate 'd! & e) with
@@ -172,7 +172,7 @@ impl insert_deque {Drop t e}: Insert (mut 'd Deque t) Usz t (Panic & Mutate 'd! 
 impl stream_deque: Stream (Deque a) a pure with
     stream d =
         for i in 0 .. d.len do
-            emit (deref_ptr (slot d i))
+            slot d i |> deref |> emit
 
         // Every element was moved out, so only the buffer is left to free
         if d.cap != 0 then
@@ -183,7 +183,7 @@ impl stream_deque: Stream (Deque a) a pure with
 impl stream_ref_deque: Stream (ref 'd Deque a) (ref 'd! a) pure with
     stream d =
         for i in 0 .. d.len do
-            emit (ptr_to_ref (slot d i))
+            slot d i |> emit
 
 #pub
 impl eq_deque {Eq t e}: Eq (Deque t) e with
@@ -191,9 +191,7 @@ impl eq_deque {Eq t e}: Eq (Deque t) e with
         if l.len != r.len then
             return false
         for i in 0 .. l.len do
-            a: ref t = ptr_to_ref (slot l i)
-            b: ref t = ptr_to_ref (slot r i)
-            if a != b then
+            if slot l i != slot r i then
                 return false
         true
 
@@ -202,8 +200,8 @@ impl clone_deque {Clone t}: Clone (Deque t) with
     clone d =
         var result = with_capacity d.len
         for i in 0 .. d.len do
-            elem: ref t = ptr_to_ref (slot d i)
-            ptr_store (offset result.data i) (clone elem)
+            elem = slot d i
+            result.data.[i] := clone elem
         result.len := d.len
         result
 
@@ -212,5 +210,5 @@ impl drop_deque {Drop t e}: Drop (Deque t) e with
     drop (d: Deque t) =
         if d.cap != 0 then
             for i in 0 .. d.len do
-                drop (deref_ptr (slot d i))
+                slot d i |> deref |> drop
             deallocate d.data

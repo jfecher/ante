@@ -46,18 +46,17 @@ is_empty (heap: ref MaxHeap t): Bool = len heap == 0
 #pub
 len (heap: ref MaxHeap t): Usz = heap.data.len
 
-element (heap: ref MaxHeap t) (i: Usz): ref t =
-    ptr_to_ref (offset heap.data.data i)
+element (heap: ref MaxHeap t) (i: Usz): ref! t =
+    Vec.get_unchecked heap.data i
 
 less (heap: ref MaxHeap t) (i: Usz) (j: Usz): Bool =
     (<) = heap.cmp.(<)
     element heap i < element heap j
 
 swap_elements (heap: mut MaxHeap t) (i: Usz) (j: Usz): Unit can Mutate 'heap =
-    data = heap.data.data
-    tmp = deref_ptr (offset data i)
-    ptr_store (offset data i) (deref_ptr (offset data j))
-    ptr_store (offset data j) tmp
+    tmp = deref heap.data.data.[i]
+    heap.data.data.[i] := deref heap.data.data.[j]
+    heap.data.data.[j] := tmp
 
 sift_up (heap: mut MaxHeap t) (start: Usz): Unit can Mutate 'heap =
     var i = start
@@ -102,7 +101,7 @@ pop (heap: mut MaxHeap t): Maybe t can Mutate 'heap =
 
 /// A reference to the greatest element. Fails if the heap is empty.
 #pub
-peek (heap: ref MaxHeap t): ref t can Fail =
+peek (heap: ref MaxHeap t): ref! t can Fail =
     if is_empty heap then fail ()
     element heap 0
 

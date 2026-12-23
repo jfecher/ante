@@ -1,4 +1,4 @@
-import Std.Collections.HashMap.module, impl, entry, or_insert, MapEntry, Occupied, Vacant
+import Std.Collections.HashMap.module, impl, entry, or_insert, Occupied, Vacant
 
 main () =
     abort_on_fail do
@@ -36,6 +36,7 @@ main () =
     test_insert_duplicate ()
     test_collision_management ()
     test_insert_with ()
+    test_insert_with_owned ()
     test_churn ()
 
 test_entry_or_insert () =
@@ -140,6 +141,21 @@ test_insert_with () =
     assert <| (get m 1 ~> try) is Some 11
     assert <| (get m 2 ~> try) is Some 20
     assert <| (get m 3 ~> try) is Some 30
+
+// Regression: ensure we don't double-drop overwritten values
+test_insert_with_owned () =
+    key () = "key" ++ cast 1u8
+    var m = HashMap.empty ()
+    insert_with m (key ()) ("first" ++ cast 1u8) (_ ++ "!")
+    insert_with m (key ()) "unused" (_ ++ "!")
+    assert <| m.[key ()] == "first1!"
+
+    // A removed entry's slot no longer owns its key or value
+    assert <| remove m (key ()) is Some _
+    insert_with m (key ()) ("second" ++ cast 2u8) (_ ++ "?")
+    insert_with m (key ()) "unused" (_ ++ "?")
+    assert <| m.[key ()] == "second2?"
+    assert <| len m == 1
 
 // `Mutate` of the local map isn't part of this row, even though the `Insert` impl is found late
 insert_in_closed_row (): I32 can Panic =

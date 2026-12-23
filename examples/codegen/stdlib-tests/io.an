@@ -1,4 +1,4 @@
-import Std.IO.create_dir, create_dir_all, read_file
+import Std.IO.create_dir, create_dir_all
 import Std.IO.File.module, impl, write
 import Std.C
 import Std.Mem.null

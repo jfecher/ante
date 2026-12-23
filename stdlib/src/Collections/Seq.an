@@ -1,5 +1,5 @@
 import Std.C.malloc, realloc, memcpy, free
-import Std.Mem.Type, null
+import Std.Mem.Type, null, ptr_to_ref
 import Std.Bitwise.type, band, shr, bitwise_u64
 import Std.Sync.MaybeAtomic.type, Local, Shared, is_shared, load_acquire, store_release, fetch_add_relaxed, fetch_sub_acq_rel, compare_and_swap_acq_rel
 
@@ -167,7 +167,7 @@ push (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
     if not is_shared (MkType: Type mode) then
         // fast case: just insert the new element.
         if seq.len < d.cap and seq.len == d.written.value then
-            array_insert seq.data.elements (Usz seq.len) elem
+            seq.data.elements.[len seq] := elem
             d.written.value := new_len
             seq.len := new_len
             return seq
@@ -182,13 +182,13 @@ push (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
     alone = rc_of state == 1
     if seq.len < d.cap then
         if (alone or (state < saturated and load_acquire d.claimed == clones_of state and load_acquire d.pinned == seq.claim_start)) and seq.len == load_acquire d.written then
-            array_insert seq.data.elements (Usz seq.len) elem
+            seq.data.elements.[len seq] := elem
             store_release d.written new_len
             seq.len := new_len
             return seq
 
         if not alone and compare_and_swap_acq_rel d.written seq.len new_len == seq.len then
-            array_insert seq.data.elements (Usz seq.len) elem
+            seq.data.elements.[len seq] := elem
             store_release d.pinned seq.len
             seq.claim_start := seq.len
             store_release d.claimed (clones_of state)
@@ -202,7 +202,7 @@ push (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
 
 push_over_popped (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
     truncate seq.data seq.len
-    array_insert seq.data.elements (Usz seq.len) elem
+    seq.data.elements.[len seq] := elem
     seq.len += 1
     d = ptr_to_ref seq.data
     d.written.value := seq.len
@@ -211,7 +211,7 @@ push_over_popped (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
 truncate (data: Ptr (Data mode t)) (len: U32) {Drop t e}: Unit can e =
     d = ptr_to_ref data
     for i in (max len d.fork_point).* .. d.written.value do
-        drop (deref_ptr (offset data.elements (Usz i)))
+        drop <| deref data.elements.[Usz i]
     d.written.value := len
 
 push_exclusive (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
@@ -222,7 +222,7 @@ push_exclusive (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
     // and thus need to drop them here before writing over any.
     if seq.len < d.written.value then
         for i in (max seq.len d.fork_point).* .. d.written.value do
-            drop (deref_ptr (offset seq.data.elements (Usz i)))
+            drop <| deref seq.data.elements.[Usz i]
         d.written.value := seq.len
         d.pinned.value := 0
         if d.fork_point > seq.len then
@@ -239,7 +239,7 @@ push_exclusive (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
         moved = ptr_to_ref seq.data
         moved.cap := new_cap
 
-    array_insert seq.data.elements (Usz seq.len) elem
+    seq.data.elements.[len seq] := elem
     seq.len += 1
     d = ptr_to_ref seq.data
     d.written.value := seq.len
@@ -250,7 +250,7 @@ push_fork (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
 
     buffer = new_data (max (seq.len * 2) 1)
     memcpy buffer.elements seq.data.elements (len seq * size_of (MkType: Type t))
-    array_insert buffer.elements (Usz seq.len) elem
+    buffer.elements.[len seq] := elem
 
     b = ptr_to_ref buffer
     b.written.value := seq.len + 1
@@ -314,10 +314,9 @@ impl extract_seq: Extract (ref 's Seq t mode) Usz (imm 's! t) Panic with
 impl print_seq {p: Display t e}: Display (Seq t mode) e with
     print (seq: ref Seq t mode): Unit =
         print "["
-        for i in 0 .. seq.len do
+        for i in 0 .. len seq do
             if i != 0 then print ", "
-            elem = offset seq.data.elements (Usz i)
-            print (ptr_to_ref elem)
+            print (seq.data.elements.[i])
         print "]"
 
 retain (seq: ref Seq t mode): Unit =
@@ -381,9 +380,9 @@ collapse_parents (child_ptr: Ptr (Data mode t)) {Drop t e}: Unit can e =
 
         // Drop parent's private tail, otherwise it'd be leaked
         for i in (max child.fork_point parent.fork_point).* .. parent.written.value do
-            drop (deref_ptr (offset parent_ptr.elements (Usz i)))
+            parent_ptr.elements.[Usz i] |> deref |> drop
 
-        child.fork_point := (min child.fork_point parent.fork_point).*
+        child.fork_point := min child.fork_point parent.fork_point
         child.parent := parent.parent
         free parent_ptr
         parent_ptr := child.parent
@@ -398,7 +397,7 @@ release (var data: Ptr (Data mode t)) {Drop t e}: Unit can e =
         if rc_of (fetch_sub_acq_rel cur.state 1) != 1 then break
 
         for i in cur.fork_point .. cur.written.value do
-            drop (deref_ptr (offset data.elements (Usz i)))
+            data.elements.[Usz i] |> deref |> drop
 
         parent = cur.parent
         free data
@@ -406,15 +405,14 @@ release (var data: Ptr (Data mode t)) {Drop t e}: Unit can e =
 
 return_claim (data: Ptr (Data mode t)) (claim_start: U32) (len: U32) {Drop t e}: Unit can e =
     for i in claim_start .. len do
-        drop (deref_ptr (offset data.elements (Usz i)))
+        data.elements.[Usz i] |> deref |> drop
     store_release (ptr_to_ref data).written claim_start
 
 #pub
 impl stream_seq: Stream (ref Seq a mode) (ref a) e with
     stream seq =
-        for i in 0 .. seq.len do
-            elem = offset seq.data.elements (Usz i)
-            emit (ptr_to_ref elem)
+        for i in 0 .. len seq do
+            offset seq.data.elements i |> ptr_to_ref |> emit
 
 #pub
 impl eq_seq {Eq t e}: Eq (Seq t mode) e with
@@ -422,20 +420,18 @@ impl eq_seq {Eq t e}: Eq (Seq t mode) e with
         if l.len != r.len then
             return false
 
-        for i in 0 .. l.len do
-            le = ptr_to_ref (offset l.data.elements (Usz i))
-            re = ptr_to_ref (offset r.data.elements (Usz i))
-            if le != re then
+        for i in 0 .. len l do
+            if l.data.elements.[i] != r.data.elements.[i] then
                 return false
         true
 
 #pub
 impl cmp_seq {Cmp t}: Cmp (Seq t mode) with
     (<) l r =
-        n = if l.len < r.len then l.len else r.len
+        n = if l.len < r.len then len l else len r
         for i in 0 .. n do
-            a = ptr_to_ref (offset l.data.elements (Usz i))
-            b = ptr_to_ref (offset r.data.elements (Usz i))
+            a = l.data.elements.[i]
+            b = r.data.elements.[i]
             if a < b then return true
             if b < a then return false
         l.len < r.len

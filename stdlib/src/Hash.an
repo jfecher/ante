@@ -16,7 +16,7 @@ impl hash_string: Hash String with
     hash s =
         var hash = 14695981039346656037u64
         for i in 0 .. len s do
-            byte: Char = deref_ptr (offset s.characters i)
+            byte = s.characters.[i].*
             hash := wrapping_mul (bxor hash (U64 byte)) 1099511628211
         hash
 

@@ -1,5 +1,5 @@
 import Std.Hash.type
-import Std.Collections.HashMap.module, type, Entry, clone_hashmap, stream_map, drop_hashmap
+import Std.Collections.HashMap.module, type, clone_hashmap, stream_map, drop_hashmap
 
 to_unit_tuple s = (s, ())
 
@@ -68,13 +68,8 @@ impl stream_set: Stream (HashSet k) k pure with
     stream set = iter set.inner fn (key, _) -> emit key
 
 #pub
-impl stream_ref_hashset: Stream (ref 'm HashSet k) (ref 'm! k) pure with
-    stream set =
-        for i in 0 .. set.inner.capacity do
-            entry: ref 'm! (Entry k Unit) = ptr_to_ref (offset set.inner.entries i)
-            if entry.occupied then
-                key: ref 'm! k = entry.key
-                emit key
+impl stream_ref_hashset: Stream (ref 'm HashSet k) (ref 'm.inner! k) pure with
+    stream set = iter (HashMap.keys set.inner) emit
 
 #pub
 impl clone_hashset {Clone k}: Clone (HashSet k) with
