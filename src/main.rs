@@ -43,6 +43,7 @@
 use ante::{
     cli::{
         self, Cli, CommandError, Commands, CompileArgs, Completions, EmitTarget, FileArgs, GenericsStrategy, OptLevel,
+        TargetCpu,
     },
     codegen, dependencies,
     diagnostics::{Diagnostic, DiagnosticKind, collect_all_diagnostics},
@@ -189,7 +190,8 @@ fn compile(request: CompileRequest) {
         Some(EmitTarget::MirMono) => display_lowered_mir(&mut compiler, GenericsStrategy::Mono),
         Some(EmitTarget::MirExist) => display_lowered_mir(&mut compiler, GenericsStrategy::Existential),
         Some(EmitTarget::Ir) => {
-            display_ir(&mut compiler, resolve_backend(options.backend), options.show_time, opt_level, generics)
+            let backend = resolve_backend(options.backend);
+            display_ir(&mut compiler, backend, options.show_time, opt_level, options.target_cpu, generics)
         },
         None => {
             let link_options = build_link_options(&mut compiler, options);
@@ -202,6 +204,7 @@ fn compile(request: CompileRequest) {
                 request.delete_binary,
                 options.show_time,
                 opt_level,
+                options.target_cpu,
                 generics,
                 options.bin.as_deref(),
                 &link_options,
@@ -456,14 +459,15 @@ fn display_lowered_mir(compiler: &mut Db, generics: GenericsStrategy) -> BTreeSe
 
 /// Emit the backend IR to stdout: Either llvm-ir or C depending on the backend.
 fn display_ir(
-    compiler: &mut Db, backend: cli::Backend, show_time: bool, opt_level: OptLevel, generics: GenericsStrategy,
+    compiler: &mut Db, backend: cli::Backend, show_time: bool, opt_level: OptLevel, target_cpu: TargetCpu,
+    generics: GenericsStrategy,
 ) -> BTreeSet<Diagnostic> {
     let diagnostics = time_phase("Diagnostics", show_time, || collect_all_diagnostics(compiler));
     if classify_diagnostics(&diagnostics).0 == 0 {
         match backend {
             #[cfg(feature = "llvm")]
             cli::Backend::Llvm => {
-                codegen_llvm(compiler, show_time, opt_level, generics, true, None);
+                codegen_llvm(compiler, show_time, opt_level, target_cpu, generics, true, None);
             },
             cli::Backend::C => {
                 let program = mir::pipeline::lower_generics(compiler, generics, false);
@@ -496,8 +500,8 @@ fn build_link_options(compiler: &mut Db, args: &CompileArgs) -> codegen::LinkOpt
 #[allow(clippy::too_many_arguments)]
 fn codegen_all(
     compiler: &mut Db, backend: cli::Backend, program_name: &str, run: bool, delete_binary: bool, show_time: bool,
-    opt_level: OptLevel, generics: GenericsStrategy, bin: Option<&str>, link_options: &codegen::LinkOptions,
-    program_args: &[OsString],
+    opt_level: OptLevel, target_cpu: TargetCpu, generics: GenericsStrategy, bin: Option<&str>,
+    link_options: &codegen::LinkOptions, program_args: &[OsString],
 ) -> (BTreeSet<Diagnostic>, i32) {
     let (diagnostics, selected_main) = match check_and_select_main(compiler, show_time, bin) {
         Ok(ok) => ok,
@@ -507,11 +511,11 @@ fn codegen_all(
     let ready = match backend {
         #[cfg(feature = "llvm")]
         cli::Backend::Llvm => {
-            let (modules, runtime_linked) =
-                match codegen_llvm(compiler, show_time, opt_level, generics, false, Some(selected_main)) {
-                    Some(result) => (result.objects, result.runtime_linked),
-                    None => (Vec::new(), false),
-                };
+            let result = codegen_llvm(compiler, show_time, opt_level, target_cpu, generics, false, Some(selected_main));
+            let (modules, runtime_linked) = match result {
+                Some(result) => (result.objects, result.runtime_linked),
+                None => (Vec::new(), false),
+            };
             codegen::llvm::link(modules, runtime_linked, program_name, show_time, opt_level, link_options)
         },
         cli::Backend::C => {
@@ -520,7 +524,16 @@ fn codegen_all(
             });
             let ptr_size = TargetPointerSize.get(compiler);
             let main = Some(selected_main);
-            codegen::c::codegen_c(&program, ptr_size, program_name, opt_level, main, link_options, show_time)
+            codegen::c::codegen_c(
+                &program,
+                ptr_size,
+                program_name,
+                opt_level,
+                target_cpu,
+                main,
+                link_options,
+                show_time,
+            )
         },
         _ => unreachable!("resolve_backend only returns backends this compiler can run"),
     };

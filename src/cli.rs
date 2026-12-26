@@ -130,6 +130,10 @@ pub struct CompileArgs {
     #[arg(short = 'O', default_value = "0", value_parser = validate_opt_argument)]
     pub opt_level: char,
 
+    /// The CPU to generate code for
+    #[arg(long, value_enum, default_value = "native", value_name = "CPU")]
+    pub target_cpu: TargetCpu,
+
     /// Use plaintext and an indicator line instead of color for pointing out error locations
     #[arg(long)]
     pub no_color: bool,
@@ -221,6 +225,7 @@ impl CompileArgs {
         self.release
             || self.backend.is_some()
             || self.opt_level != '0'
+            || self.target_cpu != TargetCpu::Native
             || self.no_color
             || self.show_time
             || self.incremental
@@ -232,6 +237,14 @@ impl CompileArgs {
             || !self.link_lib.is_empty()
             || !self.link_search.is_empty()
     }
+}
+
+#[derive(Debug, PartialEq, Eq, Copy, Clone, ValueEnum)]
+pub enum TargetCpu {
+    /// The CPU of this machine. The program may not run on an older one.
+    Native,
+    /// Any CPU of this machine's architecture
+    Generic,
 }
 
 #[derive(Debug, PartialEq, Eq, Copy, Clone, ValueEnum)]

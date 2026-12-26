@@ -31,7 +31,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::{iterator_extensions::mapvec, vecmap::VecMap};
 
 use crate::{
-    cli::OptLevel,
+    cli::{OptLevel, TargetCpu},
     lexer::token::{FloatKind, IntegerKind},
     mir::{
         self, BinaryOp, Callee, ContId, ContKind, DefinitionId, Expr, ExprId, FloatConstant, IntConstant, Prim,
@@ -54,8 +54,8 @@ use super::{
 /// a object file and a binary. On success, the object file is removed, but
 /// the .c file is kept. Returns whether compiling and linking succeeded.
 pub fn codegen_c(
-    program: &mir::Program, ptr_size: u32, binary_name: &str, opt_level: OptLevel, selected_main: Option<TopLevelName>,
-    link_options: &super::LinkOptions, show_time: bool,
+    program: &mir::Program, ptr_size: u32, binary_name: &str, opt_level: OptLevel, target_cpu: TargetCpu,
+    selected_main: Option<TopLevelName>, link_options: &super::LinkOptions, show_time: bool,
 ) -> bool {
     // Create the C file
     let c_file = time_phase("C codegen", show_time, || build_c_file(program, ptr_size, selected_main));
@@ -69,6 +69,7 @@ pub fn codegen_c(
             .arg(&c_file_name)
             .arg(format!("-o{o_file_name}"))
             .arg(opt_level.as_cc_opt_string())
+            .args(target_cpu_flag(target_cpu))
             .arg("-fno-strict-aliasing")
             .arg("-fwrapv")
             .arg("-c")
@@ -86,6 +87,18 @@ pub fn codegen_c(
     });
     std::fs::remove_file(&c_file_name).unwrap();
     linked
+}
+
+/// The gcc and clang flag to target the host CPU, or none for a generic one
+fn target_cpu_flag(target_cpu: TargetCpu) -> Option<&'static str> {
+    if target_cpu == TargetCpu::Generic {
+        return None;
+    }
+    match std::env::consts::ARCH {
+        "x86" | "x86_64" | "s390x" | "loongarch64" => Some("-march=native"),
+        "aarch64" | "arm" | "powerpc" | "powerpc64" => Some("-mcpu=native"),
+        _ => None,
+    }
 }
 
 /// The main context struct to build a [CFile] from a [mir::Program]

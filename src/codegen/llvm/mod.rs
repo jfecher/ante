@@ -19,7 +19,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    cli::{GenericsStrategy, OptLevel},
+    cli::{GenericsStrategy, OptLevel, TargetCpu},
     codegen::{
         OverflowingIntOp,
         constant::{self, ConstantValue},
@@ -47,8 +47,8 @@ pub fn initialize_native_target() {
 }
 
 pub fn codegen_llvm(
-    compiler: &Db, show_time: bool, opt_level: OptLevel, generics: GenericsStrategy, emit_ir: bool,
-    selected_main: Option<TopLevelName>,
+    compiler: &Db, show_time: bool, opt_level: OptLevel, target_cpu: TargetCpu, generics: GenericsStrategy,
+    emit_ir: bool, selected_main: Option<TopLevelName>,
 ) -> Option<CodegenLlvmResult> {
     // Whole-program for now; ideally `CodegenLlvmResult` could be split per item.
     // NOTE: Monomorphization being whole-program essentially prevents the above comment
@@ -56,14 +56,15 @@ pub fn codegen_llvm(
         mir::pipeline::lower_generics(compiler, generics, show_time)
     });
     crate::timings::time_phase("LLVM codegen", show_time, || {
-        codegen_llvm_for_program(&program, opt_level, emit_ir, show_time, selected_main)
+        codegen_llvm_for_program(&program, opt_level, target_cpu, emit_ir, show_time, selected_main)
     })
 }
 
 /// LLVM IR generation & object emission for a [mir::Program] without generics.
 /// If `emit_ir` is set, the textual IR is printed to stdout.
 pub(crate) fn codegen_llvm_for_program(
-    program: &mir::Program, opt_level: OptLevel, emit_ir: bool, show_time: bool, selected_main: Option<TopLevelName>,
+    program: &mir::Program, opt_level: OptLevel, target_cpu: TargetCpu, emit_ir: bool, show_time: bool,
+    selected_main: Option<TopLevelName>,
 ) -> Option<CodegenLlvmResult> {
     let main_id = super::resolve_main_id(selected_main);
     initialize_native_target();
@@ -75,14 +76,14 @@ pub(crate) fn codegen_llvm_for_program(
     if partitions > 1 {
         let parts = partition(program, partitions);
         let objects = crate::timings::time_phase("Object emission", show_time, || {
-            parts.par_iter().map(|part| codegen_partition(program, part, main_id)).collect()
+            parts.par_iter().map(|part| codegen_partition(program, part, target_cpu, main_id)).collect()
         });
         return Some(CodegenLlvmResult { objects, runtime_linked: false });
     }
 
     let name = &program.definitions.iter().next().map_or("_", |(_, function)| &function.name);
     let llvm = inkwell::context::Context::create();
-    let target_machine = native_target_machine(opt_level);
+    let target_machine = host_target_machine(opt_level, target_cpu);
     let module = build_module(&llvm, program, &target_machine, name, main_id, program.definitions.keys().copied());
     internalize_definitions(&module.module);
     if opt_level != OptLevel::O0 {
@@ -260,10 +261,12 @@ fn partition(program: &mir::Program, count: usize) -> Vec<Vec<DefinitionId>> {
     parts.into_iter().map(|(_, ids)| ids).filter(|ids| !ids.is_empty()).collect()
 }
 
-fn codegen_partition(program: &mir::Program, part: &[DefinitionId], main_id: Option<DefinitionId>) -> Arc<Vec<u8>> {
+fn codegen_partition(
+    program: &mir::Program, part: &[DefinitionId], target_cpu: TargetCpu, main_id: Option<DefinitionId>,
+) -> Arc<Vec<u8>> {
     let llvm = inkwell::context::Context::create();
     let name = format!("part{}", part[0]);
-    let target_machine = native_target_machine(OptLevel::O0);
+    let target_machine = host_target_machine(OptLevel::O0, target_cpu);
     let module = build_module(&llvm, program, &target_machine, &name, main_id, part.iter().copied());
     emit_object(&module, &target_machine)
 }
@@ -289,10 +292,20 @@ pub fn link(
     })
 }
 
-fn native_target_machine(opt_level: OptLevel) -> TargetMachine {
+/// A target machine for the host's triple and the CPU that `--target-cpu` names
+fn host_target_machine(opt_level: OptLevel, target_cpu: TargetCpu) -> TargetMachine {
     let triple = TargetMachine::get_default_triple();
     let target = Target::from_triple(&triple).unwrap();
-    target.create_target_machine(&triple, "", "", opt_level.inkwell(), RelocMode::PIC, CodeModel::Default).unwrap()
+    let (cpu, features) = match target_cpu {
+        TargetCpu::Native => {
+            let cpu = TargetMachine::get_host_cpu_name().to_string_lossy().into_owned();
+            (cpu, TargetMachine::get_host_cpu_features().to_string_lossy().into_owned())
+        },
+        TargetCpu::Generic => (String::new(), String::new()),
+    };
+    target
+        .create_target_machine(&triple, &cpu, &features, opt_level.inkwell(), RelocMode::PIC, CodeModel::Default)
+        .unwrap()
 }
 
 /// The codegen-side representation of a [mir::Definition].
