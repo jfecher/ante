@@ -101,16 +101,31 @@
                 ];
               };
 
-              commonEnv = {
-                ANTE_STDLIB_DIR = "${ante-stdlib}/stdlib";
-                ANTE_RUNTIME_PATH = "${ante-runtime}/runtime.c";
+              depsEnv = {
                 LLVM_SYS_211_PREFIX = "${pkgs.llvmPackages_21.llvm.dev}";
               };
 
+              commonEnv = depsEnv // {
+                ANTE_STDLIB_DIR = "${ante-stdlib}/stdlib";
+                ANTE_RUNTIME_PATH = "${ante-runtime}/runtime.c";
+              };
+
+              # Built without the stdlib and runtime paths so editing those keeps the cached deps
               cargoArtifacts = craneLib.buildDepsOnly ({
                 src = workspaceSrc;
                 buildInputs = anteDeps;
-              } // commonEnv);
+              } // depsEnv);
+
+              lsCargoArtifacts = craneLib.buildDepsOnly ({
+                pname = "ante-ls";
+                version = "0.1.1";
+
+                src = workspaceSrc;
+                inherit cargoArtifacts;
+                cargoExtraArgs = "-p ante-ls";
+
+                buildInputs = anteDeps;
+              } // depsEnv);
             in {
               packages.${system} =
                 let
@@ -150,7 +165,7 @@
                     version = "0.1.1";
 
                     src = workspaceSrc;
-                    inherit cargoArtifacts;
+                    cargoArtifacts = lsCargoArtifacts;
                     cargoExtraArgs = "-p ante-ls";
 
                     buildInputs = anteDeps;
@@ -170,6 +185,9 @@
                   src = testSrc;
                   inherit cargoArtifacts;
                   cargoExtraArgs = "-p ante";
+
+                  # Nothing consumes the test build's target directory
+                  doInstallCargoArtifacts = false;
 
                   buildInputs = anteDeps;
                   nativeBuildInputs = [ pkgs.stdenv.cc ];

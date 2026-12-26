@@ -17,6 +17,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@main
       - uses: DeterminateSystems/magic-nix-cache-action@main
+        with:
+          # Unregistered repos fail FlakeHub auth, which reports an error on every job
+          use-flakehub: false
       - name: Build ante and ante-ls
         run: nix build .#ante .#ante-ls --print-build-logs
       - name: Run flake checks (tests)
