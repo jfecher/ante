@@ -26,11 +26,11 @@ moved_with_field (s: Shape) =
 // args: --check --no-color
 // expected exit status: 1
 // expected stderr:
-// examples/typechecking/match_through_reference_errors.an:8:1
+// examples/typechecking/match_through_reference_errors.an:8:5
 //  7 | stable_lie (m: ref 'm Maybe String) (default: ref 'm String): ref 'm String =
 //    |     // error: The body of this function has type ref '(m, m!) String but it is expected to return ref 'm String
 //  8 |     match m
-//    | ^^^^^^^^^^^
+//    |     ^^^^^^^
 //  9 |     | Some s -> s
 // 
 // examples/typechecking/match_through_reference_errors.an:14:13
