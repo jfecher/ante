@@ -1,0 +1,13 @@
+// A Seq is read and written by index with nothing imported
+main () =
+    var s: Seq I32 = Seq.empty ()
+    s := Seq.push s 1
+    s := Seq.push s 2
+    println s.[1].*
+    s.[1] := 7
+    println s.[1].*
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 2
+// 7

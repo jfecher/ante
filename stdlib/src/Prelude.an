@@ -69,9 +69,9 @@ export String, Cast, cast, cast_same, cast_ptr_usz, cast_usz_ptr, cast_u8_u16, c
     fail_if, or_panic, panic_on_fail, abort_on_fail, Stream, stream, Emit, emit, iter, stream_fn,
     stream_once_fn, stream_array, map, filter, foldl, (for), (while), Loop, (break), (continue), stream_range,
     Vec, print_vec, extract_vec, insert_vec, stream_vec, stream_ref_vec, eq_vec, drop_vec, clone_vec, cmp_vec,
-    Seq, clone_seq, drop_seq, print_seq, stream_seq, eq_seq, cmp_seq, extract_seq, eq_string, cmp_string,
-    cmp_array, copy_slice, extract_slice, extract_ref_slice, insert_slice, stream_slice, print_slice,
-    cmp_slice
+    Seq, clone_seq, drop_seq, print_seq, stream_seq, eq_seq, cmp_seq, extract_seq, insert_seq, eq_string,
+    cmp_string, cmp_array, copy_slice, extract_slice, extract_ref_slice, insert_slice, stream_slice,
+    print_slice, cmp_slice
 
 #pub
 type Maybe t =
