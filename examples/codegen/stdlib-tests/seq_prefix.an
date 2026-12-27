@@ -122,13 +122,13 @@ main () =
 // set in a prefix shared with a clone:
 // drop 107
 // pop into the prefix:
+// drop 102
 // drop 108
 // drop 101
-// drop 102
 // pop an unshared fork into the prefix:
 // drop 111
 // drop 110
 // grow past the prefix:
-// drop 109
 // drop 100
+// drop 109
 
