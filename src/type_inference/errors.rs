@@ -3,7 +3,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     diagnostics::Location,
-    parser::ids::{ExprId, NameId, PathId, PatternId, TopLevelId},
+    parser::{
+        cst::Expr,
+        ids::{ExprId, NameId, PathId, PatternId, TopLevelId},
+    },
     type_inference::{
         TypeChecker,
         types::{FunctionType, NO_CLOSURE_ENV_STRING, ONCE_STRING, PURE_ROW_STRING, Type, UNKNOWN_TYPE_STRING},
@@ -270,7 +273,13 @@ impl Locateable for Location {
 
 impl Locateable for ExprId {
     fn locate(&self, context: &TypeChecker) -> Location {
-        context.current_extended_context().expr_location(*self)
+        let mut id = *self;
+        while let Expr::Sequence(items) = context.resolved_expr(id).as_ref()
+            && let Some(last) = items.last()
+        {
+            id = last.expr;
+        }
+        context.current_extended_context().expr_location(id)
     }
 }
 

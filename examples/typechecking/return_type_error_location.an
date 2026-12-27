@@ -5,7 +5,7 @@ multi_statement (x: I32): String =
 
 if_before_result (x: I32): String =
     y = x + 1
-    if y > 2 then
+    _ = if y > 2 then
         "big"
     else
         "small"
