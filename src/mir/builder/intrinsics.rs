@@ -42,6 +42,7 @@ where
         };
 
         let push_atomic_rmw = |this: &mut Self, op: AtomicRmwOp, ordering: AtomicOrdering| {
+            assert!(ordering != AtomicOrdering::Unordered, "only a load or a store may be unordered");
             push_prim(this, 2, &|a| Prim::AtomicRmw { op, pointer: a[0], value: a[1], ordering })
         };
 
@@ -110,6 +111,7 @@ where
             "AtomicFetchOr" => push_atomic_rmw(self, AtomicRmwOp::Or, ordering),
             "AtomicFetchXor" => push_atomic_rmw(self, AtomicRmwOp::Xor, ordering),
             "AtomicCompareAndSwap" => {
+                assert!(ordering != AtomicOrdering::Unordered, "only a load or a store may be unordered");
                 // A failed exchange stores nothing, so it has nothing to release
                 let failure = match ordering {
                     AtomicOrdering::AcqRel => AtomicOrdering::Acquire,
@@ -166,6 +168,7 @@ operators!(
 /// Any other name is returned whole.
 fn atomic_ordering(name: &str) -> (&str, AtomicOrdering) {
     let orderings = [
+        ("Unordered", AtomicOrdering::Unordered),
         ("Relaxed", AtomicOrdering::Relaxed),
         ("Acquire", AtomicOrdering::Acquire),
         ("Release", AtomicOrdering::Release),

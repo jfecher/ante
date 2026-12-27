@@ -57,6 +57,8 @@ pub(crate) fn next_type_id() -> TypeId {
 /// Memory ordering for atomic operations
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AtomicOrdering {
+    /// Reads some value that was stored, with no order between threads. Only for loads and stores.
+    Unordered,
     Relaxed,
     Acquire,
     Release,

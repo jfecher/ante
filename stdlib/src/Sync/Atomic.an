@@ -56,6 +56,10 @@ load_acquire (a: ref Atomic t): t = intrinsic "AtomicLoadAcquire" a.value
 #pub
 load_relaxed (a: ref Atomic t): t = intrinsic "AtomicLoadRelaxed" a.value
 
+/// This is an LLVM primitive not in the C++ atomics standard, use at your own risk
+#pub
+load_unordered (a: ref Atomic t): t = intrinsic "AtomicLoadUnordered" a.value
+
 #pub
 store_release (a: ref Atomic t) (value: t): Unit = intrinsic "AtomicStoreRelease" a.value value
 

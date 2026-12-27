@@ -1507,6 +1507,7 @@ fn truncated_constant(typ: inkwell::types::IntType, bits: u64) -> inkwell::value
 fn to_llvm_ordering(ordering: mir::AtomicOrdering) -> inkwell::AtomicOrdering {
     use mir::AtomicOrdering as O;
     match ordering {
+        O::Unordered => inkwell::AtomicOrdering::Unordered,
         O::Relaxed => inkwell::AtomicOrdering::Monotonic,
         O::Acquire => inkwell::AtomicOrdering::Acquire,
         O::Release => inkwell::AtomicOrdering::Release,

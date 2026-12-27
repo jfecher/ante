@@ -1,0 +1,16 @@
+import Std.Sync.Thread.spawn
+import Std.Sync.Atomic.module, type, impl
+
+// An unordered load after a join reads the last value stored
+worker (counter: ref Atomic U32): Unit =
+    for _i in 0..1000 do
+        _ = fetch_add counter 1
+
+main () =
+    counter = ref Atomic.of 0
+    t = spawn (do worker counter)
+    join t
+    println (Atomic.load_unordered counter)
+
+// args: --delete-binary --no-color
+// expected stdout: 1000

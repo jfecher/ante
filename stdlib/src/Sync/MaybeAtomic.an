@@ -22,6 +22,9 @@ is_shared (marker: Type m): Bool = size_of marker != 0
 atomic_load (p: ref n): n = intrinsic "AtomicLoadAcquire" p
 
 #pub
+atomic_load_unordered (p: ref n): n = intrinsic "AtomicLoadUnordered" p
+
+#pub
 atomic_store (p: ref n) (value: n): Unit = intrinsic "AtomicStoreRelease" p value
 
 #pub
@@ -36,6 +39,11 @@ atomic_swap_if (p: ref n) (current: n) (desired: n): n = intrinsic "AtomicCompar
 #pub
 load_acquire (cell: ref MaybeAtomic n m) {Copy n}: n =
     if is_shared (MkType: Type m) then atomic_load cell.value
+    else cell.value
+
+#pub
+load_unordered (cell: ref MaybeAtomic n m) {Copy n}: n =
+    if is_shared (MkType: Type m) then atomic_load_unordered cell.value
     else cell.value
 
 #pub

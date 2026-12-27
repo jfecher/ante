@@ -1761,7 +1761,8 @@ const C_KEYWORDS: &[&str] = &[
 /// TODO: Support more C compilers
 fn c_atomic_order(ordering: mir::AtomicOrdering) -> &'static str {
     match ordering {
-        mir::AtomicOrdering::Relaxed => "__ATOMIC_RELAXED",
+        // C has no weaker order than relaxed
+        mir::AtomicOrdering::Unordered | mir::AtomicOrdering::Relaxed => "__ATOMIC_RELAXED",
         mir::AtomicOrdering::Acquire => "__ATOMIC_ACQUIRE",
         mir::AtomicOrdering::Release => "__ATOMIC_RELEASE",
         mir::AtomicOrdering::AcqRel => "__ATOMIC_ACQ_REL",
