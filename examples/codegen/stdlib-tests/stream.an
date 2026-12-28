@@ -88,8 +88,8 @@ extra_tests () =
     assert <| iota 5 |> skip_while (_ < 2) |> joined == 1020304
 
     // sum + product
-    assert <| sum (iota 5) 0 == 10
-    assert <| product (iota 5 |> map (_ + 1)) 1 == 120
+    assert <| sum (iota 5) == 10
+    assert <| product (iota 5 |> map (_ + 1)) == 120
 
     var visited = 0
     for x in iota 20 do

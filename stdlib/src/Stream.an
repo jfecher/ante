@@ -390,20 +390,22 @@ skip_while (stream: s) {Stream s a e} {Drop a d} (predicate: fn (ref a) [env] ->
 
         resume ()
 
-/// Return the sum of all elements in the stream from the given initial value.
+/// Return the sum of all elements in the stream. An empty stream returns `Num.zero`.
 #pub
-sum (stream: s) {Stream s a e} (initial: a) {Add a}: a can e =
-    var sum = initial
+sum (stream: s) {Stream s a e} {n: Num a}: a can e =
+    (+) = n.add.(+)
+    var sum = n.zero
     handle Stream.stream stream
     | emit a ->
         sum += a
         resume ()
     sum
 
-/// Return the product of all elements in the stream from the given initial value.
+/// Return the product of all elements in the stream. An empty stream returns `Num.one`.
 #pub
-product (stream: s) {Stream s a e} (initial: a) {Mul a}: a can e =
-    var product = initial
+product (stream: s) {Stream s a e} {n: Num a}: a can e =
+    (*) = n.mul.(*)
+    var product = n.one
     handle Stream.stream stream
     | emit a ->
         product *= a
