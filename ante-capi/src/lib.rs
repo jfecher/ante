@@ -352,8 +352,8 @@ pub unsafe extern "C" fn ante_item_doc(s: *const Session, m: usize, i: usize) ->
     as_ptr(unsafe { item(s, m, i) }.map(|item| item.doc.as_c_str()))
 }
 
-/// The item's signature mostly as written in source. If the item's type was inferred, it will
-/// be included as well.
+/// The item's signature mostly as written in source. If the item's type was inferred, the
+/// signature is annotated with it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ante_item_signature(s: *const Session, m: usize, i: usize) -> *const c_char {
     as_ptr(unsafe { item(s, m, i) }.map(|item| item.signature.as_c_str()))
@@ -419,6 +419,45 @@ mod tests {
         let item = item(session, module, name);
         let member = item.members.iter().find(|m| m.name.to_str() == Ok(member)).expect("member should exist");
         member.search_type.to_str().unwrap().to_string()
+    }
+
+    fn signature(session: &Session, module: &str, name: &str) -> String {
+        item(session, module, name).signature.to_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn signatures() {
+        let session = stdlib();
+        let stream = "Std.Stream";
+        let hashmap = "Std.Collections.HashMap";
+
+        // Annotated signatures are shown as written, without a name for unnamed implicits
+        assert_eq!(
+            signature(&session, stream, "iter"),
+            "iter (stream: s) {Stream s a e} (f: fn a [env] -> Unit can e2) {Drop env e2}: Unit can e, e2"
+        );
+
+        // Inferred signatures are laid out the same way, eliding each place an annotation could
+        assert_eq!(signature(&session, "Std.Print", "println"), "println (x: ref t) {Display t e}: Unit can Print, e");
+
+        // An inferred closure environment is hidden but places which can't be elided are kept
+        assert_eq!(
+            signature(&session, hashmap, "keys"),
+            "keys (m: ref HashMap k v): (fn Unit => Unit can Emit (ref 'm! k))"
+        );
+
+        // Long signatures have a parameter per line
+        assert_eq!(
+            signature(&session, stream, "map"),
+            "map\n    (stream: s)\n    {Stream s a e}\n    (f: fn a [env] -> b can e2)\n    {Drop env e2}\n\
+             : (once fn Unit => Unit can Emit b, e, e2)"
+        );
+
+        // Operators are parenthesized, pure functions have no effects clause and named implicits keep their name
+        assert_eq!(signature(&session, "Std.Num", ">"), "(>) (a: ref t) (b: ref t) {cmp: Cmp t}: Bool");
+
+        // Tuple patterns are written infix
+        assert_eq!(signature(&session, "Std.Prelude", "first"), "first ((a: _), (_: b)) {Drop b e}: _ can e");
     }
 
     #[test]

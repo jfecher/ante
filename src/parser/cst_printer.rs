@@ -5,7 +5,10 @@ use std::{
 
 use crate::{
     incremental::{Db, GetItem, Resolve, TypeCheck},
-    lexer::token::INDEX_OPERATOR_FUNCTION_NAME,
+    lexer::{
+        Lexer,
+        token::{INDEX_OPERATOR_FUNCTION_NAME, lookup_keyword},
+    },
     name_resolution::{Origin, namespace::SourceFileId},
     parser::{
         cst::{Argument, Constructor, For, Loop, LoopParameter, ReferenceKind, TopLevelItemKind, While},
@@ -100,14 +103,41 @@ impl TopLevelItem {
     }
 }
 
+/// Signatures longer than this are written with each parameter on a line of its own
+const MAX_SIGNATURE_WIDTH: usize = 100;
+
 impl<'a, C: IdStore> Display for SignatureDisplayContext<'a, C> {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
-        let empty = BTreeMap::new();
-        let mut printer = CstDisplay::new(&empty, self.config);
-        printer.current_item_id = Some(self.item.id);
-        let context = self.context;
+        let layout = |wrap_parameters| SignatureLayout { signature: self, wrap_parameters };
+        let has_parameters = match &self.item.kind {
+            TopLevelItemKind::Definition(_) => true,
+            TopLevelItemKind::TraitImpl(trait_impl) => !trait_impl.parameters.is_empty(),
+            _ => false,
+        };
+        if !has_parameters {
+            return layout(false).fmt(f);
+        }
 
-        match &self.item.kind {
+        let line = layout(false).to_string();
+        if line.chars().count() > MAX_SIGNATURE_WIDTH { layout(true).fmt(f) } else { f.write_str(&line) }
+    }
+}
+
+struct SignatureLayout<'a, C> {
+    signature: &'a SignatureDisplayContext<'a, C>,
+    wrap_parameters: bool,
+}
+
+impl<'a, C: IdStore> Display for SignatureLayout<'a, C> {
+    fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
+        let SignatureDisplayContext { item, context, config } = self.signature;
+        let empty = BTreeMap::new();
+        let mut printer = CstDisplay::new(&empty, *config);
+        printer.current_item_id = Some(item.id);
+        printer.wrap_parameters = self.wrap_parameters;
+        let context = *context;
+
+        match &item.kind {
             TopLevelItemKind::TypeDefinition(type_definition) => {
                 printer.fmt_type_definition(type_definition, context, f)
             },
@@ -189,6 +219,8 @@ impl<'a> Display for TypeDisplayContext<'a> {
 /// but we need to mutate indent_level.
 struct CstDisplay<'a> {
     indent_level: u32,
+    /// Write each parameter of a signature on a line of its own
+    wrap_parameters: bool,
     current_item_id: Option<TopLevelId>,
     context: &'a BTreeMap<TopLevelId, Shared<TopLevelContext>>,
     config: CstDisplayConfig<'a>,
@@ -202,7 +234,7 @@ impl<'a> Display for CstDisplayContext<'a> {
 
 impl<'a> CstDisplay<'a> {
     fn new(context: &'a BTreeMap<TopLevelId, Shared<TopLevelContext>>, config: CstDisplayConfig<'a>) -> Self {
-        Self { context, current_item_id: None, indent_level: 0, config }
+        Self { context, current_item_id: None, indent_level: 0, wrap_parameters: false, config }
     }
 
     fn fmt_cst(&mut self, cst: &Cst, f: &mut Formatter) -> std::fmt::Result {
@@ -331,6 +363,12 @@ impl<'a> CstDisplay<'a> {
             write!(f, "mut ")?;
         }
 
+        if self.typed_signature()
+            && let Some(name) = self.binding(definition.pattern, context)
+        {
+            return self.fmt_typed_signature(name, definition.rhs, context, f);
+        }
+
         if let Expr::Lambda(lambda) = &context.get_expr(definition.rhs) {
             return self.fmt_function(definition, lambda, definition.rhs, context, f);
         }
@@ -339,7 +377,9 @@ impl<'a> CstDisplay<'a> {
 
         if self.config.signature_only {
             // Keep `extern "f": fn a -> b` style annotations, which live on the rhs
-            if let Expr::TypeAnnotation(annotation) = context.get_expr(definition.rhs) {
+            if !self.config.show_types
+                && let Expr::TypeAnnotation(annotation) = context.get_expr(definition.rhs)
+            {
                 write!(f, ": ")?;
                 self.fmt_type(&annotation.rhs, context, f)?;
             }
@@ -411,7 +451,12 @@ impl<'a> CstDisplay<'a> {
             write!(f, "(")?;
         }
 
+        // An operator is only a name within parentheses
         let name_string = context.get_name(name);
+        let is_operator = is_operator_name(name_string);
+        if is_operator {
+            write!(f, "(")?;
+        }
         write!(f, "{name_string}")?;
 
         if let Some(db) = self.db_resolve() {
@@ -420,21 +465,58 @@ impl<'a> CstDisplay<'a> {
             let id = origin.map(ToString::to_string).unwrap_or_else(|| "?".into());
             write!(f, "_{id}")?;
         }
+        if is_operator {
+            write!(f, ")")?;
+        }
 
         if self.config.show_types && show_type {
-            self.fmt_name_type(name, context, f)?;
+            write!(f, ": ")?;
+            self.fmt_name_type(name, false, context, f)?;
             write!(f, ")")?;
         }
 
         Ok(())
     }
 
-    /// Write `: T` where `T` is `name`'s inferred type
-    fn fmt_name_type(&self, name: NameId, context: &impl IdStore, f: &mut Formatter) -> std::fmt::Result {
-        let db = self.db_type_check().expect("fmt_name_type requires show_types");
+    /// Write `name`'s inferred type. A signature elides the places of `name` if it is a parameter
+    fn fmt_name_type(
+        &self, name: NameId, is_parameter: bool, context: &impl IdStore, f: &mut Formatter,
+    ) -> std::fmt::Result {
+        self.with_name_type(name, context, |printer| {
+            let printer = match (self.typed_signature(), is_parameter) {
+                (false, _) => printer,
+                (true, true) => printer.as_parameter(name),
+                (true, false) => printer.in_signature(),
+            };
+            write!(f, "{printer}")
+        })
+    }
+
+    /// Call `print` with a printer of `name`'s inferred type
+    fn with_name_type<C: IdStore>(
+        &self, name: NameId, context: &C, print: impl FnOnce(types::TypePrinter<Db, C>) -> std::fmt::Result,
+    ) -> std::fmt::Result {
+        let db = self.db_type_check().expect("a name's type requires show_types");
         let check = TypeCheck(self.current_item_id.unwrap()).get(db);
         let typ = check.result.maps.name_types.get(&name).cloned().unwrap_or(types::Type::ERROR);
-        write!(f, ": {}", typ.to_string(&check.bindings, context, db))
+        print(typ.display(&check.bindings, context, db))
+    }
+
+    /// True if printing a signature laid out as a definition annotated with its inferred types
+    fn typed_signature(&self) -> bool {
+        self.config.signature_only && self.config.show_types
+    }
+
+    /// The name a pattern binds, if it only binds a name
+    fn binding(&self, pattern: PatternId, context: &impl IdStore) -> Option<NameId> {
+        match context.get_pattern(pattern) {
+            Pattern::Variable(name) => Some(*name),
+            Pattern::TypeAnnotation(inner, _) => match context.get_pattern(*inner) {
+                Pattern::Variable(name) => Some(*name),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     fn fmt_path(&self, path: PathId, context: &impl IdStore, f: &mut Formatter) -> std::fmt::Result {
@@ -479,6 +561,21 @@ impl<'a> CstDisplay<'a> {
         self.fmt_lambda_inner(lambda, lambda_id, context, f, false)
     }
 
+    /// Write the definition of `name` as it would be declared with its inferred type
+    fn fmt_typed_signature(
+        &mut self, name: NameId, rhs: ExprId, context: &impl IdStore, f: &mut Formatter,
+    ) -> std::fmt::Result {
+        self.fmt_type_name(name, context, f)?;
+        let Expr::Lambda(lambda) = context.get_expr(rhs) else {
+            write!(f, ": ")?;
+            return self.fmt_name_type(name, false, context, f);
+        };
+
+        self.fmt_parameters(&lambda.parameters, context, f)?;
+        self.end_parameters(f)?;
+        self.with_name_type(name, context, |printer| printer.fmt_signature_tail(f))
+    }
+
     /// Format each part of a lambda except the leading `fn`
     ///
     /// If `write_arrow` is true, `->` will be used as the body separator. Otherwise `=` is used.
@@ -503,6 +600,7 @@ impl<'a> CstDisplay<'a> {
         }
 
         if let Some(typ) = &lambda.return_type {
+            self.end_parameters(f)?;
             write!(f, ": ")?;
             self.fmt_type(typ, context, f)?;
         }
@@ -526,13 +624,16 @@ impl<'a> CstDisplay<'a> {
     fn fmt_type_args<'b>(
         &self, args: impl IntoIterator<Item = &'b Type>, context: &impl IdStore, f: &mut Formatter,
     ) -> std::fmt::Result {
-        let requires_parens = |typ: &Type| matches!(typ.kind, TypeKind::Function(_) | TypeKind::Application(..));
-
         for arg in args {
             write!(f, " ")?;
-            self.parenthesize_type(arg, requires_parens(arg), context, f)?;
+            self.parenthesize_type(arg, Self::requires_parens(arg), context, f)?;
         }
         Ok(())
+    }
+
+    /// True if `typ` is only a type argument or a function type's parameter within parentheses
+    fn requires_parens(typ: &Type) -> bool {
+        matches!(typ.kind, TypeKind::Function(_) | TypeKind::Application(..) | TypeKind::EffectUnion(_))
     }
 
     fn parenthesize_type<'b>(
@@ -550,8 +651,6 @@ impl<'a> CstDisplay<'a> {
     fn fmt_variant_fields(
         &self, fields: &[(Option<NameId>, Type)], context: &impl IdStore, f: &mut Formatter,
     ) -> std::fmt::Result {
-        let requires_parens = |typ: &Type| matches!(typ.kind, TypeKind::Function(_) | TypeKind::Application(..));
-
         for (name, typ) in fields {
             write!(f, " ")?;
             if let Some(name) = name {
@@ -561,7 +660,7 @@ impl<'a> CstDisplay<'a> {
                 self.fmt_type(typ, context, f)?;
                 write!(f, ")")?;
             } else {
-                self.parenthesize_type(typ, requires_parens(typ), context, f)?;
+                self.parenthesize_type(typ, Self::requires_parens(typ), context, f)?;
             }
         }
         Ok(())
@@ -766,8 +865,7 @@ impl<'a> CstDisplay<'a> {
             return self.parenthesize_type(&args[1], is_function, context, f);
         }
 
-        let requires_parens = |typ: &Type| matches!(typ.kind, TypeKind::Function(_) | TypeKind::Application(..));
-        if requires_parens(constructor) {
+        if Self::requires_parens(constructor) {
             write!(f, "(")?;
             self.fmt_type(constructor, context, f)?;
             write!(f, ")")?;
@@ -826,14 +924,13 @@ impl<'a> CstDisplay<'a> {
         }
         write!(f, "fn")?;
 
-        let requires_parens = |typ: &Type| matches!(typ.kind, TypeKind::Function(_) | TypeKind::Application(..));
         for parameter in &function_type.parameters {
             write!(f, " ")?;
             if parameter.is_implicit {
                 write!(f, "{{")?;
                 self.fmt_type(&parameter.typ, context, f)?;
                 write!(f, "}}")?;
-            } else if requires_parens(&parameter.typ) {
+            } else if Self::requires_parens(&parameter.typ) {
                 write!(f, "(")?;
                 self.fmt_type(&parameter.typ, context, f)?;
                 write!(f, ")")?;
@@ -1154,6 +1251,7 @@ impl<'a> CstDisplay<'a> {
         write!(f, "impl ")?;
         self.fmt_name(trait_impl.name, context, f)?;
         self.fmt_parameters(&trait_impl.parameters, context, f)?;
+        self.end_parameters(f)?;
 
         write!(f, ": ")?;
         self.fmt_path(trait_impl.trait_path, context, f)?;
@@ -1326,9 +1424,16 @@ impl<'a> CstDisplay<'a> {
         if self.is_pattern_atom(id, context) {
             self.fmt_pattern(id, context, f)
         } else {
-            write!(f, " (")?;
+            write!(f, "(")?;
             self.fmt_pattern(id, context, f)?;
             write!(f, ")")
+        }
+    }
+
+    fn is_pair_pattern(&self, id: PatternId, context: &impl IdStore) -> bool {
+        match context.get_pattern(id) {
+            Pattern::Constructor(path, args) => args.len() == 2 && context.get_path(*path).last_ident() == ",",
+            _ => false,
         }
     }
 
@@ -1336,6 +1441,16 @@ impl<'a> CstDisplay<'a> {
         match context.get_pattern(id) {
             Pattern::Variable(name) => self.fmt_name(*name, context, f),
             Pattern::Literal(literal) => self.fmt_literal(literal, f),
+            Pattern::Constructor(_, args) if self.is_pair_pattern(id, context) => {
+                self.fmt_pattern_atom(args[0], context, f)?;
+                write!(f, ", ")?;
+                // Pairs nest to the right
+                if self.is_pair_pattern(args[1], context) {
+                    self.fmt_pattern(args[1], context, f)
+                } else {
+                    self.fmt_pattern_atom(args[1], context, f)
+                }
+            },
             Pattern::Constructor(path, args) => self.fmt_constructor_path_and_args(*path, args, context, f),
             Pattern::ConstructorRest(path, args, name) => {
                 self.fmt_constructor_path_and_args(*path, args, context, f)?;
@@ -1458,27 +1573,45 @@ impl<'a> CstDisplay<'a> {
         &mut self, parameters: &[Parameter], context: &impl IdStore, f: &mut Formatter,
     ) -> std::fmt::Result {
         for parameter in parameters {
-            write!(f, " ")?;
-            if parameter.is_implicit {
-                write!(f, "{{")?;
-                if parameter.is_mutable {
-                    write!(f, "var ")?;
-                }
-                self.fmt_pattern(parameter.pattern, context, f)?;
-                write!(f, "}}")?;
-            } else if parameter.is_mutable {
-                write!(f, "(var ")?;
-                self.fmt_pattern(parameter.pattern, context, f)?;
-                write!(f, ")")?;
-            } else if self.is_pattern_atom(parameter.pattern, context) {
-                self.fmt_pattern(parameter.pattern, context, f)?;
+            write!(f, "{}", if self.wrap_parameters { "\n    " } else { " " })?;
+            let typed = self.typed_signature() && self.binding(parameter.pattern, context).is_some();
+            if parameter.is_implicit || parameter.is_mutable || typed {
+                let (open, close) = if parameter.is_implicit { ("{", "}") } else { ("(", ")") };
+                write!(f, "{open}{}", if parameter.is_mutable { "var " } else { "" })?;
+                self.fmt_delimited_parameter(parameter, context, f)?;
+                write!(f, "{close}")?;
             } else {
-                write!(f, "(")?;
-                self.fmt_pattern(parameter.pattern, context, f)?;
-                write!(f, ")")?;
+                self.fmt_pattern_atom(parameter.pattern, context, f)?;
             }
         }
         Ok(())
+    }
+
+    /// Start the line of a wrapped signature's return type
+    fn end_parameters(&self, f: &mut Formatter) -> std::fmt::Result {
+        if self.wrap_parameters { writeln!(f) } else { Ok(()) }
+    }
+
+    /// Format a parameter within its delimiters. An unnamed implicit `_: T` is written `T`
+    fn fmt_delimited_parameter(
+        &mut self, parameter: &Parameter, context: &impl IdStore, f: &mut Formatter,
+    ) -> std::fmt::Result {
+        let Some(name) = self.binding(parameter.pattern, context) else {
+            return self.fmt_pattern(parameter.pattern, context, f);
+        };
+        let unnamed = parameter.is_implicit && context.get_name(name).as_str() == "_";
+
+        if self.config.show_types {
+            if !unnamed {
+                self.fmt_type_name(name, context, f)?;
+                write!(f, ": ")?;
+            }
+            return self.fmt_name_type(name, true, context, f);
+        }
+        match context.get_pattern(parameter.pattern) {
+            Pattern::TypeAnnotation(_, typ) if unnamed => self.fmt_type(typ, context, f),
+            _ => self.fmt_pattern(parameter.pattern, context, f),
+        }
     }
 
     fn fmt_decision_tree(
@@ -1585,6 +1718,15 @@ impl<'a> CstDisplay<'a> {
         write!(f, " do ")?;
         self.fmt_expr(for_.body, context, f)
     }
+}
+
+/// True if `name` is only a name within parentheses, like `(+)`
+fn is_operator_name(name: &str) -> bool {
+    let token = match name.chars().next() {
+        Some(first) if first.is_alphanumeric() || first == '_' => lookup_keyword(name),
+        _ => Lexer::new(name).next().map(|(token, _)| token),
+    };
+    token.is_some_and(|token| token.is_overloadable_operator())
 }
 
 enum FmtOperatorKind {

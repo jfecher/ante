@@ -26,12 +26,12 @@ main () =
 // main () =
 //     "before"
 //     match test "foo" "bar"
-//     | Some  (, a b) -> a
+//     | Some (a, b) -> a
 //     | None -> 0
 //     | 2 -> 1
 //     | 'c' -> 
 //         if true then 1 else 2
-//     |  (, x _) |  (, _ x) -> x
+//     | (x, _) | (_, x) -> x
 //     | T.Variant _ y z -> 
 //         match nested
 //         | _ -> y

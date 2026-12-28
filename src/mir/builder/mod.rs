@@ -156,7 +156,7 @@ where
         cst::TopLevelItemKind::TraitImpl(_) => unreachable!("TraitImpls should be desugared to definitions"),
         cst::TopLevelItemKind::Comptime(_) => return None,
     }
-    let referenced = context.referenced_items.take().into_iter().filter(|item| *item != item_id).collect();
+    let referenced = context.referenced_items.drain().filter(|item| *item != item_id).collect();
     Some((context.finish(), referenced))
 }
 
@@ -301,7 +301,7 @@ struct Context<'local, Db> {
     name_to_id: &'local SharedIdsMap,
 
     /// Each item with a definition which was referred to, so that only those are built
-    referenced_items: std::cell::RefCell<FxHashSet<TopLevelId>>,
+    referenced_items: FxHashSet<TopLevelId>,
 
     /// Any external items will have their name & type stored here
     external: FxHashMap<DefinitionId, super::Extern>,
@@ -500,18 +500,18 @@ where
     /// Retrieves the corresponding [DefinitionId] for a particular [TopLevelName].
     /// Note that this uses a shared [DashMap] internally and the resulting id will be
     /// nondeterministic across multiple compiler runs.
-    fn get_definition_id(&self, name: &TopLevelName) -> DefinitionId {
+    fn get_definition_id(&mut self, name: &TopLevelName) -> DefinitionId {
         self.definition_id(DefinitionKey::Name(*name))
     }
 
     /// Retrieves the [DefinitionId] of the method at the given field index of the given impl
-    fn get_impl_method_id(&self, impl_name: TopLevelName, field_index: u32) -> DefinitionId {
+    fn get_impl_method_id(&mut self, impl_name: TopLevelName, field_index: u32) -> DefinitionId {
         self.definition_id(DefinitionKey::ImplMethod(impl_name, field_index))
     }
 
-    fn definition_id(&self, key: DefinitionKey) -> DefinitionId {
+    fn definition_id(&mut self, key: DefinitionKey) -> DefinitionId {
         let (DefinitionKey::Name(name) | DefinitionKey::ImplMethod(name, _) | DefinitionKey::EntryPoint(name)) = key;
-        self.referenced_items.borrow_mut().insert(name.top_level_item);
+        self.referenced_items.insert(name.top_level_item);
         *self.name_to_id.entry(key).or_insert_with(next_definition_id)
     }
 
@@ -759,7 +759,8 @@ where
                 true => self.convert_context().convert_c_function_type(pattern_type),
                 false => self.convert_pattern_type(definition.pattern),
             };
-            self.start_global(self.definition_id_for(name_id), name, generic_count, typ)
+            let id = self.definition_id_for(name_id);
+            self.start_global(id, name, generic_count, typ)
         });
 
         let value = match &self.context()[definition.rhs] {
@@ -1792,7 +1793,7 @@ where
     }
 
     /// The id of a new definition for the given name, or a fresh id if there is no name
-    fn definition_id_for(&self, name_id: Option<NameId>) -> DefinitionId {
+    fn definition_id_for(&mut self, name_id: Option<NameId>) -> DefinitionId {
         match name_id {
             Some(name_id) => self.get_definition_id(&TopLevelName::new(self.top_level_id, name_id)),
             None => next_definition_id(),

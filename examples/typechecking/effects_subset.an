@@ -36,14 +36,14 @@ main () =
 //             (recur: fn U32 [ref 'n U32] -> Unit can Emit U32) ((add_u32: Add U32 add_u32).+ (i: U32) 1)
 //     (recur: fn U32 [ref 'n U32] -> Unit can Emit U32) 0
 // 
-// (filter: fn (fn Unit [_] -> Unit can Emit a) (fn a [_] -> Bool can e) {Copy a} -> (fn Unit [(fn Unit [_] -> Unit can Emit a), (fn a [_] -> Bool can e)] -> Unit can Emit a, e) is pure) (stream: fn Unit [_] -> Unit can Emit a) (predicate: fn a [_] -> Bool can e) {(_: Copy a)} = move fn () [(stream: fn Unit [_] -> Unit can Emit a), (predicate: fn a [_] -> Bool can e)] can Emit a, e ->
+// (filter: fn (fn Unit [_] -> Unit can Emit a) (fn a [_] -> Bool can e) {Copy a} -> (fn Unit [(fn Unit [_] -> Unit can Emit a), (fn a [_] -> Bool can e)] -> Unit can Emit a, e) is pure) (stream: fn Unit [_] -> Unit can Emit a) (predicate: fn a [_] -> Bool can e) {Copy a} = move fn () [(stream: fn Unit [_] -> Unit can Emit a), (predicate: fn a [_] -> Bool can e)] can Emit a, e ->
 //     handle fn () [(stream: fn Unit [_] -> Unit can Emit a)] -> (stream: fn Unit [_] -> Unit can Emit a) ()
 //     | (emit: fn a -> Unit can Emit a) (x: a) -> fn (x: a) (resume: once fn Unit [ResumeEnv] -> Unit can Emit a, e) [(predicate: fn a [_] -> Bool can e)] ->
 //         if (predicate: fn a [_] -> Bool can e) (x: a) then 
 //             (emit: fn a -> Unit can Emit a) (x: a)
 //         (resume: once fn Unit [ResumeEnv] -> Unit can Emit a, e) ()
 // 
-// (for_: fn (once fn Unit [_] -> Unit can Emit a) (fn a [env] -> Unit can _) {Drop env e} -> Unit can e, _) (stream: once fn Unit [_] -> Unit can Emit a) (f: fn a [env] -> Unit can _) {(_: Drop env e)} =
+// (for_: fn (once fn Unit [_] -> Unit can Emit a) (fn a [env] -> Unit can _) {Drop env e} -> Unit can e, _) (stream: once fn Unit [_] -> Unit can Emit a) (f: fn a [env] -> Unit can _) {Drop env e} =
 //     handle fn () [(stream: once fn Unit [_] -> Unit can Emit a)] -> (stream: once fn Unit [_] -> Unit can Emit a) ()
 //     | (emit: fn a -> Unit can Emit a) (x: a) -> fn (x: a) (resume: once fn Unit [ResumeEnv] -> Unit can _) [(f: fn a [env] -> Unit can _)] ->
 //         (f: fn a [env] -> Unit can _) (x: a)

@@ -41,7 +41,7 @@ implicit collection_id: Collection (fn a -> a) Unit =
 // implicit show_string: Show String =
 //     Show (fn s -> s)
 // 
-// impl cast_bad {_: Show String}: Cast String String String with
+// impl cast_bad {Show String}: Cast String String String with
 //     cast s = show s
 // 
 // implicit collection_id: Collection (fn a -> a) Unit =

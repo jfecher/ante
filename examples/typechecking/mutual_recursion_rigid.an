@@ -45,15 +45,15 @@ ex2c (a: v) b {Copy v} =
 // type T2 a ($impl = _) =
 //     trait2: fn a -> Unit
 // 
-// (ex2a: fn t _ {Copy t} -> Unit is pure) (a: t) (b: _) {(_: Copy t)} =
+// (ex2a: fn t _ {Copy t} -> Unit is pure) (a: t) (b: _) {Copy t} =
 //     (ex2b: fn t _ {Copy t} -> Unit is pure) (a: t) (b: _) {(_: Copy t)}
 //     (error).trait1 (a: t)
 // 
-// (ex2b: fn u _ {Copy u} -> Unit is pure) (a: u) (b: _) {(_: Copy u)} =
+// (ex2b: fn u _ {Copy u} -> Unit is pure) (a: u) (b: _) {Copy u} =
 //     (ex2c: fn u _ {Copy u} -> Unit is pure) (a: u) (b: _) {(_: Copy u)}
 //     (error).trait2 (a: u)
 // 
-// (ex2c: fn v _ {Copy v} -> Unit is pure) (a: v) (b: _) {(_: Copy v)} =
+// (ex2c: fn v _ {Copy v} -> Unit is pure) (a: v) (b: _) {Copy v} =
 //     (ex2a: fn v _ {Copy v} -> Unit is pure) (a: v) (b: _) {(_: Copy v)}
 
 

@@ -313,11 +313,13 @@ impl Type {
             bindings,
             integer_literal_vars,
             float_literal_vars,
-            hide_environments: false,
+            hidden_environments: HiddenEnvironments::None,
+            in_signature: false,
+            elided_place: ElidedPlace::Infer,
             optional_args: OptionalArgs::Unbound,
             number_elided: false,
             hide_unknown_effects: false,
-            in_effect: std::cell::Cell::new(false),
+            in_effect: false,
             names,
             db,
         }
@@ -869,7 +871,8 @@ enum Elision {
 }
 
 /// What an elided place converts to
-enum ElidedPlace {
+#[derive(Clone)]
+pub(super) enum ElidedPlace {
     /// A fresh place variable
     Infer,
     /// A place in a signature's parameter: the parameter's own place first, if any, then places
@@ -1404,6 +1407,11 @@ impl<'a, 'b> TypeConverter<'a, 'b> {
         self.visited.pop();
         result
     }
+}
+
+/// Hack: true if `item` defines the pair type, which is written infix
+fn is_pair_item(item: &cst::TopLevelItem, context: &DesugarContext) -> bool {
+    matches!(item.kind.name(), cst::ItemName::Single(name) if context[name].as_str() == ",")
 }
 
 /// Collect the distinct place of each reference in `typ`, except within function types
@@ -2149,9 +2157,12 @@ pub struct TypePrinter<'a, Db, Names> {
     /// Unbound variables in these sets render as their literal default (I32/F64) instead of `_`.
     integer_literal_vars: &'a FxHashSet<TypeVariableId>,
     float_literal_vars: &'a FxHashSet<TypeVariableId>,
-    /// In error messages we omit the `[env]` block and instead write `=>` for functions
-    /// with an environment. The typed AST dump keeps the env.
-    hide_environments: bool,
+    /// Which closure environments are written as `=>` instead of an `[env]` block
+    hidden_environments: HiddenEnvironments,
+    /// Write references as a signature would, leaving out the places it would elide
+    pub(super) in_signature: bool,
+    /// What an elided place means where a signature's type is being written
+    pub(super) elided_place: ElidedPlace,
     /// Which trailing arguments of a type constructor are omitted
     optional_args: OptionalArgs,
     /// Print each [Generic::Elided] with its id rather than as `_`, to tell them apart
@@ -2159,9 +2170,20 @@ pub struct TypePrinter<'a, Db, Names> {
     /// In error messages an effect row's unknown entries are left out if it has others to show
     hide_unknown_effects: bool,
     /// Set while printing an effect, whose places like the `'p` in `Mutate 'p` have no mutability
-    pub(super) in_effect: std::cell::Cell<bool>,
+    pub(super) in_effect: bool,
     pub(super) names: &'a Names,
     pub(super) db: &'a Db,
+}
+
+/// Which closure environments a [TypePrinter] writes as `=>`
+#[derive(Copy, Clone)]
+enum HiddenEnvironments {
+    /// The typed AST dump keeps each environment
+    None,
+    /// Signatures keep an environment which is one of their generics
+    Inferred,
+    /// Error messages hide every environment
+    All,
 }
 
 /// Which trailing arguments of a type constructor a [TypePrinter] omits. Only arguments whose
@@ -2179,8 +2201,21 @@ enum OptionalArgs {
 
 impl<'a, Db, Names> TypePrinter<'a, Db, Names> {
     pub fn hiding_environments(mut self) -> Self {
-        self.hide_environments = true;
+        self.hidden_environments = HiddenEnvironments::All;
         self
+    }
+
+    /// Write this type as a signature would, where no place can be elided
+    pub fn in_signature(mut self) -> Self {
+        self.in_signature = true;
+        self
+    }
+
+    /// Write this type as the signature of the parameter `name` would
+    pub fn as_parameter(mut self, name: NameId) -> Self {
+        let own = Type::Generic(Generic::Named(Origin::Local(name)));
+        self.elided_place = ElidedPlace::Parameter(Some(own));
+        self.in_signature()
     }
 
     pub fn omitting_unknown_args(mut self) -> Self {
@@ -2210,7 +2245,8 @@ where
     Names: NameStore,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        self.fmt_type(self.typ, false, f)
+        let mut printer = TypePrinter { elided_place: self.elided_place.clone(), ..*self };
+        printer.fmt_type(self.typ, false, f)
     }
 }
 
@@ -2219,7 +2255,7 @@ where
     Db: DbGet<GetItem>,
     Names: NameStore,
 {
-    pub(super) fn fmt_type(&self, typ: &Type, parenthesize: bool, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+    pub(super) fn fmt_type(&mut self, typ: &Type, parenthesize: bool, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match typ {
             Type::Primitive(PrimitiveType::ImplData(name)) => {
                 let (_, context) = GetItem(name.top_level_item).get(self.db);
@@ -2247,6 +2283,10 @@ where
                     write!(f, "once ")?;
                 }
                 write!(f, "fn")?;
+
+                // An elided place within a function type is not its signature's
+                let outer_place = std::mem::replace(&mut self.elided_place, ElidedPlace::Infer);
+
                 for parameter in &function.parameters {
                     write!(f, " ")?;
                     if parameter.is_implicit {
@@ -2258,9 +2298,15 @@ where
                     }
                 }
 
-                let has_env = *function.environment.follow(self.bindings) != Type::NO_CLOSURE_ENV;
+                let environment = function.environment.follow(self.bindings);
+                let has_env = *environment != Type::NO_CLOSURE_ENV;
+                let hidden = match self.hidden_environments {
+                    HiddenEnvironments::None => false,
+                    HiddenEnvironments::Inferred => !matches!(environment, Type::Generic(Generic::Named(_))),
+                    HiddenEnvironments::All => true,
+                };
 
-                if self.hide_environments {
+                if hidden {
                     write!(f, "{}", if has_env { " => " } else { " -> " })?;
                 } else {
                     if has_env {
@@ -2272,7 +2318,9 @@ where
                 }
                 let returns_fn = matches!(function.return_type.follow(self.bindings), Type::Function(_));
                 self.fmt_type(&function.return_type, returns_fn, f)?;
-                self.fmt_effects_suffix(&function.effects, f)
+                self.fmt_effects_suffix(&function.effects, " is pure", f)?;
+                self.elided_place = outer_place;
+                Ok(())
             }),
             // The places a resume may not outlive are only written if there are any
             Type::Application(constructor, args)
@@ -2296,11 +2344,7 @@ where
 
                 // A type whose arguments are all omitted is written like a type without any
                 try_parenthesize(parenthesize && shown != 0, f, |f| {
-                    // Hack: If the constructor formats to `,` then print it infix
-                    let is_pair = item.as_ref().is_some_and(|(item, context)| match item.kind.name() {
-                        cst::ItemName::Single(name) => context[name].as_str() == ",",
-                        _ => unreachable!(),
-                    });
+                    let is_pair = item.as_ref().is_some_and(|(item, context)| is_pair_item(item, context));
 
                     if is_pair && args.len() == 2 {
                         self.fmt_type(&args[0], true, f)?;
@@ -2325,7 +2369,10 @@ where
                                 generics.get(i).is_some_and(|param| param.kind == Some(KindAnnotation::Place));
                             if is_reference && i == 0 {
                                 let strip_modes = self.uniform_place_mode(arg).is_some();
-                                self.fmt_place_arg(arg, true, strip_modes, f)?;
+                                self.fmt_reference_places(arg, strip_modes, f)?;
+                            } else if is_reference && self.in_signature {
+                                write!(f, " ")?;
+                                self.fmt_type(arg, !self.is_type_application(arg), f)?;
                             } else if place_param || arg.follow(self.bindings).is_place_row() {
                                 self.fmt_moded_place_arg(arg, f)?;
                             } else {
@@ -2390,16 +2437,16 @@ where
     }
 
     fn fmt_effects(
-        &self, effects: &Option<Shared<Vec<Type>>>, parenthesize: bool, f: &mut std::fmt::Formatter,
+        &mut self, effects: &Option<Shared<Vec<Type>>>, parenthesize: bool, f: &mut std::fmt::Formatter,
     ) -> std::fmt::Result {
         let effects = self.printed_effects(effects);
-        let outer = self.in_effect.replace(true);
+        let outer = std::mem::replace(&mut self.in_effect, true);
         let result = match effects.as_slice() {
             [] => write!(f, "{PURE_ROW_STRING}"),
             [effect] => self.fmt_type(effect, parenthesize, f),
             _ => try_parenthesize(parenthesize, f, |f| self.fmt_non_empty_effects(&effects, f)),
         };
-        self.in_effect.set(outer);
+        self.in_effect = outer;
         result
     }
 
@@ -2430,25 +2477,26 @@ where
     }
 
     /// Print each entry of an already-canonicalized, non-empty row
-    fn fmt_non_empty_effects(&self, effects: &[Type], f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let outer = self.in_effect.replace(true);
+    fn fmt_non_empty_effects(&mut self, effects: &[Type], f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let outer = std::mem::replace(&mut self.in_effect, true);
         for (i, effect) in effects.iter().enumerate() {
             if i != 0 {
                 write!(f, ", ")?;
             }
             self.fmt_type(effect, false, f)?;
         }
-        self.in_effect.set(outer);
+        self.in_effect = outer;
         Ok(())
     }
 
-    fn fmt_effects_suffix(&self, effects: &Type, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+    /// Write a function type's effects, or `pure` if it has none
+    fn fmt_effects_suffix(&mut self, effects: &Type, pure: &str, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match effects.follow(self.bindings) {
             Type::Variable(_) => Ok(()),
             Type::Effects(effects) => {
                 let effects = self.printed_effects(effects);
                 match effects.as_slice() {
-                    [] => write!(f, " is pure"),
+                    [] => write!(f, "{pure}"),
                     [effect] if self.hide_unknown_effects && is_unknown_effect(effect) => Ok(()),
                     _ => {
                         write!(f, " can ")?;
@@ -2462,6 +2510,44 @@ where
                 self.fmt_type(other, true, f)
             },
         }
+    }
+
+    /// True if `typ` can be a reference's element without parentheses
+    fn is_type_application(&self, typ: &Type) -> bool {
+        match typ.follow(self.bindings) {
+            Type::Application(constructor, _) => {
+                let item = constructor.defining_item(self.bindings, self.db);
+                let is_pair = item.is_some_and(|(item, context)| is_pair_item(&item, &context));
+                !is_pair && !constructor.is_reference_constructor(self.bindings)
+            },
+            _ => false,
+        }
+    }
+
+    /// Write a function type's `: return_type can effects` as its definition would declare them
+    pub fn fmt_signature_tail(mut self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let Type::Function(function) = self.typ.follow(self.bindings) else { return Ok(()) };
+        self.hidden_environments = HiddenEnvironments::Inferred;
+        self.in_signature = true;
+
+        // An elided place in the return type is the only input place, as when converting a signature
+        let mut places = Vec::new();
+        for parameter in &function.parameters {
+            collect_input_places(&parameter.typ.follow_all(self.bindings), &mut places);
+        }
+        let return_place = match places.as_slice() {
+            [place] => ElidedPlace::Return(place.clone()),
+            _ => ElidedPlace::Infer,
+        };
+        self.elided_place = return_place;
+
+        write!(f, ": ")?;
+        let returns_fn = matches!(function.return_type.follow(self.bindings), Type::Function(_));
+        self.fmt_type(&function.return_type, returns_fn, f)?;
+
+        // A definition with a return type and no `can` clause is pure, and its clause elides no place
+        self.elided_place = ElidedPlace::Infer;
+        self.fmt_effects_suffix(&function.effects, "", f)
     }
 
     fn fmt_type_origin(&self, origin: Origin, f: &mut std::fmt::Formatter) -> std::fmt::Result {

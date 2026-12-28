@@ -45,7 +45,7 @@ move_capture (x: a) {Copy a} =
 // 
 // (use: fn _ -> Unit is pure) (y: _) = (Std.Mem.forget: fn _ -> Unit is pure) (y: _)
 // 
-// (move_capture: fn a {Copy a} -> (fn Unit [a] -> a is pure) is pure) (x: a) {(_: Copy a)} =
+// (move_capture: fn a {Copy a} -> (fn Unit [a] -> a is pure) is pure) (x: a) {Copy a} =
 //     (y: fn Unit [a] -> a is pure) () [(x: a)] = (x: a)
 //     (y: fn Unit [a] -> a is pure)
 

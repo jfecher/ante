@@ -10,6 +10,6 @@ f x =
 // expected stdout:
 // f x =
 //     match x
-//     |  (foo @  (Some y)) | None -> foo
+//     | (foo @ (Some y)) | None -> foo
 //     | bar @ baz -> bar
 

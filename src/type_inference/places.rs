@@ -27,7 +27,7 @@ use crate::{
 use super::{
     TypeErrorKind,
     generics::Generic,
-    types::{FunctionType, PrimitiveType, Type, TypeBindings, TypePrinter, TypeVariableId},
+    types::{ElidedPlace, FunctionType, PrimitiveType, Type, TypeBindings, TypePrinter, TypeVariableId},
 };
 
 /// Anonymous references record the scope depth they're valid in for escape analysis
@@ -460,7 +460,7 @@ where
     /// Print a place argument as ` 'p`, ` '()` if closed and empty, or ` _` if unbound and not `elidable`.
     /// If `strip_modes` is set, entries are printed without their modifiers.
     pub(super) fn fmt_place_arg(
-        &self, places: &Type, elidable: bool, strip_modes: bool, f: &mut std::fmt::Formatter,
+        &mut self, places: &Type, elidable: bool, strip_modes: bool, f: &mut std::fmt::Formatter,
     ) -> std::fmt::Result {
         match self.printed_places(places) {
             None => write!(f, " '()"),
@@ -473,9 +473,37 @@ where
         }
     }
 
+    /// Print a reference's place argument, leaving it out where a signature would elide it
+    pub(super) fn fmt_reference_places(
+        &mut self, places: &Type, strip_modes: bool, f: &mut std::fmt::Formatter,
+    ) -> std::fmt::Result {
+        if !self.in_signature {
+            return self.fmt_place_arg(places, true, strip_modes, f);
+        }
+        let elided = match &mut self.elided_place {
+            ElidedPlace::Infer => None,
+            ElidedPlace::Parameter(own) => own.take(),
+            ElidedPlace::Return(place) => Some(place.clone()),
+        };
+        let Some(mut entries) = self.printed_places(places) else { return write!(f, " '()") };
+
+        // A signature can't name a place of its body or one which was itself elided
+        entries.retain(|entry| !matches!(entry, Type::Place(..) | Type::Generic(Generic::Elided(_))));
+        let is_elided = elided.is_some_and(|place| {
+            let elided = Type::canonicalize_places(&[place], self.bindings, &Default::default());
+            elided.len() == entries.len() && elided.iter().zip(&entries).all(|(a, b)| same_place(a, b))
+        });
+
+        if entries.is_empty() || is_elided {
+            return Ok(());
+        }
+        write!(f, " '")?;
+        self.fmt_place_entries(&entries, strip_modes, f)
+    }
+
     /// Print a place argument outside a reference, as ` (mut 'p)` if every entry is mutable
-    pub(super) fn fmt_moded_place_arg(&self, places: &Type, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        if self.in_effect.get() {
+    pub(super) fn fmt_moded_place_arg(&mut self, places: &Type, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        if self.in_effect {
             return self.fmt_place_arg(places, false, true, f);
         }
         match self.uniform_place_mode(places) {
@@ -489,7 +517,7 @@ where
     }
 
     pub(super) fn fmt_place_entries(
-        &self, entries: &[Type], strip_modes: bool, f: &mut std::fmt::Formatter,
+        &mut self, entries: &[Type], strip_modes: bool, f: &mut std::fmt::Formatter,
     ) -> std::fmt::Result {
         if entries.len() == 1 {
             self.fmt_place_entry(&entries[0], strip_modes, f)
@@ -507,7 +535,7 @@ where
 
     /// Print a single places row entry like `x.a!` or `mut p`
     pub(super) fn fmt_place_entry(
-        &self, entry: &Type, strip_mode: bool, f: &mut std::fmt::Formatter,
+        &mut self, entry: &Type, strip_mode: bool, f: &mut std::fmt::Formatter,
     ) -> std::fmt::Result {
         if let Some(mode) = entry_mode(entry).filter(|_| !strip_mode) {
             write!(f, "{mode} ")?;

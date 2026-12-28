@@ -135,7 +135,7 @@ main () =
 //             (_: ref 'r I32) = (match_var2: ref 'r I32)
 //             false
 // 
-// (parameter: fn (mut 'p (I32, I32)) -> mut 'p I32 is pure) ((,: fn I32 I32 -> I32, I32 is pure) (a: mut 'p I32) (_: mut 'p I32): mut 'p I32, I32) = (a: mut 'p I32)
+// (parameter: fn (mut 'p (I32, I32)) -> mut 'p I32 is pure) ((a: mut 'p I32), (_: mut 'p I32): mut 'p I32, I32) = (a: mut 'p I32)
 // 
 // (inferred: fn (ref 'm (Maybe String)) (ref 'default String) -> ref '(default, m!) String is pure) (m: ref 'm (Maybe String)) (default: ref 'default String) =
 //     (match_var8: (error)) = (m: ref 'm (Maybe String))

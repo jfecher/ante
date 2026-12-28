@@ -370,7 +370,7 @@ struct ModuleContext<'ctx> {
     alloca_builder: Builder<'ctx>,
 
     /// The struct type of each named type converted so far in this module
-    named_types: std::cell::RefCell<FxHashMap<mir::TypeId, StructType<'ctx>>>,
+    named_types: FxHashMap<mir::TypeId, StructType<'ctx>>,
 }
 
 impl<'ctx> ModuleContext<'ctx> {
@@ -762,7 +762,7 @@ impl<'ctx> ModuleContext<'ctx> {
         self.builder.build_return(Some(&i32_type.const_int(0, false))).unwrap();
     }
 
-    fn convert_type(&self, typ: &mir::Type) -> BasicTypeEnum<'ctx> {
+    fn convert_type(&mut self, typ: &mir::Type) -> BasicTypeEnum<'ctx> {
         match typ.kind() {
             mir::TypeKind::Primitive(primitive_type) => self.convert_primitive_type(*primitive_type),
             mir::TypeKind::Tuple(fields) => {
@@ -791,12 +791,12 @@ impl<'ctx> ModuleContext<'ctx> {
 
     /// The struct type of a named type. It is declared before its body is converted, which may
     /// refer back to it.
-    fn named_struct_type(&self, id: mir::TypeId, name: &str, typ: &mir::Type) -> StructType<'ctx> {
-        if let Some(struct_type) = self.named_types.borrow().get(&id) {
+    fn named_struct_type(&mut self, id: mir::TypeId, name: &str, typ: &mir::Type) -> StructType<'ctx> {
+        if let Some(struct_type) = self.named_types.get(&id) {
             return *struct_type;
         }
         let struct_type = self.llvm.opaque_struct_type(name);
-        self.named_types.borrow_mut().insert(id, struct_type);
+        self.named_types.insert(id, struct_type);
         let fields = mapvec(self.program.types.fields(typ), |field| self.convert_type(&field));
         struct_type.set_body(&fields, false);
         struct_type
@@ -828,7 +828,7 @@ impl<'ctx> ModuleContext<'ctx> {
     /// Convert a type into a function type, returns None if the given type is not a function.
     /// When passed to [Self::convert_type], function types are translated to pointers by default,
     /// necessitating this function when an actual function type is required.
-    fn convert_function_type(&self, typ: &mir::Type) -> Option<inkwell::types::FunctionType<'ctx>> {
+    fn convert_function_type(&mut self, typ: &mir::Type) -> Option<inkwell::types::FunctionType<'ctx>> {
         let mir::TypeKind::Function(function_type) = typ.kind() else {
             return None;
         };
@@ -839,7 +839,7 @@ impl<'ctx> ModuleContext<'ctx> {
 
     /// The type of a function returning the given type, which is void if it returns nothing
     fn function_type(
-        &self, return_type: &mir::Type, parameters: &[BasicMetadataTypeEnum<'ctx>],
+        &mut self, return_type: &mir::Type, parameters: &[BasicMetadataTypeEnum<'ctx>],
     ) -> inkwell::types::FunctionType<'ctx> {
         if *return_type == mir::Type::UNIT {
             self.llvm.void_type().fn_type(parameters, false)
@@ -1034,7 +1034,10 @@ impl<'ctx> ModuleContext<'ctx> {
                 self.builder.build_store(alloca, value).unwrap();
                 alloca.into()
             },
-            Prim::StackAllocUninit(typ) => self.entry_alloca(self.convert_type(typ)).into(),
+            Prim::StackAllocUninit(typ) => {
+                let typ = self.convert_type(typ);
+                self.entry_alloca(typ).into()
+            },
             Prim::StackAllocBytes(size) => {
                 let size = self.lookup_value(size).into_int_value();
                 let alloca = self.builder.build_array_alloca(self.llvm.i8_type(), size, "").unwrap();
@@ -1101,7 +1104,8 @@ impl<'ctx> ModuleContext<'ctx> {
             Prim::SizeOf(_) | Prim::ArrayLen(_) => unreachable!("sizes are constants once generics are removed"),
             Prim::AtomicLoad { pointer, ordering } => {
                 let ptr = self.lookup_value(pointer).into_pointer_value();
-                let load = self.builder.build_load(self.convert_type(result_type), ptr, "").unwrap();
+                let typ = self.convert_type(result_type);
+                let load = self.builder.build_load(typ, ptr, "").unwrap();
                 let instruction = load.as_instruction_value().expect("a load is always an instruction");
                 instruction
                     .set_atomic_ordering(to_llvm_ordering(*ordering))
@@ -1329,14 +1333,17 @@ impl<'ctx> ModuleContext<'ctx> {
     }
 
     /// The address of the external function or global with the given name and type
-    fn extern_value(&self, name: &str, typ: &mir::Type) -> BasicValueEnum<'ctx> {
+    fn extern_value(&mut self, name: &str, typ: &mir::Type) -> BasicValueEnum<'ctx> {
         match self.convert_function_type(typ) {
             Some(fn_type) => self.declared_function(name, fn_type).into(),
             None => {
-                let global = self
-                    .module
-                    .get_global(name)
-                    .unwrap_or_else(|| self.module.add_global(self.convert_type(typ), None, name));
+                let global = match self.module.get_global(name) {
+                    Some(global) => global,
+                    None => {
+                        let typ = self.convert_type(typ);
+                        self.module.add_global(typ, None, name)
+                    },
+                };
                 global.as_pointer_value().into()
             },
         }

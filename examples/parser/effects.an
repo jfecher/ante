@@ -51,5 +51,5 @@ map3 (l: List a) (f: fn a -> b) {Log} : List b = ()
 // 
 // map2 (l: List a) (f: fn a -> b): List b = ()
 // 
-// map3 (l: List a) (f: fn a -> b) {_: Log}: List b = ()
+// map3 (l: List a) (f: fn a -> b) {Log}: List b = ()
 
