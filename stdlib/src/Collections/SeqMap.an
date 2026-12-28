@@ -6,42 +6,22 @@ import Std.Num.wrapping_mul, wrapping_sub, wrapping_u32, wrapping_u64
 import Std.Stream.enumerate, all
 import Std.Sync.MaybeAtomic.type, Local, Shared, is_shared, load_acquire, load_unordered, store_release, fetch_add_relaxed, fetch_sub_acq_rel, compare_and_swap_acq_rel
 
-/// A persistent hash map based on Seq.
-/// Performance is meant to be comparable to a mutable HashMap.
+/// A persistent hash map. Performance is meant to be comparable to a mutable HashMap.
 ///
-/// Common operations:
-/// - insert, remove, get: O(1) amortized but can be O(N) with worst-case sharing patterns.
-/// - clone: O(1)
+/// Costs:
+/// - `get` is O(1) and `insert` and `remove` are O(1) amortized for the leader map.
+/// - `clone` is an O(1) reference count increase.
+/// - The first clone to write stays O(1). The first write of any other clone can copy up to N entries.
+/// - A `get` on an older clone is slower for a key that was written after the clone was made.
 ///
-/// Internally, a SeqMap is a Seq-like log of entries with an index of the newest entry of each key.
-/// A SeqMap which is alone on its log changes it in place. Otherwise each insert and remove
-/// is recorded by adding an entry to the end of the log.
+/// Worst cases:
+/// - Cloning a map at every step and writing to the clone then the original makes every other write O(N).
+/// - Rewriting one key after each of many clones makes a `get` of that key on the oldest clone
+///   step past every one of those versions.
 ///
-/// Each SeqMap remembers how much of the log it can see, which lets many SeqMaps share the
-/// same log. Each SeqMap never reads past its own length, so a newer SeqMap can keep adding
-/// to the shared log without disturbing any older ones. An older SeqMap simply skips any
-/// versions of a key which were added after it.
+/// Reusing the same SeqMap generally results in the best performance.
 ///
-/// A write only needs to copy when the log is out of room, or when the SeqMap being written
-/// to would overwrite later entries already used by other SeqMaps. In the second case
-/// it moves to a new log which continues the shared one from the entries it can see,
-/// copying only what it had added since it last did so. Small maps are copied whole.
-///
-/// This can be exploited to force a copy of up to O(N) entries on every write by cloning at
-/// every step and writing to the clone before the original:
-/// ```
-/// var map = empty ()
-/// while true do
-///     other = clone map      // map and other now share the same log
-///     insert other 0 1       // add to the end of the shared log
-///     map := insert map 0 0  // map is now behind the end of the log, forcing a copy
-/// ```
-/// This scenario should be rare. A more common usage would be for each clone to be a snapshot
-/// of the map at a point in time, in which case writes to the original remain O(1) amortized.
-/// If you need a persistent map type, SeqMap should still be a good default, but always
-/// benchmark if performance is important.
-///
-/// Note that SeqMap is not thread-safe
+/// SeqMap is not thread-safe. Use ArcSeqMap to share clones between threads.
 #pub
 type SeqMap k v (h = _) (mode = Local) =
     hasher: Hash k h
@@ -49,106 +29,148 @@ type SeqMap k v (h = _) (mode = Local) =
     count: U32
     data: Ptr (Data mode k v)
 
+/// Thread-safe version of a SeqMap
 #pub
 type ArcSeqMap k v (h = _) = SeqMap k v h Shared
 
+// The parts of a SeqMap:
+// - The log is an array of entries in the order they were added. Each map reads only the
+//   first `log_len` entries, so another map can append to the same log without disturbing it.
+// - The index is a hash table from each key to the log position of its newest entry.
+// - Each entry has a Meta which links it to the previous entry for the same key and records
+//   which entry replaced it. A map uses these to skip entries added after its `log_len`.
+// - The leader is the only map that may append to a shared log. It is the one map whose
+//   `log_len` is greater than `pinned`.
+// - A map that cannot append to its log moves to a new Data. A small map copies its entries
+//   there and `parent` points to the old Data, which still owns the keys and values.
+// - A larger map becomes a branch instead. A branch stores only the entries from `start`
+//   onward and reads the earlier ones from `prefix`.
+// - `hidden` is a bitmap of the prefix entries that a branch has replaced or removed.
+//
+// Invariants:
+// - `start <= fork_point <= log_len <= written <= cap` for every map using a Data.
+// - A Data owns the entries from `fork_point` up to `written`. Its parent owns the earlier ones.
+// - At most one map using a Data has a `log_len` greater than `pinned`.
+// - The key and value of an entry that several maps can read are never changed or dropped.
+// - The Meta of every log position from `written` onward is zero.
+// - A prefix is never a branch itself.
+// - A branch reaches its prefix through `parent`, which is what keeps the prefix alive.
 type Data mode k v =
     rc: MaybeAtomic U32 mode
-    written: MaybeAtomic U32 mode         // one past the last log position holding an entry
-    pinned: MaybeAtomic U32 mode          // positions below this are held by a map that is not the leader
-    collapsing: MaybeAtomic U32 mode
-    branched: MaybeAtomic U32 mode        // set by the first fork of a full log
-    rollbacks: MaybeAtomic U32 mode       // how many times a leader took entries back from a log it shared
-    cap: U32                              // one past the last log position there is room for
-    start: U32                            // a branch's first own log position, 0 if this is not a branch
-    fork_point: U32                       // own positions below this are borrowed from `parent`
-    dead: U32                             // the bit of a slot set when its entry is a removal
-    mask: U32                             // the number of slots minus one
-    tag_shift: U32                        // a slot's bits from here up are the tag of its key
-    home_shift: U32                       // the bits of a hash from here up are its first slot
+    written: MaybeAtomic U32 mode         // the log position after the last entry
+    pinned: MaybeAtomic U32 mode          // no map other than the leader has a `log_len` greater than this
+    collapsing: MaybeAtomic U32 mode      // a lock held while this Data's parents are merged into it
+    branched: MaybeAtomic U32 mode        // set by the first map to fork from this log while it is full
+    rollbacks: MaybeAtomic U32 mode       // incremented by `rollback` so that a concurrent reader knows to retry
+    cap: U32                              // the log is full when `written` reaches this
+    start: U32                            // the first log position stored here. It is 0 unless this is a branch.
+    fork_point: U32                       // entries below this log position are borrowed from `parent`
+    slot_removed_bit: U32                 // set in the slot of a key whose newest entry is a removal
+    index_mask: U32
+    tag_shift: U32                        // the bits of a slot from here up are its tag
+    home_shift: U32                       // shifting a hash right by this gives the first slot to probe
     index: Ptr (MaybeAtomic U32 mode)
-    entries: Ptr (Entry k v)              // where the entry at position 0 would be
-    meta: Ptr (Meta mode)                 // where the meta of position 0 would be
-    prefix: Ptr (Data mode k v)           // holds a branch's log positions below `start`
+    entries: Ptr (Entry k v)              // each `entry.[i]` corresponds to an entry at log position `i`
+    meta: Ptr (Meta mode)                 // each `meta.[i]` is extra metadata for entry i
+    prefix: Ptr (Data mode k v)
     parent: Ptr (Data mode k v)
-    hidden: MaybeAtomic (Ptr (MaybeAtomic U32 mode)) mode  // a bit per prefix entry, set if a key may have a version here
+    hidden: MaybeAtomic (Ptr (MaybeAtomic U32 mode)) mode
 
 type Entry k v =
     key: k
     value: v
 
 type Meta mode =
-    // 0, or one more than the position of this key's previous version. The high bits are `removed_bit` and `keyed_bit`.
+    // One more than the log position of this key's previous version, or 0 if it has none.
+    // An entry borrowed by `copy_live` holds one more than its log position in `parent` instead.
+    // The two highest bits are `removed_bit` and `owns_key_bit`.
     link: MaybeAtomic U32 mode
 
-    // 0, or the position of the entry which replaced this one
+    // The log position of the entry that replaced this one, or 0 if it has not been replaced
     superseded_at: MaybeAtomic U32 mode
 
-// The entry is a removal. It owns its key only if `keyed_bit` is set too.
+// `removed_bit` marks an entry that records the removal of its key. A removal has no value
+// and owns its key only if `owns_key_bit` is also set.
 removed_bit: U32 = 0x8000_0000
-keyed_bit: U32 = 0x4000_0000
+owns_key_bit: U32 = 0x4000_0000
 link_mask: U32 = 0x3FFF_FFFF
 
-// What a lookup gives for a key with no version
+// Returned by a lookup that finds no version of the key
 absent: U32 = 0xFFFF_FFFF
 
-// A slot of the index is 0 when empty, else the tag of a key above the position of its newest version plus one
+// A slot is 0 when it is empty. Otherwise its low bits hold a log position plus one, the next
+// bit is `slot_removed_bit` and the remaining high bits are a tag taken from the key's hash.
 empty_slot: U32 = 0
+
+// The results of `write_state`.
+// TODO: Make these a union. Trying one made `insert_version` and `remove_version` larger in an
+// ArcSeqMap and repeated inserts and removes of the same keys 1-3% slower. This may be because
+// a union is returned as a struct holding a U8 tag where these are returned as a plain integer.
+not_ready: U32 = 0  // the map must call `make_ready` before it can add an entry
+only_map: U32 = 1   // no other map uses the Data
+leader: U32 = 2     // the map is the leader of a shared log
 
 initial_cap = 8u32
 
-// A smaller map is copied when it forks
+// A map with fewer keys than this is copied when it forks instead of becoming a branch
 branch_threshold = 32u32
 
-// Few enough keys per slot that most are in the first slot of their probe
+// The index is kept sparse enough that most keys are found in the first slot probed
 index_slots_per_entry = 4u32
 
-/// Reads `a`, which only the caller's map stores to
+/// Reads a value that only the caller's map ever writes.
+/// `exclusive` is true when no other map uses the Data. It allows plain loads and stores even in an ArcSeqMap.
 peek (a: ref MaybeAtomic U32 mode) (exclusive: Bool): U32 =
     if exclusive then a.value else load_unordered a
 
-/// A plain store when no other map can reach `a`
+/// Writes a value that other maps may read unless `exclusive` is true
 put (a: ref MaybeAtomic U32 mode) (value: U32) (exclusive: Bool): Unit =
     if exclusive then
         ptr_store (ref_to_ptr a.value) value
     else
         store_release a value
 
-/// The 32 hash bits a key's first slot and tag are taken from
+/// Mixes a key's hash down to the 32 bits that its first slot and its tag are taken from
 hash_of (hasher: Hash k h) (key: ref k): U32 =
     cast (shr (wrapping_mul (hasher.hash key) fibonacci_multiplier) 32)
 
+/// The tag for a key with this hash, shifted to where a slot stores it
 tag_of (d: ref Data mode k v) (hash: U32): U32 = shl hash d.tag_shift
 
-/// The slot of the entry at `i` for a key with this hash
-word (d: ref Data mode k v) (hash: U32) (i: U32): U32 = bor (tag_of d hash) (i + 1)
+/// The contents of the slot for a key with this hash whose newest entry is at log position `i`
+slot_for (d: ref Data mode k v) (hash: U32) (i: U32): U32 = bor (tag_of d hash) (i + 1)
 
-/// The log position named by a slot
-position (d: ref Data mode k v) (s: U32): U32 = wrapping_sub (band s (d.dead - 1)) 1
+/// The log position stored in a slot
+log_position_of (d: ref Data mode k v) (slot: U32): U32 = wrapping_sub (band slot (d.slot_removed_bit - 1)) 1
 
-/// The number of bits needed to write `n`
+/// The number of bits needed to represent `n`
 bits_for (n: U32): U32 =
     loop (bits = 0u32) -> if shr n bits == 0 then bits else recur (bits + 1)
 
-/// The least room a data can have that is at least `wanted`
+/// The smallest size a Data is given that has room for `wanted` entries
 room_for (wanted: U32): U32 =
     loop (room = initial_cap) -> if room >= wanted then room else recur (room * 2)
 
+/// The entry at log position `i`. Requires that `i` is not in the prefix.
 entry_at (d: ref 'd Data mode k v) (i: U32): ref 'd! (Entry k v) =
     offset d.entries (Usz i) |> ptr_to_ref
 
+/// The Meta of the entry at log position `i`. Requires that `i` is not in the prefix.
 meta_at (d: ref 'd Data mode k v) (i: U32): ref 'd! (Meta mode) =
     offset d.meta (Usz i) |> ptr_to_ref
 
-/// The entry at position `i`, which a branch may hold in its prefix
-entry_in (d: ref 'd Data mode k v) (i: U32): ref 'd! (Entry k v) =
+/// The entry at log position `i`. It is read from the prefix when `i` is before `d.start`.
+log_entry_at (d: ref 'd Data mode k v) (i: U32): ref 'd! (Entry k v) =
     if i < d.start then entry_at (ptr_to_ref d.prefix) i else entry_at d i
 
-/// True if a map of `limit` entries on `d` holds the entry at `i`
+/// True if the entry at log position `i` holds the current value of its key for a map whose
+/// `log_len` is `limit`. It does not if it is a removal or if the map can read its replacement.
 is_live (d: ref Data mode k v) (i: U32) (limit: U32): Bool =
     m = meta_at d i
+    // Subtracting one makes a `superseded_at` of 0 wrap around and count as never replaced
     wrapping_sub (load_unordered m.superseded_at) 1 >= limit - 1 and load_unordered m.link < removed_bit
 
+/// Drops whichever of the key and value the entry at log position `i` owns
 drop_entry (d: ref Data mode k v) (i: U32) {Drop k e} {Drop v e}: Unit can e =
     entry = entry_at d i
     link = (meta_at d i).link.value
@@ -157,10 +179,11 @@ drop_entry (d: ref Data mode k v) (i: U32) {Drop k e} {Drop v e}: Unit can e =
         value = deref entry.value
         drop key
         drop value
-    else if band link keyed_bit != 0 then
+    else if band link owns_key_bit != 0 then
         drop (deref entry.key)
 
-drop_private (d: ref Data mode k v) {Drop k e} {Drop v e}: Unit can e =
+/// Drops every entry that `d` owns
+drop_owned (d: ref Data mode k v) {Drop k e} {Drop v e}: Unit can e =
     iter (d.fork_point .. d.written.value) (drop_entry d _)
 
 free_data (data: Ptr (Data mode k v)): Unit =
@@ -169,7 +192,8 @@ free_data (data: Ptr (Data mode k v)): Unit =
         free hidden
     free data
 
-/// A new data with room for the log positions `start .. start + room`, in one block with its index
+/// Allocates a Data with room for `room` entries starting at log position `start`.
+/// The index, the Meta and the entries follow the header in the same allocation.
 new_data (start: U32) (room: U32): Ptr (Data mode k v) =
     slots = room * index_slots_per_entry
     header = size_of (MkType: Type (Data mode k v))
@@ -180,7 +204,7 @@ new_data (start: U32) (room: U32): Ptr (Data mode k v) =
     meta: Ptr (Meta mode) = transmute (offset_bytes memory (header + index_size))
     entries: Ptr (Entry k v) = transmute (offset_bytes memory (header + index_size + meta_size))
     data: Ptr (Data mode k v) = transmute memory
-    bits = bits_for (start + room)
+    position_bits = bits_for (start + room)
     contents = Data with
         rc = MaybeAtomic 1
         written = MaybeAtomic start
@@ -191,10 +215,10 @@ new_data (start: U32) (room: U32): Ptr (Data mode k v) =
         cap = start + room
         start
         fork_point = start
-        tag_shift = bits + 1
-        dead = shl 1 bits
+        tag_shift = position_bits + 1
+        slot_removed_bit = shl 1 position_bits
         home_shift = 33 - bits_for slots
-        mask = slots - 1
+        index_mask = slots - 1
         index = transmute (offset_bytes memory header)
         entries = offset_negative entries (Usz start * entry_size)
         meta = offset_negative meta (Usz start * size_of (MkType: Type (Meta mode)))
@@ -229,22 +253,25 @@ of (stream: s) {Stream s (k, v) e} {Hash k h} {Eq k e} {Drop k d} {Drop v d}: Se
 arc_of (stream: s) {Stream s (k, v) e} {Hash k h} {Eq k e} {Drop k d} {Drop v d}: ArcSeqMap k v h can e, d =
     foldl stream (arc_empty ()) fn acc (key, value) -> insert acc key value
 
-/// The slot holding `key` or else the first empty one, with what it holds, for the one map that may write to `d`
+/// Returns the index and contents of the slot for `key`, or of the empty slot where it would go.
+/// Requires that the caller's map is the only one writing to `d`.
 find_slot (d: ref Data mode k v) (hash: U32) (key: ref k) (exclusive: Bool) {Eq k e}: U32, U32 can e =
     tag = tag_of d hash
-    loop (pos = shr hash d.home_shift) ->
-        s = peek d.index.[Usz pos] exclusive
-        if s == empty_slot or (shr (bxor s tag) d.tag_shift == 0 and (entry_at d (position d s)).key == key) then (pos, s)
-        else recur (band (pos + 1) d.mask)
+    loop (slot_index = shr hash d.home_shift) ->
+        slot = peek d.index.[Usz slot_index] exclusive
+        if slot == empty_slot or (shr (bxor slot tag) d.tag_shift == 0 and (entry_at d (log_position_of d slot)).key == key) then (slot_index, slot)
+        else recur (band (slot_index + 1) d.index_mask)
 
-/// Give the entry at `i` a slot in an index that no other map reads
-add_slot (d: ref Data mode k v) (hash: U32) (i: U32) (dead: U32): Unit =
-    loop (pos = shr hash d.home_shift) ->
-        if d.index.[Usz pos].value == empty_slot then put d.index.[Usz pos] (bor (word d hash i) dead) true
-        else recur (band (pos + 1) d.mask)
+/// Adds a slot for the entry at log position `i`. `removed` is `d.slot_removed_bit` or 0.
+/// Requires that no other map can read the index.
+add_slot (d: ref Data mode k v) (hash: U32) (i: U32) (removed: U32): Unit =
+    loop (slot_index = shr hash d.home_shift) ->
+        if d.index.[Usz slot_index].value == empty_slot then put d.index.[Usz slot_index] (bor (slot_for d hash i) removed) true
+        else recur (band (slot_index + 1) d.index_mask)
 
-/// Fill the empty index of a data that no other map reads. `dense` if no entry was replaced or removed.
-index_entries (d: ref Data mode k v) (hasher: Hash k h) (dense: Bool): Unit =
+/// Fills the empty index of a Data that no other map can read.
+/// `dense` promises that no entry was replaced or removed, which avoids reading the Meta.
+build_index (d: ref Data mode k v) (hasher: Hash k h) (dense: Bool): Unit =
     if dense then
         for i in d.start .. d.written.value do
             add_slot d (hash_of hasher (entry_at d i).key) i 0
@@ -252,47 +279,58 @@ index_entries (d: ref Data mode k v) (hasher: Hash k h) (dense: Bool): Unit =
         for i in d.start .. d.written.value do
             m = meta_at d i
             if m.superseded_at.value == 0 then
-                dead = if m.link.value >= removed_bit then d.dead else 0
-                add_slot d (hash_of hasher (entry_at d i).key) i dead
+                removed = if m.link.value >= removed_bit then d.slot_removed_bit else 0
+                add_slot d (hash_of hasher (entry_at d i).key) i removed
 
-/// Undo the entries from `len` on, which only the caller's map can see
+/// Undoes every entry from log position `len` onward.
+/// Requires that no other map can read those entries.
 rollback (d: ref Data mode k v) (hasher: Hash k h) (len: U32) (exclusive: Bool) {Drop k e} {Drop v e}: Unit can e =
     end = peek d.written exclusive
     var i = end
+    // Undoing the newest entry first empties slots in the reverse of the order they were filled,
+    // which keeps every probe sequence intact
     while i > len do
         i -= 1
         m = meta_at d i
         hash = hash_of hasher (entry_at d i).key
-        pos = loop (pos = shr hash d.home_shift) ->
-            if position d (peek d.index.[Usz pos] exclusive) == i then pos else recur (band (pos + 1) d.mask)
+        slot_index = loop (slot_index = shr hash d.home_shift) ->
+            if log_position_of d (peek d.index.[Usz slot_index] exclusive) == i then slot_index else recur (band (slot_index + 1) d.index_mask)
 
         previous = band m.link.value link_mask
         if previous <= d.start then
-            put d.index.[Usz pos] empty_slot exclusive
+            // This was the key's only entry stored in `d` itself
+            put d.index.[Usz slot_index] empty_slot exclusive
         else
+            // The previous version becomes the newest again
             older = meta_at d (previous - 1)
-            dead = if peek older.link exclusive >= removed_bit then d.dead else 0
+            removed = if peek older.link exclusive >= removed_bit then d.slot_removed_bit else 0
             put older.superseded_at 0 exclusive
-            put d.index.[Usz pos] (bor (word d hash (previous - 1)) dead) exclusive
+            put d.index.[Usz slot_index] (bor (slot_for d hash (previous - 1)) removed) exclusive
         drop_entry d i
-    // A map that followed the link of one of these entries looks again
+    // `rollbacks` must change before the links are cleared so that a reader following them retries
     put d.rollbacks (d.rollbacks.value + 1) exclusive
     iter (len .. end) fn i -> put (meta_at d i).link 0 exclusive
     put d.written len exclusive
 
+/// Merges each parent of `child` into it for as long as `child` is that parent's only user.
+/// `child` takes ownership of the entries it borrowed and the parent is freed.
 collapse_parents (child: mut Data mode k v) {Drop k e} {Drop v e}: Unit can e, Mutate 'child =
+    // Another map is already collapsing this Data
     if compare_and_swap_acq_rel child.collapsing 0 1 != 0 then
         return ()
 
     while child.parent != null () do
         parent = ptr_to_ref child.parent
         if load_acquire parent.rc != 1 then break
+        // The prefix of a branch is never merged into it
+        if child.parent == child.prefix then break
 
         if child.start != 0 then
             adopt_tail child
         else if parent.start != 0 then
             if not adopt_branch child then break
         else
+            // Entries that the parent borrowed are now borrowed from the grandparent. `child` owns the rest.
             var borrowed = 0
             for i in 0 .. child.fork_point do
                 link = (meta_at child i).link
@@ -301,10 +339,10 @@ collapse_parents (child: mut Data mode k v) {Drop k e} {Drop v e}: Unit can e, M
                     store_release link (meta_at parent source).link.value
                     borrowed += 1
                 else
-                    take_out parent source
+                    disown parent source
                     store_release link 0
 
-            drop_private parent
+            drop_owned parent
             grandparent = parent.parent
             free_data child.parent
             child.parent := grandparent
@@ -312,26 +350,28 @@ collapse_parents (child: mut Data mode k v) {Drop k e} {Drop v e}: Unit can e, M
 
     store_release child.collapsing 0
 
-/// Mark the entry at `i` as one that `d` no longer owns
-take_out (d: ref Data mode k v) (i: U32): Unit =
+/// Marks the entry at log position `i` so that `drop_entry` leaves its key and value alone
+disown (d: ref Data mode k v) (i: U32): Unit =
     put (meta_at d i).link removed_bit true
 
-/// A branch takes over the entries it borrowed from its parent, which nothing else holds
+/// Merges the parent of a branch into it. The parent is a branch with the same prefix.
+/// Requires that `child` is the parent's only user.
 adopt_tail (child: mut Data mode k v) {Drop k e} {Drop v e}: Unit can e, Mutate 'child =
     parent = ptr_to_ref child.parent
     iter (child.fork_point .. parent.written.value) (drop_entry parent _)
-    _ = fetch_sub_acq_rel (ptr_to_ref parent.prefix).rc 1
     grandparent = parent.parent
     fork_point = parent.fork_point
     free_data child.parent
     child.parent := grandparent
     child.fork_point := fork_point
 
-/// A data copied from a branch takes over the branch and its prefix if nothing else holds them
+/// Merges a branch and its prefix into `child`, which was copied from that branch.
+/// Returns false if anything else still uses the branch or the prefix.
 adopt_branch (child: mut Data mode k v) {Drop k e} {Drop v e}: Bool can e, Mutate 'child =
     branch = ptr_to_ref child.parent
     collapse_parents branch
-    if branch.parent != null () then
+    // The branch still borrows from another branch
+    if branch.parent != branch.prefix then
         return false
     prefix = ptr_to_ref branch.prefix
     if load_acquire prefix.rc != 1 then
@@ -345,11 +385,11 @@ adopt_branch (child: mut Data mode k v) {Drop k e} {Drop v e}: Bool can e, Mutat
             store_release link (meta_at prefix source).link.value
             borrowed += 1
         else
-            take_out (if source < branch.start then prefix else branch) source
+            disown (if source < branch.start then prefix else branch) source
             store_release link 0
 
-    drop_private prefix
-    drop_private branch
+    drop_owned prefix
+    drop_owned branch
     grandparent = prefix.parent
     free_data branch.prefix
     free_data child.parent
@@ -357,20 +397,20 @@ adopt_branch (child: mut Data mode k v) {Drop k e} {Drop v e}: Bool can e, Mutat
     child.fork_point := borrowed
     true
 
+/// Gives up one reference to `data`. A Data with no references left is freed along with its
+/// reference to its parent.
 release (var data: Ptr (Data mode k v)) {Drop k d} {Drop v d}: Unit can d =
     while data != null () do
         current = ptr_to_ref data
         if fetch_sub_acq_rel current.rc 1 != 1 then break
 
-        drop_private current
+        drop_owned current
         parent = current.parent
-        prefix = current.prefix
         free_data data
-        if prefix != null () then
-            release prefix
         data := parent
 
-/// Only the leader, the one map longer than `pinned`, sees the entries after it
+/// Called when `map` is dropped. If `map` was the leader of a shared log then no other map
+/// can read the entries past `pinned` and they are undone.
 discard_unseen (map: ref SeqMap k v h mode) {Drop k d} {Drop v d}: Unit can d =
     data = ptr_to_ref map.data
     if load_acquire data.rc != 1 then
@@ -378,27 +418,31 @@ discard_unseen (map: ref SeqMap k v h mode) {Drop k d} {Drop v d}: Unit can d =
         if map.log_len > pinned then
             rollback data map.hasher pinned false
 
-/// Move `map`, which cannot add to its log, to a data that no other map holds
+/// Moves `map` to a Data that no other map uses. Called when `map` cannot append to its shared log.
 fork (map: SeqMap k v h mode) {Drop k d} {Drop v d}: SeqMap k v h mode can d =
     old = ptr_to_ref map.data
+    // A branch stays on its prefix until it stores as many entries as the prefix does
     if old.start != 0 then
         return if map.log_len - old.start < old.start then branch_again map else copy_live map
 
-    // The first fork of a full log is taken to be the one map that grows
+    // A large map whose log is mostly current entries becomes a branch. The first map to fork
+    // from a full log copies instead because it is likely to be the one that keeps growing.
     if map.count >= branch_threshold and map.count * 2 > map.log_len and (map.log_len < old.cap or compare_and_swap_acq_rel old.branched 0 1 != 0) then
         return branch_off map
     copy_live map
 
-/// Move `map` to a new branch over the log it is on
+/// Moves `map` to a new branch whose prefix is the log it was on
 branch_off (var map: SeqMap k v h mode): SeqMap k v h mode =
     pin (ptr_to_ref map.data).pinned map.log_len
     data = new_data map.log_len initial_cap
     new = ptr_to_ref data
     new.prefix := map.data
+    new.parent := map.data
     map.data := data
     map
 
-/// Move `map` to a new branch with the same prefix, which borrows the own entries of its branch that it holds
+/// Moves `map` from one branch to a new branch with the same prefix.
+/// The new branch borrows the entries that the old branch stores itself.
 branch_again (var map: SeqMap k v h mode) {Drop k d} {Drop v d}: SeqMap k v h mode can d =
     old = ptr_to_ref map.data
     collapse_parents old
@@ -407,79 +451,83 @@ branch_again (var map: SeqMap k v h mode) {Drop k d} {Drop v d}: SeqMap k v h mo
     data = new_data old.start (room_for (if map.log_len == old.cap then held * 2 else held + held / 8 + 4))
     new = ptr_to_ref data
     new.prefix := old.prefix
-    _ = fetch_add_relaxed (ptr_to_ref old.prefix).rc 1
     for i in old.start .. map.log_len do
         from = meta_at old i
         superseded = load_unordered from.superseded_at
         ptr_store (ref_to_ptr (entry_at new i)) (deref (entry_at old i))
         to = meta_at new i
         to.link.value := load_unordered from.link
+        // A replacement that `map` cannot read is not carried over
         if superseded < map.log_len then
             to.superseded_at.value := superseded
 
-    bits = load_acquire old.hidden
-    if bits != null () then
+    hidden = load_acquire old.hidden
+    if hidden != null () then
         words = Usz (old.start + 31) / 32
         copy: Ptr (MaybeAtomic U32 mode) = calloc words 4
         for w in 0 .. words do
-            put copy.[w] (load_acquire bits.[w]) true
+            put copy.[w] (load_acquire hidden.[w]) true
         new.hidden.value := copy
 
     new.written.value := map.log_len
     new.fork_point := map.log_len
     new.parent := map.data
-    index_entries new map.hasher false
+    build_index new map.hasher false
     map.data := data
     map
 
-/// The prefix position that the oldest version of the key of the entry at `i` replaced, or `absent`
+/// Follows the versions of the key at log position `i` back to the prefix entry they replaced.
+/// Returns that entry's log position, or `absent` if the key was never in the prefix.
 root_of (d: ref Data mode k v) (i: U32): U32 =
     loop (link = band (load_acquire (meta_at d i).link) link_mask) ->
         if link <= d.start then wrapping_sub link 1
         else recur (band (load_acquire (meta_at d (link - 1)).link) link_mask)
 
-/// True if `map`, a branch, has a version of its own for the key of the prefix entry at `i`
+/// True if `map` has replaced or removed the prefix entry at log position `i`. Requires that `map` is on a branch.
+/// A bit of `hidden` can be set for a version that `map` cannot read, so the index is checked as well.
 is_hidden (map: ref SeqMap k v h mode) (i: U32): Bool =
     d = ptr_to_ref map.data
-    bits = load_acquire d.hidden
-    if bits == null () or band (load_acquire bits.[Usz (i / 32)]) (shl 1 (i % 32)) == 0 then
+    hidden = load_acquire d.hidden
+    if hidden == null () or band (load_acquire hidden.[Usz (i / 32)]) (shl 1 (i % 32)) == 0 then
         return false
 
     hash = hash_of map.hasher (entry_at (ptr_to_ref d.prefix) i).key
     tag = tag_of d hash
-    loop (pos = shr hash d.home_shift) ->
-        s = load_acquire d.index.[Usz pos]
-        if s == empty_slot then false
+    loop (slot_index = shr hash d.home_shift) ->
+        slot = load_acquire d.index.[Usz slot_index]
+        if slot == empty_slot then false
         else
-            version = if shr (bxor s tag) d.tag_shift == 0 then older_version d map.log_len pos tag else absent
+            version = if shr (bxor slot tag) d.tag_shift == 0 then older_version d map.log_len slot_index tag else absent
             if version != absent and root_of d (band version link_mask) == i then true
-            else recur (band (pos + 1) d.mask)
+            else recur (band (slot_index + 1) d.index_mask)
 
-/// True if `map` holds the entry at position `i` of its log
+/// True if the entry at log position `i` holds the current value of its key in `map`
 is_visible (map: ref SeqMap k v h mode) (i: U32): Bool =
     d = ptr_to_ref map.data
     if i >= d.start then is_live d i map.log_len
     else is_live (ptr_to_ref d.prefix) i d.start and not is_hidden map i
 
-/// Move `map` to a new data that borrows each of its entries
+/// Moves `map` to a new Data holding only its current entries, which it borrows from the old Data
 copy_live (var map: SeqMap k v h mode) {Drop k d} {Drop v d}: SeqMap k v h mode can d =
     old = ptr_to_ref map.data
     collapse_parents old
 
-    // A map behind the end of its log is a branch, a map at the end of a full log is growing
+    // A map at the end of a full log is growing and gets twice the room. Any other map gets a little to spare.
     data = new_data 0 (room_for (if map.log_len == old.cap then map.count * 2 else map.count + map.count / 8 + 4))
     new = ptr_to_ref data
     dense = map.count == map.log_len
     var kept = 0
     for i in 0 .. map.log_len do
         if dense or is_visible map i then
-            ptr_store (ref_to_ptr (entry_at new kept)) (deref (entry_in old i))
+            ptr_store (ref_to_ptr (entry_at new kept)) (deref (log_entry_at old i))
+            // The link of a borrowed entry records where it is in the parent
             (meta_at new kept).link.value := i + 1
             kept += 1
 
     new.written.value := kept
-    index_entries new map.hasher true
+    build_index new map.hasher true
 
+    // An empty copy borrows nothing and needs no parent
     if kept == 0 then
         release map.data
     else
@@ -490,7 +538,8 @@ copy_live (var map: SeqMap k v h mode) {Drop k d} {Drop v d}: SeqMap k v h mode 
     map.log_len := kept
     map
 
-/// Move the entries of `map`, the only map on its data, to a data with twice the room
+/// Moves the entries of `map` to a Data with twice the room.
+/// Requires that `map` is the only user of its Data.
 grow (var map: SeqMap k v h mode): SeqMap k v h mode =
     old = ptr_to_ref map.data
     data = new_data old.start ((old.cap - old.start) * 2)
@@ -506,36 +555,41 @@ grow (var map: SeqMap k v h mode): SeqMap k v h mode =
     new.parent := old.parent
     new.prefix := old.prefix
     new.hidden.value := old.hidden.value
-    index_entries new map.hasher dense
+    build_index new map.hasher dense
+    // The `hidden` bitmap belongs to the new Data now and must not be freed
     free map.data
     map.data := data
     map
 
-/// Make room in the full log of `map`, the only map on its data
+/// Makes room for another entry in the full log of `map`.
+/// Requires that `map` is the only user of its Data.
 make_room (var map: SeqMap k v h mode) {Drop k d} {Drop v d}: SeqMap k v h mode can d =
     d = ptr_to_ref map.data
     collapse_parents d
-    // A branch with as many own entries as its prefix has becomes a data of its own
+    // A branch grows until it stores as many entries as its prefix does. A map that is not a
+    // branch grows only if it has no parent and none of its entries were replaced or removed.
     if (if d.start != 0 then map.log_len - d.start < d.start else d.parent == null () and map.count == map.log_len) then
         return grow map
     map := copy_live map
     collapse_parents (ptr_to_ref map.data)
     map
 
-/// How `map` can add an entry to its log as it is: as the only map on its data (1), as its leader (2) or not at all (0)
-standing (map: ref SeqMap k v h mode): U32 =
+/// Reports whether `map` can add an entry to its log as it is.
+/// Returns `not_ready`, `only_map` or `leader`.
+write_state (map: ref SeqMap k v h mode): U32 =
     if map.data == null () then
-        return 0
+        return not_ready
     d = ptr_to_ref map.data
     if load_acquire d.rc == 1 then
-        if map.log_len == d.written.value and map.log_len < d.cap then 1 else 0
-    else if map.log_len >= d.cap then 0
-    else if map.log_len > load_acquire d.pinned then 2
-    // A compare-and-swap is costly even when it fails
-    else if load_acquire d.written == map.log_len and compare_and_swap_acq_rel d.written map.log_len (map.log_len + 1) == map.log_len then 2
-    else 0
+        if map.log_len == d.written.value and map.log_len < d.cap then only_map else not_ready
+    else if map.log_len >= d.cap then not_ready
+    else if map.log_len > load_acquire d.pinned then leader
+    // A map at the end of a log with no leader becomes the leader by advancing `written`.
+    // The load comes first because a compare-and-swap is slow even when it fails.
+    else if load_acquire d.written == map.log_len and compare_and_swap_acq_rel d.written map.log_len (map.log_len + 1) == map.log_len then leader
+    else not_ready
 
-/// Make `map` the only map on a data with room for an entry
+/// Makes `map` the only user of a Data that has room for another entry
 make_ready (var map: SeqMap k v h mode) {Drop k d} {Drop v d}: SeqMap k v h mode can d =
     if map.data == null () then
         map.data := new_data 0 initial_cap
@@ -545,27 +599,30 @@ make_ready (var map: SeqMap k v h mode) {Drop k d} {Drop v d}: SeqMap k v h mode
     if load_acquire d.rc != 1 then
         return fork map
 
+    // Entries past `log_len` were left behind by maps that are gone
     if map.log_len != d.written.value then
         rollback d map.hasher map.log_len true
+        d.pinned.value := 0
     if map.log_len == d.cap then make_room map else map
 
-/// The first log position that only the map adding to `d` can see
+/// The first log position whose entry only the caller's map can read
 first_private (d: ref Data mode k v) (exclusive: Bool): U32 =
     if exclusive then d.fork_point else load_acquire d.pinned
 
-/// Add the entry at the end of the log of `map`, which is in place, to the index
-publish (var map: SeqMap k v h mode) (pos: U32) (new: U32) (exclusive: Bool): SeqMap k v h mode =
+/// Finishes adding an entry at the end of the log by storing its slot and advancing `written`
+publish (var map: SeqMap k v h mode) (slot_index: U32) (slot: U32) (exclusive: Bool): SeqMap k v h mode =
     d = ptr_to_ref map.data
-    put d.index.[Usz pos] new exclusive
+    put d.index.[Usz slot_index] slot exclusive
     map.log_len += 1
     put d.written map.log_len exclusive
     map
 
-/// Give the newest version of `key`, which only the caller's map can see, a new value. True if it was a removal.
-overwrite (d: ref Data mode k v) (pos: U32) (s: U32) (key: k) (value: v) (exclusive: Bool) {Drop k e} {Drop v e}: Bool can e =
-    newest = position d s
+/// Replaces the value of the key's newest entry in place. Returns true if that entry was a removal.
+/// Requires that only the caller's map can read the entry.
+overwrite (d: ref Data mode k v) (slot_index: U32) (slot: U32) (key: k) (value: v) (exclusive: Bool) {Drop k e} {Drop v e}: Bool can e =
+    newest = log_position_of d slot
     entry = entry_at d newest
-    if band s d.dead == 0 then
+    if band slot d.slot_removed_bit == 0 then
         old = deref entry.value
         ptr_store (ref_to_ptr entry.value) value
         drop old
@@ -573,19 +630,21 @@ overwrite (d: ref Data mode k v) (pos: U32) (s: U32) (key: k) (value: v) (exclus
     else
         m = meta_at d newest
         link = m.link.value
-        if band link keyed_bit == 0 then
+        // A removal that borrowed its key takes the new one
+        if band link owns_key_bit == 0 then
             ptr_store (ref_to_ptr entry.key) key
         ptr_store (ref_to_ptr entry.value) value
         put m.link (band link link_mask) exclusive
-        put d.index.[Usz pos] (s - d.dead) exclusive
+        put d.index.[Usz slot_index] (slot - d.slot_removed_bit) exclusive
         true
 
-/// Turn the newest version of a key, which only the caller's map can see, into a removal
-mark_removed (d: ref Data mode k v) (pos: U32) (s: U32) (exclusive: Bool) {Drop v e}: Unit can e =
-    newest = position d s
+/// Turns the key's newest entry into a removal in place.
+/// Requires that only the caller's map can read the entry.
+mark_removed (d: ref Data mode k v) (slot_index: U32) (slot: U32) (exclusive: Bool) {Drop v e}: Unit can e =
+    newest = log_position_of d slot
     m = meta_at d newest
-    put m.link (bor m.link.value (bor removed_bit keyed_bit)) exclusive
-    put d.index.[Usz pos] (bor s d.dead) exclusive
+    put m.link (bor m.link.value (bor removed_bit owns_key_bit)) exclusive
+    put d.index.[Usz slot_index] (bor slot d.slot_removed_bit) exclusive
     drop (deref (entry_at d newest).value)
 
 /// Insert a new key, value pair in the map. This will drop the previous entry of the
@@ -598,50 +657,55 @@ insert (var map: SeqMap k v h mode) (key: k) (value: v) {Eq k e} {Drop k d} {Dro
     if map.data == null () then
         return insert_version map key value
 
-    // The only map on a data changes it in place
+    // What follows is the fast path for a map that is the only user of its Data
     d = ptr_to_ref map.data
     if load_acquire d.rc != 1 or map.log_len != d.written.value then
         return insert_version map key value
 
     hash = hash_of map.hasher key
-    pos, s = find_slot d hash key true
-    if s == empty_slot then
+    slot_index, slot = find_slot d hash key true
+    if slot == empty_slot then
+        // A full log needs room first and a branch has to look for the key in its prefix
         if map.log_len == d.cap or d.start != 0 then
             return insert_version map key value
         d.entries.[Usz map.log_len] := Entry key value
-        put d.index.[Usz pos] (word d hash map.log_len) true
+        put d.index.[Usz slot_index] (slot_for d hash map.log_len) true
         map.log_len += 1
         put d.written map.log_len true
         map.count += 1
         map
-    else if position d s < d.fork_point then insert_version map key value
+    // A borrowed entry cannot be changed in place
+    else if log_position_of d slot < d.fork_point then insert_version map key value
     else
-        if overwrite d pos s key value true then
+        if overwrite d slot_index slot key value true then
             map.count += 1
         map
 
-/// `insert` for a map that shares its data or has to make room
+/// The slow path of `insert`. It handles a shared Data, a full log, a branch and a key whose
+/// newest entry cannot be changed in place.
 insert_version (map: SeqMap k v h mode) (key: k) (value: v) {Eq k e} {Drop k d} {Drop v d}: SeqMap k v h mode can e, d =
-    state = standing map
-    var map = if state == 0 then make_ready map else map
-    exclusive = state != 2
+    state = write_state map
+    var map = if state == not_ready then make_ready map else map
+    exclusive = state != leader
     d = ptr_to_ref map.data
     hash = hash_of map.hasher key
-    pos, s = find_slot d hash key exclusive
+    slot_index, slot = find_slot d hash key exclusive
     var link = 0
-    if s == empty_slot then
+    if slot == empty_slot then
+        // The key may still have an entry in the prefix
         if d.start != 0 then
-            link := hide d hash key exclusive
+            link := hide_prefix_entry d hash key exclusive
         if link == 0 then
             map.count += 1
     else
-        newest = position d s
+        newest = log_position_of d slot
         if newest >= first_private d exclusive then
-            if overwrite d pos s key value exclusive then
+            if overwrite d slot_index slot key value exclusive then
                 map.count += 1
             return map
 
-        if band s d.dead != 0 then
+        // Other maps can read the newest entry. It is left alone and a new version is added after it.
+        if band slot d.slot_removed_bit != 0 then
             map.count += 1
         put (meta_at d newest).superseded_at map.log_len exclusive
         link := newest + 1
@@ -649,19 +713,20 @@ insert_version (map: SeqMap k v h mode) (key: k) (value: v) {Eq k e} {Drop k d} 
     d.entries.[Usz map.log_len] := Entry key value
     if link != 0 then
         put (meta_at d map.log_len).link link exclusive
-    new = word d hash map.log_len
-    publish map pos new exclusive
+    new_slot = slot_for d hash map.log_len
+    publish map slot_index new_slot exclusive
 
-/// One more than the position of the live prefix entry with `key`, now marked as having a version in `d`, or 0
-hide (d: ref Data mode k v) (hash: U32) (key: ref k) (exclusive: Bool) {Eq k e}: U32 can e =
+/// Looks for `key` in the prefix of `d` and marks its entry as hidden if it is there.
+/// Returns one more than the entry's log position, or 0 if the prefix has no current entry for the key.
+hide_prefix_entry (d: ref Data mode k v) (hash: U32) (key: ref k) (exclusive: Bool) {Eq k e}: U32 can e =
     found = lookup (ptr_to_ref d.prefix) hash key d.start
     if found >= removed_bit then
         return 0
-    var bits = if exclusive then d.hidden.value else load_acquire d.hidden
-    if bits == null () then
-        bits := calloc (Usz (d.start + 31) / 32) 4
-        store_release d.hidden bits
-    marked = bits.[Usz (found / 32)]
+    var hidden = if exclusive then d.hidden.value else load_acquire d.hidden
+    if hidden == null () then
+        hidden := calloc (Usz (d.start + 31) / 32) 4
+        store_release d.hidden hidden
+    marked = hidden.[Usz (found / 32)]
     put marked (bor (peek marked exclusive) (shl 1 (found % 32))) exclusive
     found + 1
 
@@ -672,14 +737,15 @@ hide (d: ref Data mode k v) (hash: U32) (key: ref k) (exclusive: Bool) {Eq k e}:
 /// worst-case sharing patterns.
 #pub
 insert_with (map: SeqMap k v h mode) (key: k) (value: v) (update: once fn v -> v can e) {Eq k e} {Clone v} {Drop k d} {Drop v d}: SeqMap k v h mode can e, d =
+    // The value is updated in place when only this map can read the key's newest entry
     if map.data != null () then
         d = ptr_to_ref map.data
         exclusive = load_acquire d.rc == 1
         private = first_private d exclusive
         if (if exclusive then map.log_len == d.written.value else map.log_len > private) then
-            _, s = find_slot d (hash_of map.hasher key) key exclusive
-            if s != empty_slot and band s d.dead == 0 and position d s >= private then
-                held = ref_to_ptr (entry_at d (position d s)).value
+            _, slot = find_slot d (hash_of map.hasher key) key exclusive
+            if slot != empty_slot and band slot d.slot_removed_bit == 0 and log_position_of d slot >= private then
+                held = ref_to_ptr (entry_at d (log_position_of d slot)).value
                 ptr_store held (update (deref_ptr held))
                 return map
 
@@ -698,51 +764,54 @@ remove (var map: SeqMap k v h mode) (key: ref k) {Eq k e} {Drop k d} {Drop v d}:
     if map.data == null () then
         return map
 
-    // The only map on a data changes it in place
+    // What follows is the fast path for a map that is the only user of its Data
     d = ptr_to_ref map.data
     if load_acquire d.rc != 1 or map.log_len != d.written.value then
         return remove_version map key
 
-    pos, s = find_slot d (hash_of map.hasher key) key true
-    if s == empty_slot then
+    slot_index, slot = find_slot d (hash_of map.hasher key) key true
+    if slot == empty_slot then
         if d.start == 0 then map else remove_version map key
-    else if band s d.dead != 0 then map
-    else if position d s < d.fork_point then remove_version map key
+    else if band slot d.slot_removed_bit != 0 then map
+    else if log_position_of d slot < d.fork_point then remove_version map key
     else
-        mark_removed d pos s true
+        mark_removed d slot_index slot true
         map.count -= 1
         map
 
-/// `remove` for a map that shares its data or has to add the removal to its log
+/// The slow path of `remove`. It handles a shared Data, a branch and a key whose newest entry
+/// cannot be changed in place.
 remove_version (map: SeqMap k v h mode) (key: ref k) {Eq k e} {Drop k d} {Drop v d}: SeqMap k v h mode can e, d =
     if not contains map key then
         return map
 
-    state = standing map
-    var map = if state == 0 then make_ready map else map
-    exclusive = state != 2
+    state = write_state map
+    var map = if state == not_ready then make_ready map else map
+    exclusive = state != leader
     d = ptr_to_ref map.data
     hash = hash_of map.hasher key
-    pos, s = find_slot d hash key exclusive
+    slot_index, slot = find_slot d hash key exclusive
     map.count -= 1
     var link = 0
-    if s == empty_slot then
-        link := hide d hash key exclusive
+    if slot == empty_slot then
+        link := hide_prefix_entry d hash key exclusive
     else
-        if position d s >= first_private d exclusive then
-            mark_removed d pos s exclusive
+        if log_position_of d slot >= first_private d exclusive then
+            mark_removed d slot_index slot exclusive
             return map
-        link := position d s + 1
+        link := log_position_of d slot + 1
         put (meta_at d (link - 1)).superseded_at map.log_len exclusive
 
     // The removal borrows the key of the entry it removes
-    removed = entry_in d (link - 1)
+    removed = log_entry_at d (link - 1)
     ptr_store (ref_to_ptr (entry_at d map.log_len).key) (deref removed.key)
     put (meta_at d map.log_len).link (bor link removed_bit) exclusive
-    new = bor (word d hash map.log_len) d.dead
-    publish map pos new exclusive
+    new_slot = bor (slot_for d hash map.log_len) d.slot_removed_bit
+    publish map slot_index new_slot exclusive
 
-/// The version a map of `limit` entries has from `newest` back in `d`'s own log, with `removed_bit` if it is a removal
+/// Follows links back from the entry at log position `newest` to the first version that a map
+/// with a `log_len` of `limit` can read. Returns its log position with `removed_bit` set if it
+/// is a removal, or `absent` if there is no such version outside the prefix.
 version_below (d: ref Data mode k v) (limit: U32) (newest: U32): U32 =
     loop (i = newest) ->
         link = load_acquire (meta_at d i).link
@@ -750,31 +819,35 @@ version_below (d: ref Data mode k v) (limit: U32) (newest: U32): U32 =
         else if band link link_mask <= d.start then absent
         else recur (band link link_mask - 1)
 
-/// The version a map of `limit` entries has in the slot at `pos`, which holds a removal or an entry it cannot see
-older_version (d: ref Data mode k v) (limit: U32) (pos: U32) (tag: U32): U32 =
+/// The version of the key in the slot at `slot_index` that a map with a `log_len` of `limit` can read.
+/// Called when the slot's newest entry is a removal or is past `limit`.
+older_version (d: ref Data mode k v) (limit: U32) (slot_index: U32) (tag: U32): U32 =
     loop (rollbacks = load_acquire d.rollbacks) ->
-        s = load_acquire d.index.[Usz pos]
-        found = bxor s tag
-        version = if s == empty_slot or shr found d.tag_shift != 0 then absent else version_below d limit (position d found)
-        // A leader that took entries back may have written the ones this followed again
+        slot = load_acquire d.index.[Usz slot_index]
+        found = bxor slot tag
+        version = if slot == empty_slot or shr found d.tag_shift != 0 then absent else version_below d limit (log_position_of d found)
+        // A rollback during the walk above may have reused the entries it followed. The walk is repeated if so.
         again = load_acquire d.rollbacks
         if again == rollbacks or not is_shared (MkType: Type mode) then version else recur again
 
-/// The newest version of `key` a map of `limit` entries has in `d`'s own log: `absent`, or its position, with
-/// `removed_bit` if it is a removal
+/// Finds the newest version of `key` that a map with a `log_len` of `limit` can read. The prefix
+/// is not searched. Returns `absent` or the version's log position, with `removed_bit` set if it
+/// is a removal.
 lookup (d: ref Data mode k v) (hash: U32) (key: ref k) (limit: U32) {Eq k e}: U32 can e =
     tag = tag_of d hash
-    loop (pos = shr hash d.home_shift) ->
-        // A version below `limit` was in its slot before this map could be read
-        s = load_unordered d.index.[Usz pos]
-        if s == empty_slot then absent
+    loop (slot_index = shr hash d.home_shift) ->
+        // An unordered load is enough because any slot value stored after this map was
+        // created still leads to the right entry
+        slot = load_unordered d.index.[Usz slot_index]
+        if slot == empty_slot then absent
         else
-            found = bxor s tag
+            // When the tags match and the newest entry is not a removal, `found - 1` is its log position
+            found = bxor slot tag
             version = if found - 1 < limit then found - 1
                 else if shr found d.tag_shift != 0 then absent
-                else older_version d limit pos tag
+                else older_version d limit slot_index tag
             if version != absent and (entry_at d (band version link_mask)).key == key then version
-            else recur (band (pos + 1) d.mask)
+            else recur (band (slot_index + 1) d.index_mask)
 
 /// Retrieves the entry with the given key from the map, if it exists.
 ///
@@ -787,18 +860,22 @@ get (map: imm SeqMap k v h mode) (key: ref k) {Eq k e}: Maybe (imm 'map! v) can 
 
     d = ptr_to_ref map.data
     hash = hash_of map.hasher key
-    // Most keys are in the first slot of their probe, and the newest version of a key is the one most maps hold
+    // Only the first slot is checked here because that is where most keys are found.
+    // Everything else is left to `get_version`.
     tag = tag_of d hash
     home = shr hash d.home_shift
-    s = load_unordered d.index.[Usz home]
-    found = wrapping_sub (bxor s tag) 1
+    slot = load_unordered d.index.[Usz home]
+    // When the tags match, `found` is the log position of the key's newest entry. An empty slot,
+    // a different tag or a removal each leave `found` too large to pass the check below.
+    found = wrapping_sub (bxor slot tag) 1
     if found < map.log_len then
         entry = entry_at d found
         if entry.key == key then Some entry.value else get_version map hash key
-    else if s == empty_slot and d.start == 0 then None
+    else if slot == empty_slot and d.start == 0 then None
     else get_version map hash key
 
-/// `get` for a key whose newest version may be a removal, in the prefix or one that `map` does not hold
+/// The slow path of `get`. It handles removals, entries that `map` cannot read, keys that are
+/// not in their first slot and the prefix of a branch.
 get_version (map: imm SeqMap k v h mode) (hash: U32) (key: ref k) {Eq k e}: Maybe (imm 'map! v) can e =
     d = ptr_to_ref map.data
     found = lookup d hash key map.log_len
@@ -821,16 +898,17 @@ impl extract_seqmap {Eq k e}: Extract (ref 'm SeqMap k v h mode) (ref k) (ref (i
 contains (map: ref SeqMap k v h mode) (key: ref k) {Eq k e}: Bool can e =
     get map key is Some _
 
+/// Streams the entries that hold the current value of each key in `m`, in log order
 live_entries (m: ref 'm SeqMap k v h mode) = move fn () can Emit (ref 'm! (Entry k v)) ->
     if m.data != null () then
         d = ptr_to_ref m.data
         // A map with as many keys as log positions has no entry that was replaced or removed
         if m.count == m.log_len then
             for i in 0 .. m.log_len do
-                emit (entry_in d i)
+                emit (log_entry_at d i)
         else
             for i in 0 .. m.log_len do
-                if is_visible m i then emit (entry_in d i)
+                if is_visible m i then emit (log_entry_at d i)
 
 /// Stream references to the keys of this map
 #pub
@@ -883,12 +961,12 @@ impl eq_seqmap {Eq k e} {Eq v e}: Eq (SeqMap k v h mode) e with
         map1.count == map2.count and all (live_entries map1) fn entry ->
             get map2 entry.key is Some other and entry.value == other
 
+/// Raises `pinned` to at least `len`
 pin (pinned: ref MaybeAtomic U32 mode) (len: U32): Unit =
-    loop (current = load_acquire pinned) ->
-        if current < len then
-            seen = compare_and_swap_acq_rel pinned current len
-            if seen != current then recur seen else ()
-        else ()
+    current = load_acquire pinned
+    // A failed swap means another clone of the same map has already stored `len`
+    if current < len then
+        _ = compare_and_swap_acq_rel pinned current len
 
 #pub
 impl clone_seqmap: Clone (SeqMap k v h mode) with
@@ -896,6 +974,7 @@ impl clone_seqmap: Clone (SeqMap k v h mode) with
         if map.data != null () then
             d = ptr_to_ref map.data
             _ = fetch_add_relaxed d.rc 1
+            // Neither map is the leader afterwards, so neither changes an entry the other can read
             pin d.pinned map.log_len
         SeqMap map.hasher map.log_len (map.count) map.data
 
