@@ -1,0 +1,34 @@
+import Std.Collections.SeqMap.module, impl, ArcSeqMap
+import Std.String.hex
+
+name (i: U64): String = "key number " ++ hex i
+
+main () =
+    abort_on_fail do
+
+    var map: ArcSeqMap String U64 = SeqMap.arc_empty ()
+    for i in 0 .. 3u64 do
+        map := insert map (name i) i
+    short = clone map
+    for i in 3 .. 6u64 do
+        map := insert map (name i) i
+    long = clone map
+    map := insert map (name 5) 50
+    drop map
+    drop long
+
+    // `short` is alone on a log with three entries it does not hold
+    var first = insert short (name 100) 100
+    snapshot = clone first
+    first := insert first (name 5) 500
+
+    // The slot of key 5 was taken, emptied and taken again
+    assert <| get snapshot (name 5) is None
+    assert_eq first.[name 5].* 500
+    assert_eq (SeqMap.len snapshot) 4
+    assert_eq (SeqMap.len first) 5
+    println "ok"
+
+// args: --delete-binary --no-color
+// expected stdout:
+// ok
