@@ -58,6 +58,7 @@ type Data mode k v =
     pinned: MaybeAtomic U32 mode          // positions below this are held by a map that is not the leader
     collapsing: MaybeAtomic U32 mode
     branched: MaybeAtomic U32 mode        // set by the first fork of a full log
+    rollbacks: MaybeAtomic U32 mode       // how many times a leader took entries back from a log it shared
     cap: U32                              // one past the last log position there is room for
     start: U32                            // a branch's first own log position, 0 if this is not a branch
     fork_point: U32                       // own positions below this are borrowed from `parent`
@@ -71,7 +72,6 @@ type Data mode k v =
     prefix: Ptr (Data mode k v)           // holds a branch's log positions below `start`
     parent: Ptr (Data mode k v)
     hidden: MaybeAtomic (Ptr (MaybeAtomic U32 mode)) mode  // a bit per prefix entry, set if a key may have a version here
-    bases: MaybeAtomic (Ptr (MaybeAtomic U32 mode)) mode   // per slot, what it held before the leader took it
 
 type Entry k v =
     key: k
@@ -167,9 +167,6 @@ free_data (data: Ptr (Data mode k v)): Unit =
     hidden = (ptr_to_ref data).hidden.value
     if hidden != null () then
         free hidden
-    bases = (ptr_to_ref data).bases.value
-    if bases != null () then
-        free bases
     free data
 
 /// A new data with room for the log positions `start .. start + room`, in one block with its index
@@ -190,6 +187,7 @@ new_data (start: U32) (room: U32): Ptr (Data mode k v) =
         pinned = MaybeAtomic 0
         collapsing = MaybeAtomic 0
         branched = MaybeAtomic 0
+        rollbacks = MaybeAtomic 0
         cap = start + room
         start
         fork_point = start
@@ -203,7 +201,6 @@ new_data (start: U32) (room: U32): Ptr (Data mode k v) =
         prefix = null ()
         parent = null ()
         hidden = MaybeAtomic (null ())
-        bases = MaybeAtomic (null ())
     ptr_store data contents
     data
 
@@ -260,7 +257,8 @@ index_entries (d: ref Data mode k v) (hasher: Hash k h) (dense: Bool): Unit =
 
 /// Undo the entries from `len` on, which only the caller's map can see
 rollback (d: ref Data mode k v) (hasher: Hash k h) (len: U32) (exclusive: Bool) {Drop k e} {Drop v e}: Unit can e =
-    var i = peek d.written exclusive
+    end = peek d.written exclusive
+    var i = end
     while i > len do
         i -= 1
         m = meta_at d i
@@ -277,7 +275,9 @@ rollback (d: ref Data mode k v) (hasher: Hash k h) (len: U32) (exclusive: Bool) 
             put older.superseded_at 0 exclusive
             put d.index.[Usz pos] (bor (word d hash (previous - 1)) dead) exclusive
         drop_entry d i
-        put m.link 0 true
+    // A map that followed the link of one of these entries looks again
+    put d.rollbacks (d.rollbacks.value + 1) exclusive
+    iter (len .. end) fn i -> put (meta_at d i).link 0 exclusive
     put d.written len exclusive
 
 collapse_parents (child: mut Data mode k v) {Drop k e} {Drop v e}: Unit can e, Mutate 'child =
@@ -507,9 +507,6 @@ grow (var map: SeqMap k v h mode): SeqMap k v h mode =
     new.prefix := old.prefix
     new.hidden.value := old.hidden.value
     index_entries new map.hasher dense
-    bases = old.bases.value
-    if bases != null () then
-        free bases
     free map.data
     map.data := data
     map
@@ -559,13 +556,6 @@ first_private (d: ref Data mode k v) (exclusive: Bool): U32 =
 /// Add the entry at the end of the log of `map`, which is in place, to the index
 publish (var map: SeqMap k v h mode) (pos: U32) (new: U32) (exclusive: Bool): SeqMap k v h mode =
     d = ptr_to_ref map.data
-    if is_shared (MkType: Type mode) and not exclusive then
-        // A map behind the leader reads what the slot held before the leader took it
-        var bases = load_acquire d.bases
-        if bases == null () then
-            bases := calloc (Usz d.mask + 1) 4
-            store_release d.bases bases
-        store_release bases.[Usz pos] (load_acquire d.index.[Usz pos])
     put d.index.[Usz pos] new exclusive
     map.log_len += 1
     put d.written map.log_len exclusive
@@ -586,7 +576,7 @@ overwrite (d: ref Data mode k v) (pos: U32) (s: U32) (key: k) (value: v) (exclus
         if band link keyed_bit == 0 then
             ptr_store (ref_to_ptr entry.key) key
         ptr_store (ref_to_ptr entry.value) value
-        put m.link (band link link_mask) true
+        put m.link (band link link_mask) exclusive
         put d.index.[Usz pos] (s - d.dead) exclusive
         true
 
@@ -594,7 +584,7 @@ overwrite (d: ref Data mode k v) (pos: U32) (s: U32) (key: k) (value: v) (exclus
 mark_removed (d: ref Data mode k v) (pos: U32) (s: U32) (exclusive: Bool) {Drop v e}: Unit can e =
     newest = position d s
     m = meta_at d newest
-    put m.link (bor m.link.value (bor removed_bit keyed_bit)) true
+    put m.link (bor m.link.value (bor removed_bit keyed_bit)) exclusive
     put d.index.[Usz pos] (bor s d.dead) exclusive
     drop (deref (entry_at d newest).value)
 
@@ -658,7 +648,7 @@ insert_version (map: SeqMap k v h mode) (key: k) (value: v) {Eq k e} {Drop k d} 
 
     d.entries.[Usz map.log_len] := Entry key value
     if link != 0 then
-        put (meta_at d map.log_len).link link true
+        put (meta_at d map.log_len).link link exclusive
     new = word d hash map.log_len
     publish map pos new exclusive
 
@@ -748,7 +738,7 @@ remove_version (map: SeqMap k v h mode) (key: ref k) {Eq k e} {Drop k d} {Drop v
     // The removal borrows the key of the entry it removes
     removed = entry_in d (link - 1)
     ptr_store (ref_to_ptr (entry_at d map.log_len).key) (deref removed.key)
-    put (meta_at d map.log_len).link (bor link removed_bit) true
+    put (meta_at d map.log_len).link (bor link removed_bit) exclusive
     new = bor (word d hash map.log_len) d.dead
     publish map pos new exclusive
 
@@ -762,22 +752,13 @@ version_below (d: ref Data mode k v) (limit: U32) (newest: U32): U32 =
 
 /// The version a map of `limit` entries has in the slot at `pos`, which holds a removal or an entry it cannot see
 older_version (d: ref Data mode k v) (limit: U32) (pos: U32) (tag: U32): U32 =
-    first = load_acquire d.index.[Usz pos]
-    loop (s = first) ->
+    loop (rollbacks = load_acquire d.rollbacks) ->
+        s = load_acquire d.index.[Usz pos]
         found = bxor s tag
-        if s == empty_slot or shr found d.tag_shift != 0 then absent
-        else
-            newest = position d found
-            if newest < limit or not is_shared (MkType: Type mode) then version_below d limit newest
-            else if newest < load_acquire d.pinned then
-                // No map changes an entry below `pinned`, but it is this slot's only if the slot still names it
-                again = load_acquire d.index.[Usz pos]
-                if again == s then version_below d limit newest else recur again
-            else
-                // The leader may still change its entries: start from what the slot held before the leader took it
-                base = bxor (load_acquire (load_acquire d.bases).[Usz pos]) tag
-                if base == tag or shr base d.tag_shift != 0 then absent
-                else version_below d limit (position d base)
+        version = if s == empty_slot or shr found d.tag_shift != 0 then absent else version_below d limit (position d found)
+        // A leader that took entries back may have written the ones this followed again
+        again = load_acquire d.rollbacks
+        if again == rollbacks or not is_shared (MkType: Type mode) then version else recur again
 
 /// The newest version of `key` a map of `limit` entries has in `d`'s own log: `absent`, or its position, with
 /// `removed_bit` if it is a removal
