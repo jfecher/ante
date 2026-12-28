@@ -1,0 +1,42 @@
+main () =
+    abort_on_fail do
+
+    test_contains ()
+    test_is_empty ()
+    test_len ()
+    test_eq ()
+    test_display ()
+
+test_contains () =
+    assert <| contains (2..5) 2
+    assert <| contains (2..5) 4
+    assert <| not (contains (2..5) 5)
+    assert <| not (contains (2..5) 1)
+    assert <| not (contains (5..2) 3)
+    assert <| Range.contains (2..5) 3
+
+test_is_empty () =
+    assert <| not (is_empty (2..5))
+    assert <| is_empty (5..5)
+    assert <| is_empty (5..2)
+
+test_len () =
+    assert <| len (2..5) == 3
+    assert <| len (5..5) == 0
+    assert <| len (5..2) == 0
+    assert <| len (0usz .. 7usz) == 7usz
+    assert <| Range.len (2..5) == 3
+
+test_eq () =
+    assert <| (0..5) == (0..5)
+    assert <| (0..5) != (0..6)
+    assert <| (0..5) != (1..5)
+
+test_display () =
+    println (0..5)
+    println (2usz .. 9usz)
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 0..5
+// 2..9
