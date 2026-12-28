@@ -8,7 +8,7 @@ main () =
     test_remove_first ()
     test_remove_indices ()
     test_remove_all ()
-    test_swap_last ()
+    test_swap_remove ()
     test_indexing ()
     test_stream ()
     test_eq ()
@@ -61,11 +61,13 @@ test_remove_all () =
     assert <| remove_all v 1 == 3
     assert <| v == Vec.of [2, 3]
 
-test_swap_last () =
+test_swap_remove () =
     var v = Vec.of [10, 20, 30, 40]
-    assert <| swap_last v 1
+    assert <| swap_remove v 1 ~> panic_on_fail == 20
     assert <| v == Vec.of [10, 40, 30]
-    assert <| not (swap_last v 2)
+    assert <| swap_remove v 2 ~> panic_on_fail == 30
+    assert <| v == Vec.of [10, 40]
+    assert <| try (do swap_remove v 2) is None
 
 test_indexing () =
     v = Vec.of [10, 40, 30]
