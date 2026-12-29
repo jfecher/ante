@@ -1,6 +1,6 @@
 import Std.C.malloc, free, VoidPtr
 import Std.Mem.null, offset_bytes
-import Std.Sync.Mutex.type, without_lock
+import Std.Sync.Mutex.type, MutexGuard, without_lock
 
 pthread_mutex_init: fn VoidPtr VoidPtr -> I32 = extern "pthread_mutex_init"
 pthread_mutex_lock: fn VoidPtr -> I32 = extern "pthread_mutex_lock"
@@ -31,14 +31,11 @@ new (): Condvar = trust_me do
     _ = pthread_mutex_init lock (null ())
     Condvar raw lock
 
-/// Atomically release `m`'s lock and block until signalled, then re-acquire it. Must be
-/// called while holding `m`'s lock (i.e. from within a `Mutex.with_lock` body that also
-/// captured `m`).
-/// TODO: Add MutexGuard and require that instead of a Mutex
+/// Atomically release the lock held by `g` and block until signalled, then re-acquire it.
 #pub
-wait (c: ref Condvar) (m: ref Mutex t): Unit =
+wait (c: ref Condvar) (g: ref MutexGuard t 'm): Unit =
     _ = pthread_mutex_lock c.lock
-    trust_me do without_lock m fn () ->
+    trust_me do without_lock g.mutex fn () ->
         _ = pthread_cond_wait c.raw c.lock
         // Released before `m` is locked again, which a thread about to signal may hold
         _ = pthread_mutex_unlock c.lock
