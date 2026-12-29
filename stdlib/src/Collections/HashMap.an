@@ -71,10 +71,13 @@ clear (map: mut HashMap k v) {Drop k d} {Drop v d}: Unit can d, Mutate 'map =
         map.len := 0usz
         map.tombstones := 0
 
+/// Reserve room for at least `num_entries` entries without resizing.
+/// The table resizes once it is half full, so this reserves twice the requested entries.
 #pub
-reserve (map: mut HashMap k v) (new_capacity: Usz) {Eq k e}: Unit can Panic, e, Mutate 'map =
-    if new_capacity > map.capacity then
-        rehash map new_capacity
+reserve (map: mut HashMap k v) (num_entries: Usz) {Eq k e}: Unit can Panic, e, Mutate 'map =
+    needed = num_entries * 2
+    if needed > map.capacity then
+        rehash map needed
 
 rehash (map: mut HashMap k v) (new_capacity: Usz) {Eq k e}: Unit can Panic, e, Mutate 'map =
     new_memory = calloc new_capacity (size_of (MkType : Type (Entry k v)))

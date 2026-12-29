@@ -38,6 +38,7 @@ main () =
     test_insert_with ()
     test_insert_with_owned ()
     test_churn ()
+    test_reserve ()
 
 test_entry_or_insert () =
     var map = HashMap.of [(1u8, 10i32)]
@@ -187,6 +188,34 @@ test_churn () =
     assert <| (get m 19999u64 ~> try) is None
     assert <| (get m 20000u64 ~> try) is Some _
     assert <| (get m 21999u64 ~> try) is Some _
+
+
+// `reserve n` must leave room for n entries without resizing, even though the
+// table resizes once it is half full.
+test_reserve () =
+    var m = HashMap.empty ()
+    reserve m 4
+    reserved = m.capacity
+    assert <| reserved >= 4
+
+    for i in 0u8 .. 4u8 do
+        assert <| insert m i i is None
+
+    assert <| m.capacity == reserved
+    assert <| len m == 4
+    assert <| m.[3u8].* == 3
+
+    // A smaller reserve does not shrink an existing table.
+    reserve m 2
+    assert <| m.capacity == reserved
+
+    // A larger reserve accounts for the half-filled rule too.
+    reserve m 10
+    assert <| m.capacity >= 20
+    for i in 4u8 .. 10u8 do
+        assert <| insert m i i is None
+    assert <| len m == 10
+    assert <| m.[9u8].* == 9
 
 // args: --delete-binary --no-color
 // expected stdout: 42, 100
