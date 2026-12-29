@@ -153,16 +153,17 @@ remove_all (v: mut Vec t) (elem: t) {Eq t e} {Copy t}: Usz can Panic, e, Mutate 
     count
 
 
-/// Remove an element by swapping it with the last element in O(1) time.
-/// Returns true if a swap was performed or false otherwise.
-/// Will not swap if the given index is the index of the last element.
+/// Remove the element at the given index by swapping it with the last element
+/// and returning it. Note that this does not preserve the ordering of elements in the vector.
+/// Fails if the index is out of bounds.
 #pub
-swap_last (v: mut Vec t) (idx: Usz) : Bool can Mutate 'v =
-    if idx >= v.len or idx + 1 == v.len then false
-    else
-        v.len -= 1
+swap_remove (v: mut Vec t) (idx: Usz): t can Fail, Mutate 'v =
+    if idx >= v.len then fail ()
+    v.len -= 1
+    item = deref v.data.[idx]
+    if idx != v.len then
         v.data.[idx] := deref v.data.[v.len]
-        true
+    item
 
 /// Reverse the elements of this vector in place.
 #pub
