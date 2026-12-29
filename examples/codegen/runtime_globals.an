@@ -31,6 +31,7 @@ main () =
     println numbers.[2]
 
     // Each use is the same allocation
+    trust_me do
     a: Usz = transmute cell
     b: Usz = transmute cell
     c: Usz = transmute same

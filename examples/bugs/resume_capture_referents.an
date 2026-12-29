@@ -18,7 +18,7 @@ through_reference (): I32 can Panic =
     var v = Vec.of [1, 2, 3]
     m = mut v
     kept = handle
-            first = get_unchecked m 0
+            first = trust_me do get_unchecked m 0
             yield ()
             Kept.Done first.*
         | yield () -> Kept.Later resume
@@ -30,7 +30,7 @@ moves_referent (): I32 can Panic =
     v = Vec.of [1, 2, 3]
     r = ref v
     kept = handle
-            first = get_unchecked r 0
+            first = trust_me do get_unchecked r 0
             yield ()
             Kept.Done first.*
         | yield () -> Kept.Later resume
@@ -40,7 +40,7 @@ moves_referent (): I32 can Panic =
 // error: mutated while kept's resume refers to it through the parameter
 through_parameter (v: mut Vec I32): I32 can Panic, Mutate 'v =
     kept = handle
-            first = get_unchecked v 0
+            first = trust_me do get_unchecked v 0
             yield ()
             Kept.Done first.*
         | yield () -> Kept.Later resume

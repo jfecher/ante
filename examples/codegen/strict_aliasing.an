@@ -9,7 +9,7 @@ bits_roundtrip (i: mut I64) (f: mut F64): I64 can Mutate 'i, Mutate 'f =
 
 main () =
     var x = 0 : I64
-    f = transmute (mut x) : mut F64
+    f = trust_me do transmute (mut x) : mut F64
     println (bits_roundtrip (mut x) f)
 
 // args: --delete-binary --no-color -O 3

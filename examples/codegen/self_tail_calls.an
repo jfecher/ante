@@ -4,11 +4,11 @@ import Std.Mem.ref_to_ptr, null
 
 type Node = val: I64, next: Ptr Node
 
-impl copy_node: Copy Node with (.*) = deref
+impl copy_node: Copy Node with (.*) x = trust_me do deref x
 
 total (node: Ptr Node): I64 =
     if node == null () then 0 else
-        n = deref_ptr node
+        n = trust_me do deref_ptr node
         n.val + total n.next
 
 // Each call links to the `node` of the call before it, through a call returning the pointer. As

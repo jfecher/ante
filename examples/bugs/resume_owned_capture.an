@@ -16,7 +16,7 @@ finish (kept: Kept k): I32 =
 // The body owns r, so the resume holds a reference into the Vec
 start (r: ref Vec I32) =
     move handle
-        first = get_unchecked r 0
+        first = trust_me do get_unchecked r 0
         yield ()
         Kept.Done first.*
     | yield () -> Kept.Later resume
@@ -45,7 +45,7 @@ local_reference (): I32 can Panic =
     var v = Vec.of [1, 2, 3]
     r = ref v
     kept = move handle
-            first = get_unchecked r 0
+            first = trust_me do get_unchecked r 0
             yield ()
             Kept.Done first.*
         | yield () -> Kept.Later resume

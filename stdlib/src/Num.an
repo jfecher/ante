@@ -171,12 +171,12 @@ impl eq_bool: Eq Bool pure with (==) x y = intrinsic "EqInt" x.* y.*
 /// References are equal if their elements are equal
 #pub
 impl eq_ref {Eq t e}: Eq (ref t) e with
-    (==) l r = deref l == deref r
+    (==) l r = l.* == r.*
 
 /// Pointers are equal if their addresses are equal
 #pub
 impl eq_ptr: Eq (Ptr t) pure with
-    (==) l r = (transmute l.* : Usz) == (transmute r.* : Usz)
+    (==) l r = trust_me do (transmute l.* : Usz) == (transmute r.* : Usz)
 
 #pub
 impl eq_maybe {Eq e2 e}: Eq (Maybe e2) e with

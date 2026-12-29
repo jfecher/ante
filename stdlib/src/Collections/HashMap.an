@@ -57,7 +57,7 @@ extend (map: mut HashMap k v) (stream: s) {Stream s (k, v) e} {Eq k e} {Drop k d
     iter stream (fn (k, v) -> ignore (insert map k v))
 
 entry_at (map: ref 'm HashMap k v h) (i: Usz): ref 'm! (Entry k v) =
-    offset map.entries i |> ptr_to_ref
+    trust_me do offset map.entries i |> ptr_to_ref
 
 #pub
 clear (map: mut HashMap k v) {Drop k d} {Drop v d}: Unit can d, Mutate 'map =
@@ -65,7 +65,7 @@ clear (map: mut HashMap k v) {Drop k d} {Drop v d}: Unit can d, Mutate 'map =
         for i in 0 .. map.capacity do
             entry = entry_at map i
             if entry.occupied then
-                drop (deref entry)
+                drop (trust_me do deref entry)
             entry.occupied := false
             entry.tombstone := false
         map.len := 0usz
@@ -91,10 +91,10 @@ rehash (map: mut HashMap k v) (new_capacity: Usz) {Eq k e}: Unit can Panic, e, M
 
     // Each entry is moved to its slot in the new table, so the old table is freed as is
     for i in 0 .. old_capacity do
-        old = old_entries.[i]
+        old = trust_me do old_entries.[i]
         if old.occupied then
             index, _ = slot_for map old.key
-            map.entries.[index] := deref old
+            trust_me do map.entries.[index] := deref old
 
     if old_capacity != 0 then
         free old_entries
@@ -114,7 +114,7 @@ slot_for (map: ref HashMap k v) (key: ref k) {Eq k e}: (Usz, Bool) can Panic, e 
     var probes = 0usz
 
     while probes < map.capacity do
-        entry = map.entries.[index]
+        entry = entry_at map index
         if entry.occupied then
             if entry.key == key then
                 return (index, true)
@@ -155,7 +155,7 @@ insert (map: mut HashMap k v) (key: k) (value: v) {Eq k e} {Drop k d}: Maybe v c
     else
         if entry.tombstone then
             map.tombstones -= 1
-        map.entries.[index] := Entry key value true false
+        trust_me do map.entries.[index] := Entry key value true false
         map.len += 1
         None
 
@@ -169,12 +169,12 @@ insert_with (map: mut HashMap k v) (key: k) (value: v) (update: once fn v [env] 
     entry = entry_at map index
     if found then
         // The old value is moved into `update`, so the new one must not drop it
-        new_value = update (deref entry.value)
-        ptr_store (ref_to_ptr entry.value) new_value
+        new_value = update (trust_me do deref entry.value)
+        trust_me do ptr_store (ref_to_ptr entry.value) new_value
     else
         if entry.tombstone then
             map.tombstones -= 1
-        map.entries.[index] := Entry key value true false
+        trust_me do map.entries.[index] := Entry key value true false
         map.len += 1
 
 get_entry (map: ref 'm HashMap k v h) (key: ref k) {eq: Eq k e}: Maybe (ref 'm! (Entry k v)) can e =
@@ -214,8 +214,8 @@ remove (map: mut HashMap k v) (key: ref k) {Eq k e} {Drop k d}: Maybe v can e, d
     | Some entry ->
         entry.occupied := false
         entry.tombstone := true
-        key = deref entry.key
-        value = deref entry.value
+        key = trust_me do deref entry.key
+        value = trust_me do deref entry.value
         map.len -= 1
         map.tombstones += 1
         drop key
@@ -227,7 +227,7 @@ impl print_hashmap {Display k e} {Display v e}: Display (HashMap k v) e with
         write "["
         var printed_first = false
         for i in 0 .. map.capacity do
-            entry = map.entries.[i]
+            entry = entry_at map i
             if entry.occupied then
                 if printed_first then
                     print ", "
@@ -243,8 +243,8 @@ impl print_hashmap {Display k e} {Display v e}: Display (HashMap k v) e with
 impl stream_map: Stream (HashMap k v) (k, v) pure with
     stream map =
         for i in 0 .. map.capacity do
-            if map.entries.[i].occupied then
-                entry: Entry k v = deref map.entries.[i]
+            if (entry_at map i).occupied then
+                entry: Entry k v = trust_me do deref (entry_at map i)
                 emit (entry.key, entry.value)
 
         // Every entry was moved out, so only the table is left to free
@@ -308,18 +308,18 @@ or_insert (entry: MapEntry 'm 'm! k v h) (value: v) {Drop v d}: ref 'm! v can d,
         entry_ptr = ref_to_ptr slot
         if slot.tombstone then
             map.tombstones -= 1
-        ptr_store entry_ptr (Entry key value true false)
+        trust_me do ptr_store entry_ptr (Entry key value true false)
         map.len += 1
-        (ptr_to_ref entry_ptr).value
+        (trust_me do ptr_to_ref entry_ptr).value
 
 /// Return the existing value at `key`, or insert `default` and return it.
 #pub
 get_or_insert (m: mut 'm HashMap k v) (key: k) (default: v) {Eq k e} {Drop k d} {Drop v d}: ref 'm! v can Panic, e, d, Mutate 'm =
     index, found = entry_for m (ref key)
     if not found then
-        if m.entries.[index].tombstone then
+        if (entry_at m index).tombstone then
             m.tombstones -= 1
-        m.entries.[index] := Entry key default true false
+        trust_me do m.entries.[index] := Entry key default true false
         m.len += 1
     (entry_at m index).value
 
@@ -328,9 +328,9 @@ get_or_insert (m: mut 'm HashMap k v) (key: k) (default: v) {Eq k e} {Drop k d} 
 get_or_insert_with (m: mut 'm HashMap k v) (key: k) (mk: once fn Unit [env] -> v) {Eq k e} {Drop k d} {Drop env d}: ref 'm! v can Panic, e, d, Mutate 'm =
     index, found = entry_for m (ref key)
     if not found then
-        if m.entries.[index].tombstone then
+        if (entry_at m index).tombstone then
             m.tombstones -= 1
-        m.entries.[index] := Entry key (mk ()) true false
+        trust_me do m.entries.[index] := Entry key (mk ()) true false
         m.len += 1
     (entry_at m index).value
 
@@ -343,7 +343,7 @@ retain (m: mut HashMap k v) (pred: fn (ref k) (mut v) [env] -> Bool) {Drop k d} 
             if not (pred entry.key entry.value) then
                 entry.occupied := false
                 entry.tombstone := true
-                drop (deref entry)
+                drop (trust_me do deref entry)
                 m.len -= 1
                 m.tombstones += 1
 
@@ -364,7 +364,7 @@ impl insert_hashmap {Eq k e} {Drop k d} {Drop v d}: Insert (mut 'm HashMap k v) 
 
 #pub
 impl clone_hashmap {Clone k} {Clone v}: Clone (HashMap k v) with
-    clone map =
+    clone map = trust_me do
         if map.capacity == 0 then
             return HashMap map.hasher 0 0 0 (null ())
 
@@ -390,8 +390,8 @@ impl drop_map_entry {Drop k d}: Drop (MapEntry 'm 'slot k v h) d with
 impl drop_hashmap {Drop k d} {Drop v d}: Drop (HashMap k v h) d with
     drop map =
         for i in 0 .. map.capacity do
-            if map.entries.[i].occupied then
-                drop (deref map.entries.[i])
+            if (entry_at map i).occupied then
+                drop (trust_me do deref (entry_at map i))
 
         if map.capacity != 0 then
             free map.entries
@@ -403,7 +403,7 @@ impl eq_hashmap {Eq k e} {Eq v e}: Eq (HashMap k v) e with
             return false
 
         for i in 0 .. map1.capacity do
-            entry1 = map1.entries.[i]
+            entry1 = entry_at map1 i
             if entry1.occupied then
                 match get_entry map2 entry1.key
                 | None -> return false

@@ -11,7 +11,7 @@ set2 (b: mut Array 2 (Array 2 I32)) (i: Usz) (j: Usz) (v: I32): Unit can Panic, 
 get3 (b: ref Array 2 (Array 2 (Array 2 I32))) (i: Usz) (j: Usz) (k: Usz): I32 can Panic =
     b.[i].[j].[k].*
 
-main () =
+main () = trust_me do
 
     var arr: Array 4 I32 = [10, 20, 30, 40]
     arr.[1] := 99

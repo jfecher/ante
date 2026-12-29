@@ -5,7 +5,7 @@ import Std.Mem.Type, forget
 
 type Empty = | MkEmpty
 
-impl copy_empty: Copy Empty with (.*) = deref
+impl copy_empty: Copy Empty with (.*) x = trust_me do deref x
 
 type Wrap =
     before: U8
@@ -26,7 +26,7 @@ print_mytype (res: ref MyType) =
 
 type Light = | Red | Yellow | Green
 
-impl copy_light: Copy Light with (.*) = deref
+impl copy_light: Copy Light with (.*) x = trust_me do deref x
 
 type Shape = | Dot | Circle F64
 

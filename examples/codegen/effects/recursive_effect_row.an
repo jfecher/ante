@@ -6,7 +6,7 @@ effect Emit t =
 type Gen = next: (fn Unit -> Unit can Emit Gen), id: I32
 
 impl copy_gen: Copy Gen with
-    (.*) = deref
+    (.*) x = trust_me do deref x
 
 emit_second (): Unit can Emit Gen =
     emit (Gen emit_third 2)

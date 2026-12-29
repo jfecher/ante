@@ -14,6 +14,7 @@ fibonacci_multiplier: U64 = 11400714819323198485
 #pub
 impl hash_string: Hash String with
     hash s =
+        trust_me do
         var hash = 14695981039346656037u64
         for i in 0 .. len s do
             byte = s.characters.[i].*
@@ -42,31 +43,31 @@ impl hash_usz: Hash Usz with
 
 #pub
 impl hash_i8: Hash I8 with
-    hash x = cast (transmute x.* : U8)
+    hash x = trust_me do cast (transmute x.* : U8)
 
 #pub
 impl hash_i16: Hash I16 with
-    hash x = cast (transmute x.* : U16)
+    hash x = trust_me do cast (transmute x.* : U16)
 
 #pub
 impl hash_i32: Hash I32 with
-    hash x = cast (transmute x.* : U32)
+    hash x = trust_me do cast (transmute x.* : U32)
 
 #pub
 impl hash_i64: Hash I64 with
-    hash x = transmute x.*
+    hash x = trust_me do transmute x.*
 
 #pub
 impl hash_isz: Hash Isz with
-    hash x = cast (transmute x.* : Usz)
+    hash x = trust_me do cast (transmute x.* : Usz)
 
 #pub
 impl hash_f32: Hash F32 with
-    hash x = cast (transmute x.* : U32)
+    hash x = trust_me do cast (transmute x.* : U32)
 
 #pub
 impl hash_f64: Hash F64 with
-    hash x = transmute x.*
+    hash x = trust_me do transmute x.*
 
 #pub
 impl hash_bool: Hash Bool with

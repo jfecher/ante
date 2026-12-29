@@ -3,7 +3,7 @@
 type Duration = nanos: I64
 
 #pub
-impl copy_duration: Copy Duration with (.*) = deref
+impl copy_duration: Copy Duration with (.*) x = trust_me do deref x
 
 #pub
 from_secs (s: I64): Duration = Duration (s * 1_000_000_000)

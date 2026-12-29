@@ -17,7 +17,7 @@ main () =
     t2 = spawn (do worker c2)
     join t1
     join t2
-    println (with_lock (as_ref m) deref)
+    println (with_lock (as_ref m) (fn count -> count.*))
 
 // args: --delete-binary --no-color
 // expected stdout: 2000

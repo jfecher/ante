@@ -8,14 +8,14 @@ import Std.String.len
 type String = ptr: Ptr Char
 
 #pub
-impl copy_cstring: Copy String with (.*) = deref
+impl copy_cstring: Copy String with (.*) x = trust_me do deref x
 
 /// Copy a prelude string, append a '\0', and return it as a new C.String
 /// This always allocates, even if the original string already has a null terminator.
 /// This is so the returned C.String can always be freed separately regardless of how it was created.
 /// This will Fail if the string already contains any '\0' bytes.
 #pub
-from_string (s: Std.Prelude.String): String can Fail =
+from_string (s: Std.Prelude.String): String can Fail = trust_me do
     length = len s
 
     has_null_terminator = length > 0 and s.characters.[length - 1] == '\0'
@@ -61,26 +61,26 @@ memcmp_: fn VoidPtr VoidPtr Usz -> I32 = extern "memcmp"
 // Generic wrappers for some extern fns
 #pub
 malloc (size: Usz): Ptr a =
-    transmute (malloc_ size)
+    trust_me do transmute (malloc_ size)
 
 #pub
 calloc (items: Usz) (size: Usz): Ptr a =
-    transmute (calloc_ items size)
+    trust_me do transmute (calloc_ items size)
 
 #pub
 realloc (ptr: Ptr a) (size: Usz): Ptr a =
-    (transmute realloc_) ptr size
+    (trust_me do transmute realloc_) ptr size
 
 #pub
 free (ptr: Ptr a): Unit =
-    free_ (transmute ptr)
+    free_ (trust_me do transmute ptr)
 
 #pub
-memcpy (dest: Ptr a) (src: Ptr b) (count: Usz): Unit =
+memcpy (dest: Ptr a) (src: Ptr b) (count: Usz): Unit = trust_me do
     _ = memcpy_ (transmute dest) (transmute src) count
 
 #pub
-memcmp (lhs: Ptr a) (rhs: Ptr b) (size: Usz): I32 =
+memcmp (lhs: Ptr a) (rhs: Ptr b) (size: Usz): I32 = trust_me do
     memcmp_ (transmute lhs) (transmute rhs) size
 
 // stdio
@@ -90,7 +90,7 @@ type File = f: Ptr Unit
 type FilePos = f: Ptr Unit
 
 #pub
-impl copy_file: Copy File with (.*) = deref
+impl copy_file: Copy File with (.*) x = trust_me do deref x
 
 #pub
 fopen = extern "fopen": fn String String -> File can Fs

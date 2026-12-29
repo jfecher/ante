@@ -48,7 +48,7 @@ physical_index (d: ref Deque t) (i: Usz): Usz =
     if index >= d.cap then index - d.cap else index
 
 slot (d: ref Deque t) (i: Usz): ref! t =
-    offset d.data (physical_index d i) |> ptr_to_ref
+    trust_me do offset d.data (physical_index d i) |> ptr_to_ref
 
 allocate (n: Usz): Ptr t =
     elem_size = size_of (MkType: Type t)
@@ -74,8 +74,8 @@ reserve (d: mut Deque t) (additional: Usz): Unit can Panic, Mutate 'd =
 
     if d.len != 0 then
         first_part = if d.head + d.len > d.cap then d.cap - d.head else d.len
-        memcpy new_data (offset d.data d.head) (first_part * elem_size)
-        memcpy (offset new_data first_part) d.data ((d.len - first_part) * elem_size)
+        memcpy new_data (trust_me do offset d.data d.head) (first_part * elem_size)
+        memcpy (trust_me do offset new_data first_part) d.data ((d.len - first_part) * elem_size)
 
     if d.cap != 0 then
         deallocate d.data
@@ -90,7 +90,7 @@ push_back (d: mut Deque t) (elem: t): Unit can Panic, Mutate 'd =
     if d.len == d.cap then
         reserve d 1
 
-    d.data.[physical_index d d.len] := elem
+    trust_me do d.data.[physical_index d d.len] := elem
     d.len += 1
 
 /// Push an element onto the front of the deque
@@ -99,7 +99,7 @@ push_front (d: mut Deque t) (elem: t): Unit can Panic, Mutate 'd =
     if d.len == d.cap then
         reserve d 1
     d.head := if d.head == 0 then d.cap - 1 else d.head - 1
-    d.data.[d.head] := elem
+    trust_me do d.data.[d.head] := elem
     d.len += 1
 
 /// Remove and return the last element, returning None if the deque was empty
@@ -108,14 +108,14 @@ pop_back (d: mut Deque t): Maybe t can Mutate 'd =
     if d.len == 0 then None
     else
         d.len -= 1
-        Some (slot d d.len |> deref)
+        Some (trust_me do deref (slot d d.len))
 
 /// Remove and return the first element, returning None if the deque was empty
 #pub
 pop_front (d: mut Deque t): Maybe t can Mutate 'd =
     if d.len == 0 then None
     else
-        elem = deref d.data.[d.head]
+        elem = trust_me do deref d.data.[d.head]
         d.head := physical_index d 1
         d.len -= 1
         Some elem
@@ -142,7 +142,7 @@ back (d: ref Deque t): ref! t can Fail =
 #pub
 clear (d: mut Deque t) {Drop t e}: Unit can e, Mutate 'd =
     for i in 0 .. len d do
-        slot d i |> deref |> drop
+        drop (trust_me do deref (slot d i))
     d.head := 0
     d.len := 0
 
@@ -172,7 +172,7 @@ impl insert_deque {Drop t e}: Insert (mut 'd Deque t) Usz t (Panic & Mutate 'd! 
 impl stream_deque: Stream (Deque a) a pure with
     stream d =
         for i in 0 .. d.len do
-            slot d i |> deref |> emit
+            emit (trust_me do deref (slot d i))
 
         // Every element was moved out, so only the buffer is left to free
         if d.cap != 0 then
@@ -201,7 +201,7 @@ impl clone_deque {Clone t}: Clone (Deque t) with
         var result = with_capacity d.len
         for i in 0 .. d.len do
             elem = slot d i
-            result.data.[i] := clone elem
+            trust_me do result.data.[i] := clone elem
         result.len := d.len
         result
 
@@ -210,5 +210,5 @@ impl drop_deque {Drop t e}: Drop (Deque t) e with
     drop (d: Deque t) =
         if d.cap != 0 then
             for i in 0 .. d.len do
-                slot d i |> deref |> drop
+                drop (trust_me do deref (slot d i))
             deallocate d.data

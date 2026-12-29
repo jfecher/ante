@@ -12,11 +12,12 @@ make_temp_dir (): String can Fs, Panic =
     template = "/tmp/ante_c_test_XXXXXX" ++ "\0"
     dir = mkdtemp (C.String template.characters)
     if dir.ptr == null () then panic "mkdtemp failed to create a temporary directory"
-    String.from_c_string dir
+    String.from_c_string dir ~> trust_me
 
 main () =
     // puts writes a line and appends a newline
     abort_on_fail do
+    trust_me do
 
     _ = puts (C.String "hello\0".characters)
 

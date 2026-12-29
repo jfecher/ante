@@ -10,7 +10,7 @@ user (): I64 can Take =
 run (): I64 =
     handle user ()
     | take xs ->
-        r = resume (array_get_unchecked xs 255).*
+        r = resume (trust_me do array_get_unchecked xs 255).*
         r * 2
 
 main () =

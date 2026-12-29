@@ -7,13 +7,13 @@ array_len (_array: ref Array n t): Usz =
 
 /// Unsafe get without bounds-checking
 #pub
-array_get_unchecked (array: ref Array n t) (i: Usz): ref t =
+array_get_unchecked (array: ref Array n t) (i: Usz): ref t can Unsafe =
     ptr: Ptr t = transmute array
     ptr_to_ref (offset ptr i)
 
 /// Unsafe set without bounds-checking
 #pub
-array_set_unchecked (array: mut Array n t) (i: Usz) (v: t): Unit can Mutate 'array =
+array_set_unchecked (array: mut Array n t) (i: Usz) (v: t): Unit can Unsafe, Mutate 'array =
     var ptr: Ptr t = transmute array
     ptr.[i] := v
 
@@ -21,17 +21,17 @@ array_set_unchecked (array: mut Array n t) (i: Usz) (v: t): Unit can Mutate 'arr
 array_get (array: ref Array n t) (index: Usz): ref t can Panic =
     if index >= array_len array then
         panic "array_get index out of bounds"
-    array_get_unchecked array index
+    trust_me do array_get_unchecked array index
 
 #pub
 array_set (array: mut Array n t) (index: Usz) elem: Unit can Panic, Mutate 'array =
     if index >= array_len array then
         panic "array_set index out of bounds"
-    array_set_unchecked array index elem
+    trust_me do array_set_unchecked array index elem
 
 #pub
 slice (array: ref 'a Array n t): Slice 'a t =
-    Slice.from_parts (transmute array) (array_len array)
+    trust_me do Slice.from_parts (transmute array) (array_len array)
 
 #pub
 slice_range (array: ref 'a Array n t) (start: Usz) (end: Usz): Slice 'a t can Panic =
@@ -55,17 +55,18 @@ impl insert_array: Insert (mut 'a Array n t) Usz t (Panic & Mutate 'a) with
 
 #pub
 impl copy_array {Copy t}: Copy (Array n t) with
-    (.*) = deref
+    (.*) x = trust_me do deref x
 
 #pub
 impl drop_array {Drop t e}: Drop (Array n t) e with
     drop array =
         for i in 0 .. array_len array do
-            drop (deref (array_get_unchecked array i))
+            drop (trust_me do deref (array_get_unchecked array i))
 
 #pub
 impl cmp_array {Cmp t}: Cmp (Array n t) with
     (<) l r =
+        trust_me do
         for i in 0 .. array_len l do
             a = array_get_unchecked l i
             b = array_get_unchecked r i

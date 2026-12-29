@@ -106,7 +106,7 @@ type MyType =
     inner: Usz
 
 impl copy_mytype: Copy MyType with
-      (.*) = deref
+      (.*) x = trust_me do deref x
 
 impl hash_mytype: Hash MyType with
     hash _ = 1

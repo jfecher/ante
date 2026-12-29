@@ -43,7 +43,7 @@ get (map: ref 'm OrdMap k v) (key: ref k): ref 'm! v can Fail =
     node = find map key
     if node == null () then fail ()
 
-    (ptr_to_ref node).value
+    (trust_me do ptr_to_ref node).value
 
 /// Returns true if the key is in the map.
 #pub
@@ -68,7 +68,7 @@ remove (map: mut OrdMap k v) (key: ref k) {Drop k d}: Maybe v can d, Mutate 'map
     if removed == null () then return None
 
     map.count -= 1
-    entry = deref_ptr removed
+    entry = trust_me do deref_ptr removed
     free removed
     drop entry.key
     Some entry.value
@@ -85,7 +85,7 @@ clear (map: mut OrdMap k v) {Drop k d} {Drop v d}: Unit can d, Mutate 'map =
 #pub
 keys (map: ref 'm OrdMap k v) = move fn () can Emit (ref 'm! k) ->
     for node in (do stream_nodes map.root) do
-        entry = ptr_to_ref node
+        entry = trust_me do ptr_to_ref node
         key: ref 'm! k = entry.key
         emit key
 
@@ -93,7 +93,7 @@ keys (map: ref 'm OrdMap k v) = move fn () can Emit (ref 'm! k) ->
 #pub
 values (map: ref 'm OrdMap k v) = move fn () can Emit (ref 'm! v) ->
     for node in (do stream_nodes map.root) do
-        entry = ptr_to_ref node
+        entry = trust_me do ptr_to_ref node
         value: ref 'm! v = entry.value
         emit value
 
@@ -110,7 +110,7 @@ impl stream_ordmap: Stream (OrdMap k v) (k, v) pure with
 impl stream_ref_ordmap: Stream (ref 'm OrdMap k v) (ref 'm! k, ref 'm! v) pure with
     stream map =
         for node in (do stream_nodes map.root) do
-            entry = ptr_to_ref node
+            entry = trust_me do ptr_to_ref node
             key: ref 'm! k = entry.key
             value: ref 'm! v = entry.value
             emit (key, value)
@@ -130,7 +130,7 @@ type Node k v =
 find (map: ref OrdMap k v) (key: ref k): Ptr (Node k v) =
     var node = map.root
     while node != null () do
-        entry = ptr_to_ref node
+        entry = trust_me do ptr_to_ref node
         if map.cmp.(<) key entry.key then
             node := entry.left
         else if map.cmp.(<) entry.key key then
@@ -145,10 +145,10 @@ insert_node (node: Ptr (Node k v)) (cmp: Cmp k c) (key: k) (value: v) {Drop k d}
         new_node = malloc (size_of (MkType: Type (Node k v)))
         if new_node == null () then panic "Ran out of memory while inserting into OrdMap"
 
-        ptr_store new_node (Node key value (null ()) (null ()) 1)
+        trust_me do ptr_store new_node (Node key value (null ()) (null ()) 1)
         return (new_node, None)
 
-    entry = ptr_to_ref node
+    entry = trust_me do ptr_to_ref node
     if cmp.(<) key entry.key then
         left, previous = insert_node entry.left cmp key value
         entry.left := left
@@ -163,7 +163,7 @@ insert_node (node: Ptr (Node k v)) (cmp: Cmp k c) (key: k) (value: v) {Drop k d}
 remove_node (node: Ptr (Node k v)) (cmp: Cmp k c) (key: ref k): (Ptr (Node k v), Ptr (Node k v)) =
     if node == null () then return (node, node)
 
-    entry = ptr_to_ref node
+    entry = trust_me do ptr_to_ref node
     if cmp.(<) key entry.key then
         left, removed = remove_node entry.left cmp key
         entry.left := left
@@ -178,13 +178,13 @@ remove_node (node: Ptr (Node k v)) (cmp: Cmp k c) (key: ref k): (Ptr (Node k v),
     if entry.right == null () then return (entry.left, node)
 
     right, successor = detach_min entry.right
-    replacement = ptr_to_ref successor
+    replacement = trust_me do ptr_to_ref successor
     replacement.left := entry.left
     replacement.right := right
     (balance successor, node)
 
 detach_min (node: Ptr (Node k v)): (Ptr (Node k v), Ptr (Node k v)) =
-    entry = ptr_to_ref node
+    entry = trust_me do ptr_to_ref node
     if entry.left == null () then return (entry.right, node)
 
     left, smallest = detach_min entry.left
@@ -192,25 +192,25 @@ detach_min (node: Ptr (Node k v)): (Ptr (Node k v), Ptr (Node k v)) =
     (balance node, smallest)
 
 height (node: Ptr (Node k v)): I32 =
-    if node == null () then 0 else (ptr_to_ref node).height
+    if node == null () then 0 else (trust_me do ptr_to_ref node).height
 
 update_height (node: Ptr (Node k v)): Unit =
-    entry = ptr_to_ref node
+    entry = trust_me do ptr_to_ref node
     entry.height := (max (height entry.left) (height entry.right)).* + 1
 
 balance (node: Ptr (Node k v)): Ptr (Node k v) =
-    entry = ptr_to_ref node
+    entry = trust_me do ptr_to_ref node
     left_height = height entry.left
     right_height = height entry.right
 
     if left_height > right_height + 1 then
-        left = ptr_to_ref entry.left
+        left = trust_me do ptr_to_ref entry.left
         if height left.right > height left.left then
             entry.left := rotate_left entry.left
         return rotate_right node
 
     if right_height > left_height + 1 then
-        right = ptr_to_ref entry.right
+        right = trust_me do ptr_to_ref entry.right
         if height right.left > height right.right then
             entry.right := rotate_right entry.right
         return rotate_left node
@@ -218,7 +218,7 @@ balance (node: Ptr (Node k v)): Ptr (Node k v) =
     update_height node
     node
 
-rotate_left (node: Ptr (Node k v)): Ptr (Node k v) =
+rotate_left (node: Ptr (Node k v)): Ptr (Node k v) = trust_me do
     entry = ptr_to_ref node
     pivot = entry.right
     next = ptr_to_ref pivot
@@ -228,7 +228,7 @@ rotate_left (node: Ptr (Node k v)): Ptr (Node k v) =
     update_height pivot
     pivot
 
-rotate_right (node: Ptr (Node k v)): Ptr (Node k v) =
+rotate_right (node: Ptr (Node k v)): Ptr (Node k v) = trust_me do
     entry = ptr_to_ref node
     pivot = entry.left
     next = ptr_to_ref pivot
@@ -241,7 +241,7 @@ rotate_right (node: Ptr (Node k v)): Ptr (Node k v) =
 stream_nodes (node: Ptr (Node k v)): Unit can Emit (Ptr (Node k v)) =
     if node == null () then return ()
 
-    entry = ptr_to_ref node
+    entry = trust_me do ptr_to_ref node
     stream_nodes entry.left
     emit node
     stream_nodes entry.right
@@ -249,7 +249,7 @@ stream_nodes (node: Ptr (Node k v)): Unit can Emit (Ptr (Node k v)) =
 consume_nodes (node: Ptr (Node k v)): Unit can Emit (k, v) =
     if node == null () then return ()
 
-    entry = deref_ptr node
+    entry = trust_me do deref_ptr node
     free node
     consume_nodes entry.left
     emit (entry.key, entry.value)
@@ -258,7 +258,7 @@ consume_nodes (node: Ptr (Node k v)): Unit can Emit (k, v) =
 drop_nodes (node: Ptr (Node k v)) {Drop k d} {Drop v d}: Unit can d =
     if node == null () then return ()
 
-    entry = deref_ptr node
+    entry = trust_me do deref_ptr node
     free node
     drop_nodes entry.left
     drop_nodes entry.right

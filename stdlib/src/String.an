@@ -43,12 +43,12 @@ type Header =
     cap: U32
 
 header_characters (header: Ptr Header): Ptr Char =
-    transmute (offset header 1)
+    trust_me do transmute (offset header 1)
 
 /// Allocate a header with a refcount of 1 and room for at least `capacity` characters
 new_header (capacity: Usz) (written: U32): Ptr Header =
     header = malloc (allocation_size capacity)
-    ptr_store header (Header (Atomic.of 1) (Atomic.of written) (usable_capacity capacity))
+    trust_me do ptr_store header (Header (Atomic.of 1) (Atomic.of written) (usable_capacity capacity))
     header
 
 /// Rounded up since allocators would otherwise waste the difference
@@ -65,13 +65,13 @@ grown_capacity (current: U32) (needed: U32): Usz =
 ///
 /// Unsafe: Each character must be written through `characters` before the string is read or shared.
 #pub
-uninitialized (length: Usz): String =
+uninitialized (length: Usz): String can Unsafe =
     header = new_header length (U32 length)
     String (header_characters header) header (U32 length)
 
 /// Construct a fresh, unaliased string by copying `length` characters from the given pointer.
 #pub
-copy_from (pointer: Ptr Char) (length: Usz): String =
+copy_from (pointer: Ptr Char) (length: Usz): String can Unsafe =
     string = uninitialized length
     memcpy string.characters pointer length
     string
@@ -86,25 +86,29 @@ with_capacity (capacity: Usz): String =
 #pub
 push (s: String) (c: Char): String =
     length = len s
-    var result = extend_uninitialized s 1
-    result.characters.[length] := c
+    var result = extend_by s 1
+    trust_me do result.characters.[length] := c
     result
 
 /// True if no other string shares this string's characters and they may be mutated
 is_unique (s: ref String): Bool =
-    s.header != null () and load_acquire (ptr_to_ref s.header).refcount == 1
+    s.header != null () and load_acquire (trust_me do ptr_to_ref s.header).refcount == 1
 
 /// Lengthen `s` by `extra` uninitialized characters which only the returned string can access.
 ///
 /// Unsafe: Each new character must be written through `characters` before the string is read or shared.
 #pub
-extend_uninitialized (var s: String) (extra: Usz): String =
+extend_uninitialized (s: String) (extra: Usz): String can Unsafe =
+    extend_by s extra
+
+/// Lengthen `s` by `extra` characters which the caller in this module must write
+extend_by (var s: String) (extra: Usz): String =
     extra = U32 extra
     length = s.len + extra
     if s.header == null () then
         return copy_with_capacity s (Usz length) length
 
-    header = ptr_to_ref s.header
+    header = trust_me do ptr_to_ref s.header
     start = U32 (Usz s.characters - Usz (header_characters s.header))
     end = start + s.len
     has_room = extra <= header.cap - end
@@ -119,7 +123,7 @@ extend_uninitialized (var s: String) (extra: Usz): String =
             capacity = grown_capacity header.cap length
             s.header := realloc s.header (allocation_size capacity)
             s.characters := header_characters s.header
-            moved = ptr_to_ref s.header
+            moved = trust_me do ptr_to_ref s.header
             moved.cap := usable_capacity capacity
             store_relaxed moved.written length
             s.len := length
@@ -167,7 +171,7 @@ utf8d: Array 400 U8 = [
 /// True if the 8 bytes starting at `p` are all ASCII. `p` need not be aligned.
 is_ascii_word (p: Ptr U8): Bool =
     var word = 0u64
-    word_ptr: Ptr U64 = transmute (mut word)
+    word_ptr: Ptr U64 = trust_me do transmute (mut word)
     // memcpy avoids an align 8 load when dereferencing
     memcpy word_ptr p 8
     band word 0x8080808080808080 == 0
@@ -176,7 +180,7 @@ is_ascii_word (p: Ptr U8): Bool =
 ///
 /// This is based on the https://bjoern.hoehrmann.de/utf-8/decoder/dfa algorithm
 #pub
-is_valid_utf8_bytes (data: Ptr U8) (len: Usz): Bool =
+is_valid_utf8_bytes (data: Ptr U8) (len: Usz): Bool can Unsafe =
     accept, reject = 0, 1
     var state = accept
 
@@ -212,7 +216,7 @@ is_valid_utf8_bytes (data: Ptr U8) (len: Usz): Bool =
 /// This is based on the https://bjoern.hoehrmann.de/utf-8/decoder/dfa algorithm
 #pub
 is_valid_utf8 (s: ref String): Bool =
-    is_valid_utf8_bytes (transmute s.characters) (len s)
+    trust_me do is_valid_utf8_bytes (transmute s.characters) (len s)
 
 #pub
 impl eq_string: Eq String pure with
@@ -221,7 +225,7 @@ impl eq_string: Eq String pure with
             memcmp l.characters r.characters (len l) == 0
 
 #pub
-reverse (var s: String): String =
+reverse (var s: String): String = trust_me do
     // String literals have a null header pointer and read-only characters, so we must
     // copy them. Only attempt the in-place reverse when the buffer is heap
     // owned and uniquely referenced.
@@ -251,7 +255,7 @@ split (s: String) (c: Char) = move fn () can Emit String ->
     var subend = 0
     var substart = 0
     while subend < len s do
-        ch: Char = s.characters.[subend]
+        ch = trust_me do s.characters.[subend].*
         if ch == c then
             emit (clone s |> substr substart subend)
             substart := subend + 1
@@ -267,7 +271,7 @@ split_str (s: String) (separator: String) = move fn () can Emit String ->
     var i = 0usz
 
     while separator_len != 0 and i + separator_len <= len do
-        if memcmp (offset_bytes s.characters i) separator.characters separator_len == 0 then
+        if memcmp (trust_me do offset_bytes s.characters i) separator.characters separator_len == 0 then
             emit (clone s |> substr start i)
             i += separator_len
             start := i
@@ -295,7 +299,7 @@ substr (var s: String) (begin: Usz) (end: Usz): String =
     if end > len s or begin >= len s then
         return ""
 
-    buf = offset_bytes s.characters begin
+    buf = trust_me do offset_bytes s.characters begin
     len = U32 end - U32 begin
     substring = String buf s.header len
     forget s
@@ -307,25 +311,25 @@ substr (var s: String) (begin: Usz) (end: Usz): String =
 #pub
 string_of (stream: s) {Stream s Char e}: String can Fail, e =
     string = foldl stream "" push
-    fail_if (not is_valid_utf8_bytes (transmute string.characters) (len string))
+    fail_if (not is_valid_utf8 string)
     string
 
 #pub
-from_utf8 (v: Vec Char): String can Fail =
+from_utf8 (v: Vec Char): String can Fail = trust_me do
     fail_if (not is_valid_utf8_bytes (transmute v.data) (Vec.len v))
     from_utf8_unchecked v
 
 #pub
-from_bytes (v: Vec U8): String can Fail =
+from_bytes (v: Vec U8): String can Fail = trust_me do
     fail_if (not is_valid_utf8_bytes v.data (Vec.len v))
     from_bytes_unchecked v
 
 #pub
-from_utf8_unchecked (v: Vec Char): String =
+from_utf8_unchecked (v: Vec Char): String can Unsafe =
     copy_from v.data (Vec.len v)
 
 #pub
-from_bytes_unchecked (v: Vec U8): String =
+from_bytes_unchecked (v: Vec U8): String can Unsafe =
     copy_from (transmute v.data) (Vec.len v)
 
 /// Join each string from the stream into one string.
@@ -340,7 +344,7 @@ join (stream: s) {Stream s String e}: String can e =
 #pub
 bytes (s: String) = move fn () can Emit U8 ->
     for i in 0 .. len s do
-        emit (byte_at_unchecked s i)
+        emit (trust_me do byte_at_unchecked s i)
 
 /// Emits each character in this string
 #pub
@@ -349,7 +353,7 @@ chars (s: String) =
 
 /// Accesses the byte at the `i` index of this string. This is an unchecked version of `byte_at` and should be avoided unless you can verify that `i` does not go out of bounds. This can cause UB if the invariant was not followed.
 #pub
-byte_at_unchecked (s: ref String) (i: Usz): U8 =
+byte_at_unchecked (s: ref String) (i: Usz): U8 can Unsafe =
     U8 s.characters.[i].*
 
 /// Accesses the byte at the `i` index of this string. Panics if `i` is out of bounds. `byte_at_unchecked` is the unchecked version of this function
@@ -358,7 +362,7 @@ byte_at (s: ref String) (i: Usz): U8 can Panic =
     if len s <= i then
         panic ("index out of bounds for array: ${i}")
 
-    byte_at_unchecked s i
+    trust_me do byte_at_unchecked s i
 
 /// Accesses the character at the `i` index of this string. This is an unchecked version of `char_at` and should be avoided unless you can verify that `i` does not go out of bounds. This can cause UB if the invariant was not followed.
 #pub
@@ -368,9 +372,13 @@ char_at (s: ref String) (i: Usz): Char can Panic =
 
 /// Accesses the character at the `i` index of this string. Panics if `i` is out of bounds. `char_at_unchecked` is the unchecked version of this function
 #pub
-char_at_unchecked (s: ref String) (i: Usz): Char =
+char_at_unchecked (s: ref String) (i: Usz): Char can Unsafe =
     b = byte_at_unchecked s i
     Char b
+
+/// The character at index `i`, which the caller has checked is in bounds
+trusted_char_at (s: ref String) (i: Usz): Char =
+    trust_me do char_at_unchecked s i
 
 /// Replaces every `target` inside of the string provided with the replacement and returns a new string.
 ///
@@ -399,7 +407,7 @@ hex (n: U64): String =
     power_of_two_radix_string n 4
 
 /// Format `n` in base `2^bits`, for bases up to 16
-power_of_two_radix_string (var n: U64) (bits: U64): String =
+power_of_two_radix_string (var n: U64) (bits: U64): String = trust_me do
     var length = 1usz
     var rest = shr n bits
     while rest != 0 do
@@ -429,7 +437,7 @@ ends_with (s: ref String) (suffix: ref String): Bool =
     if len suffix > len s then false
     else
         skip = len s - len suffix
-        memcmp (offset_bytes s.characters skip) suffix.characters (len suffix) == 0
+        memcmp (trust_me do offset_bytes s.characters skip) suffix.characters (len suffix) == 0
 
 /// True if `needle` appears anywhere in `s`. O(n*m) naive scan.
 #pub
@@ -438,7 +446,7 @@ contains (s: ref String) (needle: ref String): Bool =
 
 /// Returns the index of the first letter that matches the first letter of `needle` if `needle` appears anywhere in `s`. O(n*m) naive scan.
 #pub
-index_of (s: ref String) (needle: ref String): Maybe Usz =
+index_of (s: ref String) (needle: ref String): Maybe Usz = trust_me do
     if len needle == 0 then return Some 0
     if len needle > len s then return None
     
@@ -462,7 +470,7 @@ index_of (s: ref String) (needle: ref String): Maybe Usz =
 trim_start (s: String): String =
     len = len s
     for i in 0 .. len do
-        c: Char = s.characters.[i]
+        c = trust_me do s.characters.[i].*
         if not is_whitespace c then
             return substr s i len
     ""
@@ -473,7 +481,7 @@ trim_end (s: String): String =
     len = len s
     var i = len
     while i > 0 do
-        c: Char = s.characters.[i - 1]
+        c = trust_me do s.characters.[i - 1].*
         if not is_whitespace c then
             return substr s 0 i
         i -= 1
@@ -535,7 +543,7 @@ parse_signed_int (s: String) {n: Num t} {CheckedNum t} {Cast I32 t e} {Copy t}: 
     var i = 0usz
     var negative = false
 
-    first: Char = s.characters.[0]
+    first = trusted_char_at s 0
     if first == '-' then
         negative := true
         i += 1
@@ -548,7 +556,7 @@ parse_signed_int (s: String) {n: Num t} {CheckedNum t} {Cast I32 t e} {Copy t}: 
     var result = n.zero
 
     while i < len do
-        digit: t = match to_digit s.characters.[i]
+        digit: t = match to_digit (trusted_char_at s i)
         | Some d -> cast (I32 d)
         | None -> fail ()
 
@@ -587,7 +595,7 @@ parse_f64 (s: String): F64 can Fail =
     var i = 0usz
     var negative = false
 
-    first: Char = s.characters.[0]
+    first = trusted_char_at s 0
     if first == '-' then
         negative := true
         i += 1
@@ -597,20 +605,20 @@ parse_f64 (s: String): F64 can Fail =
     var value: F64 = 0.0
     var found_digit = false
 
-    while i < len and s.characters.[i] >= '0' and s.characters.[i] <= '9' do
-        computation = U8 s.characters.[i].* - U8 '0'
+    while i < len and trusted_char_at s i >= '0' and trusted_char_at s i <= '9' do
+        computation = U8 (trusted_char_at s i) - U8 '0'
         value := value * 10.0 + F64 computation
         found_digit := true
         i += 1
 
-    if i < len and U8 s.characters.[i].* == U8 '.' then
+    if i < len and U8 (trusted_char_at s i) == U8 '.' then
         i += 1
     
         var fraction: U64 = 0
         var fractional_digits: Usz = 0
     
-        while i < len and s.characters.[i] >= '0' and s.characters.[i] <= '9' do
-            fraction := fraction * 10 + U64 (U8 s.characters.[i].* - U8 '0')
+        while i < len and trusted_char_at s i >= '0' and trusted_char_at s i <= '9' do
+            fraction := fraction * 10 + U64 (U8 (trusted_char_at s i) - U8 '0')
             fractional_digits += 1
     
             found_digit := true
@@ -626,15 +634,15 @@ parse_f64 (s: String): F64 can Fail =
 
     fail_if (not found_digit)
 
-    if i < len and (s.characters.[i] == 'e' or s.characters.[i] == 'E') then
+    if i < len and (trusted_char_at s i == 'e' or trusted_char_at s i == 'E') then
         i += 1
 
         var exponent_negative: Bool = false
 
-        if i < len and s.characters.[i] == '-' then
+        if i < len and trusted_char_at s i == '-' then
             exponent_negative := true
             i += 1
-        else if i < len and s.characters.[i] == '+' then
+        else if i < len and trusted_char_at s i == '+' then
             i += 1
 
         fail_if (i >= len)
@@ -642,8 +650,8 @@ parse_f64 (s: String): F64 can Fail =
         var exponent: Usz = 0
         var found_exponent_digit: Bool = false
 
-        while i < len and s.characters.[i] >= '0' and s.characters.[i] <= '9' do
-            digit = Usz (U8 s.characters.[i].* - U8 '0')
+        while i < len and trusted_char_at s i >= '0' and trusted_char_at s i <= '9' do
+            digit = Usz (U8 (trusted_char_at s i) - U8 '0')
         
             if exponent < 400 then
                 exponent := min 400 (exponent * 10 + digit)
@@ -674,7 +682,7 @@ parse_unsigned_int (s: String) {n: Num t} {CheckedNum t} {Cast U8 t e} {Copy t}:
 
     var i = 0usz
 
-    first: Char = s.characters.[0]
+    first = trusted_char_at s 0
     fail_if (first == '-')
     if first == '+' then i += 1
 
@@ -684,7 +692,7 @@ parse_unsigned_int (s: String) {n: Num t} {CheckedNum t} {Cast U8 t e} {Copy t}:
     var result = n.zero
 
     while i < len do
-        digit: t = match to_digit s.characters.[i]
+        digit: t = match to_digit (trusted_char_at s i)
         | Some d -> cast d
         | None -> fail ()
 
@@ -746,7 +754,7 @@ impl try_cast_string_f64: TryCast String F64 pure with
 ///
 /// Fails if the C string contains invalid UTF-8.
 #pub
-from_c_string (cstr: C.String): String can Fail =
+from_c_string (cstr: C.String): String can Unsafe, Fail =
     len = strlen cstr
     fail_if <| not is_valid_utf8_bytes (transmute cstr.ptr) len
 
@@ -757,13 +765,13 @@ from_c_string (cstr: C.String): String can Fail =
 /// Unsafe: It is up to callers to ensure the C string is not freed while this String is still used.
 /// Unsafe: The input C string is not checked for utf-8 compliance
 #pub
-c_string_view (cstr: C.String): String =
+c_string_view (cstr: C.String): String can Unsafe =
     String with characters = cstr.ptr, header = null (), len = U32 (strlen cstr)
 
 /// Returns the given string with each ASCII letter converted to lowercase.
 /// The original string is never mutated.
 #pub
-to_ascii_lowercase (s: ref String): String =
+to_ascii_lowercase (s: ref String): String = trust_me do
     len = len s
     all_lower = all (chars (clone s)) fn c -> c < 'A' or c > 'Z'
     if all_lower then return clone s
@@ -776,7 +784,7 @@ to_ascii_lowercase (s: ref String): String =
 /// Returns the given string with each ASCII letter converted to uppercase.
 /// The original string is never mutated.
 #pub
-to_ascii_uppercase (s: ref String): String =
+to_ascii_uppercase (s: ref String): String = trust_me do
     len = len s
     all_upper = all (chars (clone s)) fn c -> c < 'a' or c > 'z'
     if all_upper then return clone s
@@ -801,21 +809,21 @@ impl append_string: Append String with
         if len s2 == 0 then return s1
 
         prefix_length = len s1
-        result = extend_uninitialized s1 (len s2)
-        memcpy (offset_bytes result.characters prefix_length) s2.characters (len s2)
+        result = extend_by s1 (len s2)
+        memcpy (trust_me do offset_bytes result.characters prefix_length) s2.characters (len s2)
         result
 
 #pub
 impl clone_string: Clone String with
     clone (s: ref String) =
         if s.header != null () then
-            _ = fetch_add_relaxed (ptr_to_ref s.header).refcount 1
-        deref s
+            _ = fetch_add_relaxed (trust_me do ptr_to_ref s.header).refcount 1
+        trust_me do deref s
 
 #pub
 impl drop_string: Drop String pure with
     drop (s: String) =
         if s.header != null () then
             // Checking for uniqueness first avoids an atomic read-modify-write
-            if is_unique s or fetch_sub_acq_rel (ptr_to_ref s.header).refcount 1 == 1 then
+            if is_unique s or fetch_sub_acq_rel (trust_me do ptr_to_ref s.header).refcount 1 == 1 then
                 free s.header

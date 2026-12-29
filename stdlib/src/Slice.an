@@ -12,11 +12,12 @@ type Slice 'a t =
 type MutSlice 'a t = Slice (mut 'a) t
 
 #pub
-from_parts (data: Ptr t) (len: Usz): Slice 'a t =
+from_parts (data: Ptr t) (len: Usz): Slice 'a t can Unsafe =
     Slice (transmute data) len
 
 #pub
 slice_range (s: Slice 'a t) (start: Usz) (end: Usz): Slice 'a t can Panic =
+    trust_me do
     if start > end or end > s.len then
         panic "Slice range out of bounds"
     data: Ptr t = transmute s.data
@@ -32,14 +33,14 @@ slice_until (s: Slice 'a t) (end: Usz): Slice 'a t can Panic =
 
 #pub
 impl copy_slice: Copy (Slice 'a t) with
-    (.*) = deref
+    (.*) x = trust_me do deref x
 
 #pub
 impl extract_slice: Extract (Slice 'a t) Usz (ref 'a t) Panic with
     (.[]) s i =
         if i >= s.len then
             panic "Slice index out of bounds"
-        get_unchecked s i
+        trust_me do get_unchecked s i
 
 #pub
 impl extract_ref_slice: Extract (ref 'r Slice 'a t) Usz (ref 'a t) Panic with
@@ -55,7 +56,7 @@ impl insert_slice {Drop t e}: Insert (MutSlice 'a t) Usz t (Panic & Mutate 'a & 
 impl stream_slice: Stream (Slice 'a t) (ref 'a t) pure with
     stream s =
         for i in 0 .. s.len do
-            emit (get_unchecked s i)
+            emit (trust_me do get_unchecked s i)
 
 #pub
 impl print_slice {Display t e}: Display (Slice 'a t) e with
@@ -63,12 +64,12 @@ impl print_slice {Display t e}: Display (Slice 'a t) e with
         print "["
         for i in 0 .. s.len do
             if i != 0 then print ", "
-            print (get_unchecked s.* i)
+            print (trust_me do get_unchecked s.* i)
         print "]"
 
 #pub
 impl cmp_slice {Cmp t}: Cmp (Slice 'a t) with
-    (<) l r =
+    (<) l r = trust_me do
         n = if l.len < r.len then l.len else r.len
         for i in 0 .. n do
             a = get_unchecked l.* i
@@ -85,12 +86,12 @@ len (s: Slice 'a t): Usz = s.len
 #pub
 get (s: Slice 'a t) (i: Usz): ref 'a t can Fail =
     if i < s.len
-    then get_unchecked s i
+    then trust_me do get_unchecked s i
     else fail ()
 
 /// A reference to the element at the given 0-based index.
 /// Unsafe: Does not perform any bounds checking!
 #pub
-get_unchecked (s: Slice 'a t) (i: Usz): ref 'a t =
+get_unchecked (s: Slice 'a t) (i: Usz): ref 'a t can Unsafe =
     data: Ptr t = transmute s.data
     transmute (offset data i)

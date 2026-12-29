@@ -12,11 +12,11 @@ impl cast_same: Cast a a pure with
 
 #pub
 impl cast_ptr_usz: Cast (Ptr a) Usz pure with
-    cast ptr = transmute ptr
+    cast ptr = trust_me do transmute ptr
 
 #pub
 impl cast_usz_ptr: Cast Usz (Ptr a) pure with
-    cast address = transmute address
+    cast address = trust_me do transmute address
 
 // Begin wall of casts
 // TODO: Perhaps we should only expose infallible casts, forcing users to explicitly truncate otherwise
@@ -206,7 +206,7 @@ impl cast_f32_f64: Cast F32 F64 pure with cast x = intrinsic "FloatPromote" x
 
 // x -> Char casts
 #pub
-impl cast_i8_char:  Cast I8  Char pure with cast = transmute
+impl cast_i8_char:  Cast I8  Char pure with cast x = trust_me do transmute x
 #pub
 impl cast_i16_char: Cast I16 Char pure with cast x = intrinsic "Truncate" x
 #pub
@@ -217,7 +217,7 @@ impl cast_i64_char: Cast I64 Char pure with cast x = intrinsic "Truncate" x
 impl cast_isz_char: Cast Isz Char pure with cast x = intrinsic "Truncate" x
 
 #pub
-impl cast_u8_char:  Cast U8  Char pure with cast = transmute
+impl cast_u8_char:  Cast U8  Char pure with cast x = trust_me do transmute x
 #pub
 impl cast_u16_char: Cast U16 Char pure with cast x = intrinsic "Truncate" x
 #pub
@@ -232,7 +232,7 @@ impl cast_usz_char: Cast Usz Char pure with cast x = intrinsic "Truncate" x
 impl cast_i32_usz: Cast I32 Usz pure with
     cast x =
         // TODO: Review. Does this match C?
-        transmute (cast x : Isz)
+        trust_me do transmute (cast x : Isz)
 
 #pub
 impl cast_usz_i64: Cast Usz I64 pure with cast x = intrinsic "ZeroExtend" x
@@ -258,7 +258,7 @@ count_digits (x: U64): Usz =
         else recur (x / 10) (sum + 1)
 
 /// Format `magnitude` in decimal, prefixed with `-` when `negative`
-decimal_string (var magnitude: U64) (negative: Bool): String =
+decimal_string (var magnitude: U64) (negative: Bool): String = trust_me do
     sign_length = if negative then 1 else 0
     len = count_digits magnitude + sign_length
     var string = String.uninitialized len
@@ -277,7 +277,7 @@ decimal_string (var magnitude: U64) (negative: Bool): String =
 
 unsigned_to_string (x: U64): String = decimal_string x false
 
-signed_to_string (x: I64): String =
+signed_to_string (x: I64): String = trust_me do
     // Negating the minimum I64 overflows, so offset by one before negating
     if x < 0 then decimal_string (transmute (0 - (x + 1)) + 1) true
     else decimal_string (transmute x) false
@@ -305,7 +305,7 @@ impl cast_isz_string: Cast Isz String pure with cast x = signed_to_string (I64 x
 
 #pub
 impl cast_char_string: Cast Char String pure with
-    cast c =
+    cast c = trust_me do
         var string = String.uninitialized 1
         string.characters.[0] := c
         string
@@ -343,10 +343,10 @@ impl try_cast_from_cast {Cast a b e}: TryCast a b e with
 impl try_cast_i64_u64: TryCast I64 U64 pure with
     try_cast (x: I64) =
         fail_if (x < 0)
-        transmute x
+        trust_me do transmute x
 
 #pub
 impl try_cast_u64: TryCast U64 I64 pure with
     try_cast (x: U64) =
         fail_if (x > 9_223_372_036_854_775_807)
-        transmute x
+        trust_me do transmute x

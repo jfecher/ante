@@ -2,30 +2,30 @@
 type Type t = | MkType
 
 #pub
-impl copy_type: Copy (Type t) with (.*) = deref
+impl copy_type: Copy (Type t) with (.*) x = trust_me do deref x
 
 #pub
 size_of (v: Type t): Usz = intrinsic "SizeOf" v
 
 #pub
-offset (ptr: Ptr t) (index: Usz): Ptr t =
+offset (ptr: Ptr t) (index: Usz): Ptr t can Unsafe =
     intrinsic "PointerOffset" ptr (index * size_of (MkType: Type t))
 
 #pub
-offset_bytes (ptr: Ptr t) (index: Usz): Ptr t =
+offset_bytes (ptr: Ptr t) (index: Usz): Ptr t can Unsafe =
     intrinsic "PointerOffset" ptr index
 
 #pub
 offset_negative (ptr: Ptr t) (index: Usz): Ptr t =
     addr = Usz ptr
-    transmute (addr - index)
+    trust_me do transmute (addr - index)
 
 #pub
-deref_ptr (p: Ptr t): t =
+deref_ptr (p: Ptr t): t can Unsafe =
     deref (transmute p)
 
 #pub
-ptr_store (p: Ptr a) (value: a): Unit =
+ptr_store (p: Ptr a) (value: a): Unit can Unsafe =
     intrinsic "Write" p value
 
 /// Store `value` in `slot`, returning the previous value in the slot.
@@ -34,29 +34,30 @@ ptr_store (p: Ptr a) (value: a): Unit =
 /// value in the reference instead of dropping it.
 #pub
 replace (slot: mut t) (value: t): t =
+    trust_me do
     old = deref slot
     ptr_store (ref_to_ptr slot) value
     old
 
 #pub
-array_insert (p: Ptr a) (index: Usz) (value: a): Unit =
+array_insert (p: Ptr a) (index: Usz) (value: a): Unit can Unsafe =
     offset p index |> ptr_store value
 
 #pub
-ptr_to_ref: fn (Ptr a) -> ref a = transmute
+ptr_to_ref (p: Ptr a): ref a can Unsafe = transmute p
 #pub
-ref_to_ptr: fn (ref a) -> Ptr a = transmute
+ref_to_ptr (r: ref a): Ptr a = trust_me do transmute r
 
 #pub
-null (): Ptr a = transmute 0usz
+null (): Ptr a = trust_me do transmute 0usz
 
 #pub
-dangling (): Ptr a = transmute 1usz
+dangling (): Ptr a = trust_me do transmute 1usz
 
 #pub
 forget (x: a): Unit =
     intrinsic "Forget" x
 
 #pub
-transmute (x: a): b =
+transmute (x: a): b can Unsafe =
     intrinsic "Transmute" x

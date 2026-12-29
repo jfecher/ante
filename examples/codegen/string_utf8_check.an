@@ -7,11 +7,11 @@ main () =
     assert <| is_valid_utf8 "السلام عليكم يا بشر وهلا يا أيها الزرع الجميل"
     assert <| is_valid_utf8 ""
 
-    invalid = String.uninitialized 3
-    data = transmute invalid.characters : Ptr U8
-    array_insert data 0 0xff
-    array_insert data 1 0xfe
-    array_insert data 2 0x80
+    invalid = trust_me do String.uninitialized 3
+    data = trust_me do transmute invalid.characters : Ptr U8
+    trust_me do array_insert data 0 0xff
+    trust_me do array_insert data 1 0xfe
+    trust_me do array_insert data 2 0x80
 
     assert <| not is_valid_utf8 invalid
 

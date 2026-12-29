@@ -62,7 +62,7 @@ push (v: mut Vec t) (elem: t): Unit can Panic, Mutate 'v =
     if v.len >= v.cap then
         reserve v (if v.cap == 0 then 1 else v.cap)
 
-    v.data.[v.len] := elem
+    trust_me do v.data.[v.len] := elem
     v.len += 1
 
 /// Removes the last element of this vector and returns it.
@@ -72,26 +72,26 @@ pop (v: mut Vec t): Maybe t can Mutate 'v =
     if is_empty v then None
     else
         v.len -= 1
-        Some <| deref v.data.[len v]
+        Some <| trust_me do deref v.data.[len v]
 
 /// Retrieves a reference to the element at the given 0-based index.
 /// Fails if the index is out of bounds
 #pub
 get (v: ref Vec t) (i: Usz): ref! t can Fail =
     if i < v.len
-    then get_unchecked v i
+    then trust_me do get_unchecked v i
     else fail ()
 
 /// An unsafe function to retrieve an element at the given index
 /// without checking if the index is inbounds
 #pub
-get_unchecked (v: ref Vec t) (i: Usz): ref! t =
+get_unchecked (v: ref Vec t) (i: Usz): ref! t can Unsafe =
     offset v.data i |> ptr_to_ref
 
 /// Remove the element at the given index and return it.
 /// will Fail if the index is out of bounds.
 #pub
-remove_index (v: mut Vec t) (idx: Usz): t can Fail, Mutate 'v =
+remove_index (v: mut Vec t) (idx: Usz): t can Fail, Mutate 'v = trust_me do
     if idx >= 0 and idx < v.len then
         item = get_unchecked v idx |> deref
         for i in idx .. v.len - 1 do
@@ -107,7 +107,7 @@ remove_index (v: mut Vec t) (idx: Usz): t can Fail, Mutate 'v =
 #pub
 remove_first (v: mut Vec t) (elem: t) {Eq t e} {Copy t}: Maybe Usz can Panic, e, Mutate 'v =
     for i in 0 .. v.len do
-        if elem == v.data.[i] then
+        if (trust_me do elem == v.data.[i]) then
             _ = remove_index v i ~> panic_on_fail
             return Some i
     None
@@ -116,7 +116,7 @@ remove_first (v: mut Vec t) (elem: t) {Eq t e} {Copy t}: Maybe Usz can Panic, e,
 /// Expects the indices to be in sorted order.
 /// Will Fail if any index is out of bounds.
 #pub
-remove_indices (v: mut Vec t) (idxs: Vec Usz): Unit can Fail, Mutate 'v =
+remove_indices (v: mut Vec t) (idxs: Vec Usz): Unit can Fail, Mutate 'v = trust_me do
     var moved = 0usz
     for i in 0 .. idxs.len do
         cur = idxs.data.[i]
@@ -144,7 +144,7 @@ remove_indices (v: mut Vec t) (idxs: Vec Usz): Unit can Fail, Mutate 'v =
 remove_all (v: mut Vec t) (elem: t) {Eq t e} {Copy t}: Usz can Panic, e, Mutate 'v =
     var idxs = empty ()
     for i in 0 .. v.len do
-        if elem == v.data.[i] then
+        if (trust_me do elem == v.data.[i]) then
             push idxs i
 
     count = idxs.len
@@ -160,6 +160,7 @@ remove_all (v: mut Vec t) (elem: t) {Eq t e} {Copy t}: Usz can Panic, e, Mutate 
 swap_remove (v: mut Vec t) (idx: Usz): t can Fail, Mutate 'v =
     if idx >= v.len then fail ()
     v.len -= 1
+    trust_me do
     item = deref v.data.[idx]
     if idx != v.len then
         v.data.[idx] := deref v.data.[v.len]
@@ -167,7 +168,7 @@ swap_remove (v: mut Vec t) (idx: Usz): t can Fail, Mutate 'v =
 
 /// Reverse the elements of this vector in place.
 #pub
-reverse (v: mut Vec t): Unit can Mutate 'v! =
+reverse (v: mut Vec t): Unit can Mutate 'v! = trust_me do
     if v.len < 2 then return ()
     half = v.len / 2
     for i in 0 .. half do
@@ -178,7 +179,7 @@ reverse (v: mut Vec t): Unit can Mutate 'v! =
 
 /// Swap the elements at indices `i` and `j`. Fails if either index is out of bounds.
 #pub
-swap (v: mut Vec t) (i: Usz) (j: Usz): Unit can Fail, Mutate 'v! =
+swap (v: mut Vec t) (i: Usz) (j: Usz): Unit can Fail, Mutate 'v! = trust_me do
     if i >= v.len or j >= v.len then fail ()
     if i == j then return ()
     tmp = deref v.data.[i]
@@ -188,7 +189,7 @@ swap (v: mut Vec t) (i: Usz) (j: Usz): Unit can Fail, Mutate 'v! =
 /// Insert `elem` at `idx`, shifting elements at `[idx, len)` one position right.
 /// Fails if `idx > len`.
 #pub
-insert (v: mut Vec t) (idx: Usz) (elem: t): Unit can Fail, Panic, Mutate 'v =
+insert (v: mut Vec t) (idx: Usz) (elem: t): Unit can Fail, Panic, Mutate 'v = trust_me do
     if idx > v.len then fail ()
     if v.len >= v.cap then
         reserve v (if v.cap == 0 then 1 else v.cap)
@@ -201,7 +202,7 @@ insert (v: mut Vec t) (idx: Usz) (elem: t): Unit can Fail, Panic, Mutate 'v =
 
 /// Remove consecutive runs of equal elements, keeping only the first of each run.
 #pub
-dedup (v: mut Vec t) {Eq t e} {Copy t}: Unit can e, Mutate 'v =
+dedup (v: mut Vec t) {Eq t e} {Copy t}: Unit can e, Mutate 'v = trust_me do
     if v.len < 2 then return ()
     var write = 1
     for i in 1 .. v.len do
@@ -217,7 +218,7 @@ dedup (v: mut Vec t) {Eq t e} {Copy t}: Unit can e, Mutate 'v =
 truncate (v: mut Vec t) (new_len: Usz) {Drop t e}: Unit can e, Mutate 'v =
     if new_len >= v.len then return ()
     for i in new_len .. v.len do
-        deref v.data.[i] |> drop
+        drop (trust_me do deref v.data.[i])
     v.len := new_len
 
 /// Remove and drop every element.
@@ -226,7 +227,7 @@ truncate (v: mut Vec t) (new_len: Usz) {Drop t e}: Unit can e, Mutate 'v =
 clear (v: mut Vec t) {Drop t e}: Unit can e, Mutate 'v =
     truncate v 0
 
-insertion_sort (var data: Ptr t) (start: Usz) (end: Usz) (cmp: ref (fn (ref t) (ref t) [env] -> Bool can e)): Unit can e =
+insertion_sort (var data: Ptr t) (start: Usz) (end: Usz) (cmp: ref (fn (ref t) (ref t) [env] -> Bool can e)): Unit can e = trust_me do
     for i in (start + 1) .. end do
         elem = deref data.[i]
         var j = i
@@ -235,7 +236,7 @@ insertion_sort (var data: Ptr t) (start: Usz) (end: Usz) (cmp: ref (fn (ref t) (
             j -= 1
         data.[j] := elem
 
-merge_runs (src: Ptr t) (var dst: Ptr t) (lo: Usz) (mid: Usz) (hi: Usz) (cmp: ref (fn (ref t) (ref t) [env] -> Bool can e)): Unit can e =
+merge_runs (src: Ptr t) (var dst: Ptr t) (lo: Usz) (mid: Usz) (hi: Usz) (cmp: ref (fn (ref t) (ref t) [env] -> Bool can e)): Unit can e = trust_me do
     elem_size = size_of (MkType: Type t)
     var left = lo
     var right = mid
@@ -294,7 +295,7 @@ sort (v: mut Vec t) {Cmp t}: Unit can Mutate 'v! =
 
 #pub
 slice (v: ref 'v Vec t): Slice 'v! t =
-    Slice.from_parts v.data v.len
+    trust_me do Slice.from_parts v.data v.len
 
 #pub
 slice_range (v: ref 'v Vec t) (start: Usz) (end: Usz): Slice 'v! t can Panic =
@@ -312,7 +313,7 @@ slice_until (v: ref 'v Vec t) (end: Usz): Slice 'v! t can Panic =
 windows (v: ref 'v Vec t) (n: Usz) = move fn () can Emit (Slice 'v! t) ->
     if n != 0 and n <= v.len then
         for i in 0 .. v.len - n + 1 do
-            emit (Slice.from_parts (offset v.data i) n)
+            emit (trust_me do Slice.from_parts (offset v.data i) n)
 
 #pub
 chunks (v: ref 'v Vec t) (n: Usz) = move fn () can Emit (Slice 'v! t) ->
@@ -320,11 +321,11 @@ chunks (v: ref 'v Vec t) (n: Usz) = move fn () can Emit (Slice 'v! t) ->
         var start = 0usz
         while start < v.len do
             len = if v.len - start < n then v.len - start else n
-            emit (Slice.from_parts (offset v.data start) len)
+            emit (trust_me do Slice.from_parts (offset v.data start) len)
             start += len
 
 #pub
-permutations (v: ref 'v Vec t) = move fn () can Emit (Slice 'v! t) ->
+permutations (v: ref 'v Vec t) = move fn () can Emit (Slice 'v! t) -> trust_me do
     n = v.len
     elem_size = size_of (MkType: Type t)
     var buffer: Ptr t = allocate n
@@ -357,7 +358,7 @@ impl print_vec {p: Display t e}: Display (Vec t) e with
 
         for i in 0 .. v.len do
             if i != 0 then print ", "
-            print (get_unchecked v i)
+            print (trust_me do get_unchecked v i)
 
         print "]"
 
@@ -366,7 +367,7 @@ impl extract_vec: Extract (ref 'v Vec t) Usz (ref 'v! t) Panic with
     (.[]) v i =
         if i >= len v then
             panic "Vec index out of bounds"
-        get_unchecked v i
+        trust_me do get_unchecked v i
 
 /// Note that this impl is different from `insert`.
 /// insert will insert into a slot, moving the previous element and each
@@ -382,7 +383,7 @@ impl insert_vec {Drop t e}: Insert (mut 'v Vec t) Usz t (Panic & Mutate 'v! & e)
 impl stream_vec: Stream (Vec a) a pure with
     stream vec =
         for i in 0 .. vec.len do
-            emit (deref (get_unchecked vec i))
+            emit (trust_me do deref (get_unchecked vec i))
 
         // Every element was moved out, so only the buffer is left to free
         if vec.cap != 0 then
@@ -393,7 +394,7 @@ impl stream_vec: Stream (Vec a) a pure with
 impl stream_ref_vec: Stream (ref 'v Vec a) (ref 'v! a) pure with
     stream vec =
         for i in 0 .. vec.len do
-            emit (get_unchecked vec i)
+            emit (trust_me do get_unchecked vec i)
 
 #pub
 impl clone_vec {Clone t}: Clone (Vec t) with
@@ -403,7 +404,7 @@ impl clone_vec {Clone t}: Clone (Vec t) with
 
         var data: Ptr t = allocate v.len
         for i in 0 .. v.len do
-            data.[i] := clone (get_unchecked v i)
+            trust_me do data.[i] := clone (get_unchecked v i)
         Vec data v.len v.len
 
 #pub
@@ -411,7 +412,7 @@ impl drop_vec {Drop t e}: Drop (Vec t) e with
     drop (v: Vec t) =
         if v.cap != 0 then
             for i in 0 .. v.len do
-                deref v.data.[i] |> drop
+                drop (trust_me do deref v.data.[i])
             deallocate v.data
 
 #pub
@@ -421,13 +422,13 @@ impl eq_vec {Eq t e}: Eq (Vec t) e with
             return false
 
         for i in 0 .. l.len do
-            if l.data.[i] != r.data.[i] then
+            if (trust_me do l.data.[i] != r.data.[i]) then
                 return false
         true
 
 #pub
 impl cmp_vec {Cmp t}: Cmp (Vec t) with
-    (<) l r =
+    (<) l r = trust_me do
         n = if l.len < r.len then l.len else r.len
         for i in 0 .. n do
             a = get_unchecked l i

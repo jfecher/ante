@@ -1,7 +1,7 @@
 import Std.Collections.Vec
 
 get (v: ref 'v Vec t) (i: Usz): ref 'v! t =
-    transmute (offset v.data i)
+    trust_me do transmute (offset v.data i)
 
 get_nested (v: ref 'v Vec (Vec t)) (i: Usz): ref 'v!! t =
     get (get v i) 0

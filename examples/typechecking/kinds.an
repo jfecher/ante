@@ -36,7 +36,7 @@ type Pair (a: type) (b: type) =
 
 // Use-site inference: `n` and `t` get their kinds from `Array n t`
 get_first (arr: ref Array n t): ref t =
-    array_get_unchecked arr 0
+    trust_me do array_get_unchecked arr 0
 
 // Explicit `forall` overrides inference for an annotated signature
 take_len: forall (n: U32) t. fn (ref Array n t) -> Usz =
@@ -86,7 +86,7 @@ type Mismatch (n: type) =
 //     snd: b
 // 
 // (get_first: fn (ref 'arr (Array n t)) -> ref 'arr t is pure) (arr: ref 'arr (Array n t)): ref t =
-//     (array_get_unchecked: fn (ref 'arr (Array n t)) Usz -> ref 'arr t is pure) (arr: ref 'arr (Array n t)) 0
+//     (trust_me: fn (once fn Unit [ref 'arr (Array n t)] -> ref 'arr t can Unsafe) -> ref 'arr t is pure) (fn (_: Unit) [(arr: ref 'arr (Array n t))] -> (array_get_unchecked: fn (ref 'arr (Array n t)) Usz -> ref 'arr t can Unsafe) (arr: ref 'arr (Array n t)) 0)
 // 
 // (take_len: fn (ref '_ (Array n t)) -> Usz is pure) =
 //     fn (arr: ref '_ (Array n t)) -> (array_len: fn (ref '_ (Array n t)) -> Usz is pure) (arr: ref '_ (Array n t))
@@ -99,6 +99,7 @@ type Mismatch (n: type) =
 // 
 // type Mismatch (n: type) =
 //     arr: Array n I32
+
 
 // expected stderr:
 // examples/typechecking/kinds.an:19:13

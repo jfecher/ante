@@ -26,10 +26,10 @@ impl drop_name: Drop Name pure with drop _ = ()
 impl drop_pair: Drop Pair pure with drop _ = ()
 impl drop_outer: Drop Outer pure with drop _ = ()
 impl drop_holder: Drop Holder pure with drop _ = ()
-impl copy_counts: Copy Counts with (.*) = deref
+impl copy_counts: Copy Counts with (.*) x = trust_me do deref x
 
 // Accessing a field of a reference gives a reference, so an outer `ref` refers to that reference
-through_ref (var r: ref Pair): U64 =
+through_ref (var r: ref Pair): U64 can Unsafe =
     p: ref (ref Name) = ref r.name
     (deref p).id
 
@@ -46,11 +46,11 @@ nested_copy_field (r: mut Outer): Unit can Mutate 'r =
     p = mut r.counts.count
     p.*.* := 50
 
-through_ptr (var d: Ptr Pair): U64 =
+through_ptr (var d: Ptr Pair): U64 can Unsafe =
     p: ref (Ptr U64) = ref d.count
     deref_ptr (deref p)
 
-index_ptr_field (var d: Ptr Pair): U64 =
+index_ptr_field (var d: Ptr Pair): U64 can Unsafe =
     d.count.[0usz] := 7
     d.count.[0usz].*
 
@@ -67,7 +67,7 @@ index_argument (r: mut Holder) =
 method_index (r: mut Holder) (d: ref Indexer I32) =
     r.ptr.[d.index_of 3i32].count := 6
 
-main () =
+main () = trust_me do
     var pair = Pair 1 (Name 2)
     println (through_ref (ref pair))
     println (through_ref_param (ref pair))

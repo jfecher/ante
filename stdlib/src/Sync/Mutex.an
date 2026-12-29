@@ -36,7 +36,7 @@ with_lock (m: ref Mutex t) (f: once fn (mut t) => r): r =
     _ = pthread_mutex_lock m.raw
 
     // We have to use an unsafe conversion for the internal mutability here
-    ref_to_mut: fn (ref t) -> mut t = transmute
+    ref_to_mut: fn (ref t) -> mut t = fn r -> trust_me do transmute r
     result = f (ref_to_mut m.value)
 
     _ = pthread_mutex_unlock m.raw

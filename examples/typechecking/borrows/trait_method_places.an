@@ -12,12 +12,12 @@ trait Forward t u (e: effect) =
 
 type VecRef 'o = ptr: mut 'o Vec I32
 
-impl copy_vecref: Copy (VecRef 'o) with (.*) = deref
+impl copy_vecref: Copy (VecRef 'o) with (.*) x = trust_me do deref x
 impl drop_vecref: Drop (VecRef 'o) pure with drop _ = ()
 
 impl vecref_access: IndirectAccess (VecRef 'o) (Mutate 'o) with
     access self x =
-        elem = get_unchecked x 0
+        elem = trust_me do get_unchecked x 0
         clear self.ptr
         use elem
 

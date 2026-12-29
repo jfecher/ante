@@ -6,7 +6,7 @@ cond (): Bool = true
 
 mutate_then_break (): Unit can Panic =
     var v = Vec.of [1, 2]
-    elem = get_unchecked v 0
+    elem = trust_me do get_unchecked v 0
     while cond () do
         if cond () then
             // The borrow checker used to not count invalidations before a break/return
@@ -16,7 +16,7 @@ mutate_then_break (): Unit can Panic =
 
 mutate_then_continue (): Unit can Panic =
     var v = Vec.of [1, 2]
-    elem = get_unchecked v 0
+    elem = trust_me do get_unchecked v 0
     while cond () do
         use elem
         if cond () then
@@ -39,7 +39,7 @@ move_then_break (): Unit can Panic =
 
 inner_loop_break (): Unit can Panic =
     var v = Vec.of [1, 2]
-    elem = get_unchecked v 0
+    elem = trust_me do get_unchecked v 0
     for _i in 0 .. 3 do
         while cond () do
             if cond () then
@@ -49,7 +49,7 @@ inner_loop_break (): Unit can Panic =
 
 break_before_return (): Unit can Panic =
     var v = Vec.of [1, 2]
-    elem = get_unchecked v 0
+    elem = trust_me do get_unchecked v 0
     while cond () do
         if cond () then
             push v 3
@@ -59,7 +59,7 @@ break_before_return (): Unit can Panic =
 
 mutate_then_return (): Unit can Panic =
     var v = Vec.of [1, 2]
-    elem = get_unchecked v 0
+    elem = trust_me do get_unchecked v 0
     while cond () do
         use elem
         if cond () then

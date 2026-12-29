@@ -7,19 +7,19 @@ type Box t = ptr: Ptr t
 
 /// Create a new Box containing the given value
 #pub
-of (value: t): Box t =
+of (value: t): Box t = trust_me do
     ptr = malloc (size_of (MkType: Type t))
     ptr_store ptr value
     Box ptr
 
 /// Return a reference to the element in the box
 #pub
-as_ref (box: ref Box t): ref 'box! t =
+as_ref (box: ref Box t): ref 'box! t = trust_me do
     ptr_to_ref box.ptr
 
 /// Moves the value out of the box, freeing the box.
 #pub
-unbox (box: Box t): t =
+unbox (box: Box t): t = trust_me do
     value = deref_ptr box.ptr
     free box.ptr
     forget box

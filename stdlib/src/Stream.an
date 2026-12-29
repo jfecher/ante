@@ -34,7 +34,7 @@ impl stream_once_fn: Stream (once fn Unit [env] -> Unit can Emit a, e) a e with
 impl stream_array: Stream (Array n t) t pure with
     stream (array: Array n t): Unit can Emit t =
         for i in 0 .. array_len array do
-            array_get_unchecked array i |> deref |> emit
+            emit (trust_me do array_get_unchecked array i |> deref)
         // Every element was moved out
         forget array
 

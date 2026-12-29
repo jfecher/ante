@@ -19,6 +19,7 @@ type Thread a = raw: VoidPtr
 spawn (f: once fn Unit [e] -> a is pure): Thread a can Panic =
     // `run` can't be a closure function for `thread_entry` to be able to call it
     run: fn VoidPtr -> VoidPtr is pure = fn payload ->
+        trust_me do
         pair = transmute payload : Ptr (fn VoidPtr -> VoidPtr is pure, once fn Unit [e] -> a is pure)
         _, thunk = deref_ptr pair
         free pair
@@ -27,24 +28,25 @@ spawn (f: once fn Unit [e] -> a is pure): Thread a can Panic =
         transmute out
 
     pair = malloc (size_of (MkType: Type (fn VoidPtr -> VoidPtr is pure, once fn Unit [e] -> a is pure)))
-    ptr_store pair (run, f)
+    trust_me do ptr_store pair (run, f)
     raw = malloc pthread_t_size
-    check (pthread_create raw (null ()) thread_entry (transmute pair)) "Thread.spawn: could not start a thread"
+    check (pthread_create raw (null ()) thread_entry (trust_me do transmute pair)) "Thread.spawn: could not start a thread"
     Thread raw
 
 /// Panic with `item` and the error's message if a pthread call failed
 check (error: I32) (item: String): Unit can Panic =
     if error != 0 then
-        panic "${item}: ${c_string_view (C.strerror error)}"
+        message = trust_me do c_string_view (C.strerror error)
+        panic "${item}: ${message}"
 
 /// pthread_create needs a free function, so this takes a pointer whose first field is the closure to run
 thread_entry (payload: VoidPtr): VoidPtr =
-    run = deref_ptr (transmute payload : Ptr (fn VoidPtr -> VoidPtr is pure))
+    run = trust_me do deref_ptr (transmute payload : Ptr (fn VoidPtr -> VoidPtr is pure))
     run payload
 
 /// Block until the thread finishes and return its result.
 #pub
-join (t: Thread a): a can Panic =
+join (t: Thread a): a can Panic = trust_me do
     var ret = null ()
 
     tid = deref_ptr (transmute t.raw : Ptr VoidPtr)
@@ -59,7 +61,7 @@ join (t: Thread a): a can Panic =
 /// Detach the thread so its resources are reclaimed automatically on exit.
 /// The result value is leaked; use `join` if you need it.
 #pub
-detach (t: Thread a): Unit can Panic =
+detach (t: Thread a): Unit can Panic = trust_me do
     tid = deref_ptr (transmute t.raw : Ptr VoidPtr)
     check (pthread_detach tid) "Thread.detach: could not detach the thread"
     free t.raw

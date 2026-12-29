@@ -3,7 +3,7 @@ type MyVec t =
     len: Usz
 
 get (v: ref 'v MyVec t) (i: Usz): ref 'v! t =
-    transmute (offset v.data i)
+    trust_me do transmute (offset v.data i)
 
 stable_lie (v: ref 'v MyVec t): ref 'v t = get v 0
 

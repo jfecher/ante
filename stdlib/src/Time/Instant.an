@@ -6,7 +6,7 @@ import Std.Time.Duration.type
 type Instant = nanos: I64
 
 #pub
-impl copy_instant: Copy Instant with (.*) = deref
+impl copy_instant: Copy Instant with (.*) x = trust_me do deref x
 
 monotonic_nanos = extern "ante_monotonic_nanos": fn Unit -> I64 can Fs
 

@@ -33,13 +33,13 @@ main () =
     println (q.ping (q.count + 1)).count
 
 impl copy_counter: Copy Counter with
-    (.*) = deref
+    (.*) x = trust_me do deref x
 
 impl copy_ping: Copy Ping with
-    (.*) = deref
+    (.*) x = trust_me do deref x
 
 impl copy_pong: Copy Pong with
-    (.*) = deref
+    (.*) x = trust_me do deref x
 
 impl drop_countdown: Drop Countdown pure with
     drop _ = ()

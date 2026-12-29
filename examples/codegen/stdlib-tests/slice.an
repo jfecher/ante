@@ -19,7 +19,7 @@ main () =
     assert <| x == 1
 
     assert <| first s == 1
-    assert <| get_unchecked s 2 == 3
+    assert <| (trust_me do get_unchecked s 2) == 3
 
     var writable = [10, 20, 30]
     m = slice (mut writable)

@@ -40,7 +40,7 @@ test_basics () =
 
     reserve v 32
     assert <| capacity v >= 32
-    assert <| get_unchecked v 0 == 3
+    assert <| (trust_me do get_unchecked v 0) == 3
 
 test_remove_first () =
     var v = Vec.empty ()

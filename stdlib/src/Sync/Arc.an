@@ -11,27 +11,27 @@ type ArcInner t =
 type Arc t = ptr: Ptr (ArcInner t)
 
 #pub
-of (value: t): Arc t =
+of (value: t): Arc t = trust_me do
     ptr = malloc (size_of (MkType: Type (ArcInner t)))
     count = Atomic.of 1
     ptr_store ptr (ArcInner count value)
     Arc ptr
 
 #pub
-as_ref (a: imm 'a Arc t): imm 'a t =
+as_ref (a: imm 'a Arc t): imm 'a t = trust_me do
     inner = ptr_to_ref a.ptr
     inner.value
 
 #pub
 impl clone_arc: Clone (Arc t) with
-    clone (a: ref Arc t) =
+    clone (a: ref Arc t) = trust_me do
         inner = ptr_to_ref a.ptr
         _ = fetch_add_relaxed inner.count 1
         deref a
 
 #pub
 impl drop_arc {Drop t e}: Drop (Arc t) e with
-    drop (a: Arc t) =
+    drop (a: Arc t) = trust_me do
         inner = ptr_to_ref a.ptr
         previous = fetch_sub_acq_rel inner.count 1
         if previous == 1 then

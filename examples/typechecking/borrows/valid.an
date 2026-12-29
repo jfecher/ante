@@ -1,7 +1,7 @@
 import Std.Collections.Vec
 
 first_of_explicit (array: ref 'a Array n t): ref 'a t =
-    array_get_unchecked array 0
+    trust_me do array_get_unchecked array 0
 
 pick (other: ref I32): ref I32 =
     other

@@ -47,13 +47,13 @@ is_empty (heap: ref MaxHeap t): Bool = len heap == 0
 len (heap: ref MaxHeap t): Usz = heap.data.len
 
 element (heap: ref MaxHeap t) (i: Usz): ref! t =
-    Vec.get_unchecked heap.data i
+    trust_me do offset heap.data.data i |> ptr_to_ref
 
 less (heap: ref MaxHeap t) (i: Usz) (j: Usz): Bool =
     (<) = heap.cmp.(<)
     element heap i < element heap j
 
-swap_elements (heap: mut MaxHeap t) (i: Usz) (j: Usz): Unit can Mutate 'heap =
+swap_elements (heap: mut MaxHeap t) (i: Usz) (j: Usz): Unit can Mutate 'heap = trust_me do
     tmp = deref heap.data.data.[i]
     heap.data.data.[i] := deref heap.data.data.[j]
     heap.data.data.[j] := tmp

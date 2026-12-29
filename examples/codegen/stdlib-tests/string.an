@@ -84,7 +84,7 @@ main () =
     assert_eq (hex 31) "1F"
 
     // C strings:
-    assert <| String.from_c_string (C.from_string "round trip") == "round trip"
+    assert <| (trust_me do String.from_c_string (C.from_string "round trip")) == "round trip"
     assert <| C.strlen (C.from_string "abc") == 3
 
     // case conversion:

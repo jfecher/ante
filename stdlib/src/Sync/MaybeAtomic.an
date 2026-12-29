@@ -49,14 +49,14 @@ load_unordered (cell: ref MaybeAtomic n m) {Copy n}: n =
 #pub
 store_release (cell: ref MaybeAtomic n m) (value: n): Unit =
     if is_shared (MkType: Type m) then atomic_store cell.value value
-    else ptr_store (ref_to_ptr cell.value) value
+    else trust_me do ptr_store (ref_to_ptr cell.value) value
 
 #pub
 fetch_add_relaxed (cell: ref MaybeAtomic n m) (delta: n) {Copy n} {Add n}: n =
     if is_shared (MkType: Type m) then atomic_add cell.value delta
     else
         old = cell.value
-        ptr_store (ref_to_ptr cell.value) (old + delta)
+        trust_me do ptr_store (ref_to_ptr cell.value) (old + delta)
         old
 
 #pub
@@ -64,7 +64,7 @@ fetch_sub_acq_rel (cell: ref MaybeAtomic n m) (delta: n) {Copy n} {Sub n}: n =
     if is_shared (MkType: Type m) then atomic_sub cell.value delta
     else
         old = cell.value
-        ptr_store (ref_to_ptr cell.value) (old - delta)
+        trust_me do ptr_store (ref_to_ptr cell.value) (old - delta)
         old
 
 #pub
@@ -73,5 +73,5 @@ compare_and_swap_acq_rel (cell: ref MaybeAtomic n m) (current: n) (desired: n) {
     else
         old = cell.value
         if old == current then
-            ptr_store (ref_to_ptr cell.value) desired
+            trust_me do ptr_store (ref_to_ptr cell.value) desired
         old

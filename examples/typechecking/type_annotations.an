@@ -8,7 +8,7 @@ bar: fn a a -> I32 =
     fn _ b -> b
 
 baz (x: Usz): Ptr a =
-    transmute x
+    trust_me do transmute x
 
 main () =
     exit2 = exit
@@ -30,7 +30,7 @@ main () =
 //     fn (_: a) (b: a) -> (b: a)
 // 
 // (baz: fn Usz -> Ptr a is pure) (x: Usz): Ptr a =
-//     (transmute: fn Usz -> Ptr a is pure) (x: Usz)
+//     (trust_me: fn (once fn Unit [ref 'x Usz] -> Ptr a can Unsafe) -> Ptr a is pure) (fn (_: Unit) [(x: Usz)] -> (transmute: fn Usz -> Ptr a can Unsafe) (x: Usz))
 // 
 // (main: fn Unit -> Unit is pure) () =
 //     (exit2: fn I32 -> Never is pure) = (exit: fn I32 -> Never is pure)

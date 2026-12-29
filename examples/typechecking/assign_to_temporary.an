@@ -2,7 +2,7 @@ type Plain = n: I32
 
 type Q 'a = x: mut 'a I32
 
-impl copy_plain: Copy Plain with (.*) = deref
+impl copy_plain: Copy Plain with (.*) x = trust_me do deref x
 
 make (): Plain = Plain 1
 
@@ -49,7 +49,7 @@ deref_of_var_mut () =
     a.* := 3
 
 deref_function (a: mut I32) =
-    deref a := 3
+    trust_me do deref a := 3
 
 field_deref (q: mut Q 'a) =
     q.x.* := 5

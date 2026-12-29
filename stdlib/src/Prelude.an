@@ -28,6 +28,7 @@ import Std.Array.impl, array_len
 import Std.Mem.impl, null, offset, deref_ptr, ptr_store, ptr_to_ref
 import Std.Time.Duration.impl
 import Std.Time.Instant.impl
+import Std.Unsafe.Unsafe, trust_me
 
 export String, Cast, cast, cast_same, cast_ptr_usz, cast_usz_ptr, cast_u8_u16, cast_u8_u32, cast_u8_u64,
     cast_u8_usz, cast_u16_u8, cast_u16_u32, cast_u16_u64, cast_u16_usz, cast_u32_u8, cast_u32_u16,
@@ -71,7 +72,7 @@ export String, Cast, cast, cast_same, cast_ptr_usz, cast_usz_ptr, cast_u8_u16, c
     Vec, print_vec, extract_vec, insert_vec, stream_vec, stream_ref_vec, eq_vec, drop_vec, clone_vec, cmp_vec,
     Seq, clone_seq, drop_seq, print_seq, stream_seq, eq_seq, cmp_seq, extract_seq, insert_seq, eq_string,
     cmp_string, cmp_array, copy_slice, extract_slice, extract_ref_slice, insert_slice, stream_slice,
-    print_slice, cmp_slice
+    print_slice, cmp_slice, Unsafe, trust_me
 
 #pub
 type Maybe t =
@@ -82,7 +83,7 @@ type Maybe t =
 type Range t = start: t, end: t
 
 #pub
-impl copy_range {Copy t}: Copy (Range t) with (.*) = deref
+impl copy_range {Copy t}: Copy (Range t) with (.*) x = trust_me do deref x
 
 #pub
 (..) (start: t) (end: t): Range t = Range start end
@@ -162,7 +163,7 @@ trait Extract collection index elem (e: effect) =
     (.[]): fn collection index -> elem can e
 
 #pub
-impl extract_ptr_usz: Extract (ref 'p Ptr t) Usz (ref 'p! t) pure with
+impl extract_ptr_usz: Extract (ref 'p Ptr t) Usz (ref 'p! t) Unsafe with
     (.[]) ptr index = ptr_to_ref <| offset ptr.* index
 
 #pub
@@ -170,11 +171,15 @@ impl extract_string: Extract (ref 's String) Usz (ref 's! Char) Panic with
     (.[]) s index =
         if index >= len s then
             panic "extract_string: character index out of bounds"
-        ptr_to_ref <| offset s.characters index
+        trust_me do ptr_to_ref <| offset s.characters index
 
 /// Dereference without a Copy constraint. This is unsafe to use directly
 #pub
-deref (x: ref t): t =
+deref (x: ref t): t can Unsafe =
+    intrinsic "Deref" x
+
+/// The compiler calls this by name to dereference where it knows the read is safe
+trusted_deref (x: ref t): t =
     intrinsic "Deref" x
 
 #pub
@@ -193,42 +198,42 @@ trait Drop t (e: effect) =
     drop: fn t -> Unit can e
 
 #pub
-impl copy_i8: Copy I8 with (.*) = deref
+impl copy_i8: Copy I8 with (.*) x = trust_me do deref x
 #pub
-impl copy_i16: Copy I16 with (.*) = deref
+impl copy_i16: Copy I16 with (.*) x = trust_me do deref x
 #pub
-impl copy_i32: Copy I32 with (.*) = deref
+impl copy_i32: Copy I32 with (.*) x = trust_me do deref x
 #pub
-impl copy_i64: Copy I64 with (.*) = deref
+impl copy_i64: Copy I64 with (.*) x = trust_me do deref x
 #pub
-impl copy_isz: Copy Isz with (.*) = deref
+impl copy_isz: Copy Isz with (.*) x = trust_me do deref x
 #pub
-impl copy_u8: Copy U8 with (.*) = deref
+impl copy_u8: Copy U8 with (.*) x = trust_me do deref x
 #pub
-impl copy_u16: Copy U16 with (.*) = deref
+impl copy_u16: Copy U16 with (.*) x = trust_me do deref x
 #pub
-impl copy_u32: Copy U32 with (.*) = deref
+impl copy_u32: Copy U32 with (.*) x = trust_me do deref x
 #pub
-impl copy_u64: Copy U64 with (.*) = deref
+impl copy_u64: Copy U64 with (.*) x = trust_me do deref x
 #pub
-impl copy_usz: Copy Usz with (.*) = deref
+impl copy_usz: Copy Usz with (.*) x = trust_me do deref x
 
 #pub
-impl copy_f32: Copy F32 with (.*) = deref
+impl copy_f32: Copy F32 with (.*) x = trust_me do deref x
 #pub
-impl copy_f64: Copy F64 with (.*) = deref
+impl copy_f64: Copy F64 with (.*) x = trust_me do deref x
 
 #pub
-impl copy_unit: Copy Unit with (.*) = deref
+impl copy_unit: Copy Unit with (.*) x = trust_me do deref x
 #pub
-impl copy_bool: Copy Bool with (.*) = deref
+impl copy_bool: Copy Bool with (.*) x = trust_me do deref x
 #pub
-impl copy_char: Copy Char with (.*) = deref
+impl copy_char: Copy Char with (.*) x = trust_me do deref x
 
 #pub
-impl copy_ptr: Copy (Ptr t) with (.*) = deref
+impl copy_ptr: Copy (Ptr t) with (.*) x = trust_me do deref x
 #pub
-impl copy_ref: Copy (ref t) with (.*) = deref
+impl copy_ref: Copy (ref t) with (.*) x = trust_me do deref x
 
 #pub
 impl copy_pair {Copy a} {Copy b}: Copy (a, b) with
@@ -236,44 +241,44 @@ impl copy_pair {Copy a} {Copy b}: Copy (a, b) with
 
 #pub
 impl copy_maybe {Copy a}: Copy (Maybe a) with
-    (.*) m = match deref m
+    (.*) m = match trust_me do deref m
         | Some x -> Some (x.*)
         | None -> None
 
 #pub
-impl clone_i8: Clone I8 with clone = deref
+impl clone_i8: Clone I8 with clone x = trust_me do deref x
 #pub
-impl clone_i16: Clone I16 with clone = deref
+impl clone_i16: Clone I16 with clone x = trust_me do deref x
 #pub
-impl clone_i32: Clone I32 with clone = deref
+impl clone_i32: Clone I32 with clone x = trust_me do deref x
 #pub
-impl clone_i64: Clone I64 with clone = deref
+impl clone_i64: Clone I64 with clone x = trust_me do deref x
 #pub
-impl clone_isz: Clone Isz with clone = deref
+impl clone_isz: Clone Isz with clone x = trust_me do deref x
 #pub
-impl clone_u8: Clone U8 with clone = deref
+impl clone_u8: Clone U8 with clone x = trust_me do deref x
 #pub
-impl clone_u16: Clone U16 with clone = deref
+impl clone_u16: Clone U16 with clone x = trust_me do deref x
 #pub
-impl clone_u32: Clone U32 with clone = deref
+impl clone_u32: Clone U32 with clone x = trust_me do deref x
 #pub
-impl clone_u64: Clone U64 with clone = deref
+impl clone_u64: Clone U64 with clone x = trust_me do deref x
 #pub
-impl clone_usz: Clone Usz with clone = deref
+impl clone_usz: Clone Usz with clone x = trust_me do deref x
 #pub
-impl clone_f32: Clone F32 with clone = deref
+impl clone_f32: Clone F32 with clone x = trust_me do deref x
 #pub
-impl clone_f64: Clone F64 with clone = deref
+impl clone_f64: Clone F64 with clone x = trust_me do deref x
 #pub
-impl clone_unit: Clone Unit with clone = deref
+impl clone_unit: Clone Unit with clone x = trust_me do deref x
 #pub
-impl clone_bool: Clone Bool with clone = deref
+impl clone_bool: Clone Bool with clone x = trust_me do deref x
 #pub
-impl clone_char: Clone Char with clone = deref
+impl clone_char: Clone Char with clone x = trust_me do deref x
 #pub
-impl clone_ptr: Clone (Ptr t) with clone = deref
+impl clone_ptr: Clone (Ptr t) with clone x = trust_me do deref x
 #pub
-impl clone_ref: Clone (ref t) with clone = deref
+impl clone_ref: Clone (ref t) with clone x = trust_me do deref x
 
 #pub
 impl clone_pair {Clone a} {Clone b}: Clone (a, b) with
@@ -336,7 +341,7 @@ trait Insert collection index elem (e: effect) =
     (.[]:=): fn collection index elem -> Unit can e
 
 #pub
-impl insert_ptr_usz: Insert (mut 'p Ptr t) Usz t (Mutate 'p!) with
+impl insert_ptr_usz: Insert (mut 'p Ptr t) Usz t (Unsafe & Mutate 'p!) with
     (.[]:=) ptr index value = ptr_store (offset ptr.* index) value
 
 #pub
@@ -350,7 +355,7 @@ abort_on_panic (f: a can Panic, e): a can e =
         dbg msg
         exit 1
         // Unreachable, return any type
-        deref_ptr (null ())
+        trust_me do deref_ptr (null ())
 
 /// Explicitly ignore the argument.
 /// This is the same as calling `drop` on it but communicates intent better.

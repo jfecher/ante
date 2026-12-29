@@ -11,7 +11,7 @@ effect Pause =
 mutates_before_resume (): I32 can Panic =
     var v = Vec.of [1, 2, 3]
     handle
-        first = get_unchecked v 0
+        first = trust_me do get_unchecked v 0
         plain ()
         first.*
     | plain () ->
@@ -22,7 +22,7 @@ mutates_before_resume (): I32 can Panic =
 once_mutates_before_resume (): I32 can Panic =
     var v = Vec.of [1, 2, 3]
     handle
-        first = get_unchecked v 0
+        first = trust_me do get_unchecked v 0
         pause ()
         first.*
     | pause () ->
