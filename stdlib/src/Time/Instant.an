@@ -8,11 +8,23 @@ type Instant = nanos: I64
 #pub
 impl copy_instant: Copy Instant with (.*) x = trust_me do deref x
 
+#pub
+impl eq_instant: Eq Instant pure with
+    (==) l r = l.nanos == r.nanos
+
+#pub
+impl cmp_instant: Cmp Instant with
+    (<) l r = l.nanos < r.nanos
+
 monotonic_nanos = extern "ante_monotonic_nanos": fn Unit -> I64 can Fs
 
 #pub
 now (): Instant can Fs =
     Instant (monotonic_nanos ())
+
+#pub
+add (i: Instant) (d: Duration): Instant =
+    Instant (i.nanos + d.nanos)
 
 #pub
 elapsed (start: Instant): Duration can Fs =
