@@ -154,7 +154,8 @@ remove_all (v: mut Vec t) (elem: t) {Eq t e} {Copy t}: Usz can Panic, e, Mutate 
 
 
 /// Remove the element at the given index by swapping it with the last element
-/// and return it. Fails if the index is out of bounds.
+/// and returning it. Note that this does not preserve the ordering of elements in the vector.
+/// Fails if the index is out of bounds.
 #pub
 swap_remove (v: mut Vec t) (idx: Usz): t can Fail, Mutate 'v =
     if idx >= v.len then fail ()
