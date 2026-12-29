@@ -6,19 +6,47 @@ type Duration = nanos: I64
 impl copy_duration: Copy Duration with (.*) x = trust_me do deref x
 
 #pub
+impl add_duration: Add Duration with (+) l r = Duration (l.nanos + r.nanos)
+#pub
+impl sub_duration: Sub Duration with (-) l r = Duration (l.nanos - r.nanos)
+#pub
+impl eq_duration: Eq Duration pure with (==) l r = l.nanos == r.nanos
+#pub
+impl cmp_duration: Cmp Duration with (<) l r = l.nanos < r.nanos
+#pub
+impl hash_duration: Hash Duration with
+    hash d = Hash.hash d.nanos
+#pub
+impl display_duration: Display Duration pure with
+    print d =
+        write_i64 d.nanos
+        write "ns"
+
+#pub
 from_secs (s: I64): Duration = Duration (s * 1_000_000_000)
+#pub
+from_secs_f64 (s: F64): Duration = Duration (I64 (s * 1_000_000_000.0))
 #pub
 from_millis (ms: I64): Duration = Duration (ms * 1_000_000)
 #pub
 from_micros (us: I64): Duration = Duration (us * 1000)
 #pub
 from_nanos (ns: I64): Duration = Duration ns
+#pub
+from_mins (m: I64): Duration = from_secs (m * 60)
+#pub
+from_hours (h: I64): Duration = from_secs (h * 3600)
 
 #pub
 as_secs (d: Duration): I64 = d.nanos / 1_000_000_000
+#pub
+as_secs_f64 (d: Duration): F64 = (F64 d.nanos) / 1_000_000_000.0
 #pub
 as_millis (d: Duration): I64 = d.nanos / 1_000_000
 #pub
 as_micros (d: Duration): I64 = d.nanos / 1000
 #pub
 as_nanos (d: Duration): I64 = d.nanos
+
+#pub
+scale (d: Duration) (factor: I64): Duration = Duration (d.nanos * factor)

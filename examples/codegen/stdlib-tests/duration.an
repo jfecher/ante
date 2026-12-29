@@ -1,0 +1,51 @@
+import Std.Time.Duration.type, from_secs, from_secs_f64, from_millis, from_micros, from_nanos
+import Std.Time.Duration.from_mins, from_hours, as_secs, as_secs_f64, as_millis, as_micros, as_nanos, scale
+
+main () =
+    abort_on_fail do
+    test_impls ()
+    test_constructors ()
+    test_as ()
+    test_scale ()
+    test_display ()
+
+test_impls () =
+    a = from_secs 2
+    b = from_nanos 500
+    assert <| a + b == from_secs 2 + b
+    assert <| (a + b).nanos == 2_000_000_500
+    assert <| (a - b).nanos == 1_999_999_500
+    assert <| a == from_secs 2
+    assert <| a != b
+    assert <| b < a
+    assert <| not (a < b)
+    assert <| a > b
+    assert <| hash a == hash_duration.hash (ref a)
+
+test_constructors () =
+    assert <| from_secs_f64 1.5 == from_millis 1500
+    assert <| from_secs_f64 0.25 == from_micros 250_000
+    assert <| from_mins 1 == from_secs 60
+    assert <| from_hours 1 == from_secs 3600
+    assert <| from_hours 2 == from_mins 120
+
+test_as () =
+    assert <| as_secs (from_millis 1500) == 1
+    assert <| as_millis (from_secs 2) == 2000
+    assert <| as_micros (from_millis 1) == 1000
+    assert <| as_nanos (from_micros 1) == 1000
+    assert <| as_secs_f64 (from_millis 1500) == 1.5
+    assert <| as_secs_f64 (from_secs 2) == 2.0
+
+test_scale () =
+    assert <| scale (from_secs 2) 3 == from_secs 6
+    assert <| scale (from_millis 5) 0 == from_nanos 0
+
+test_display () =
+    println (from_secs 1)
+    println (from_nanos 42)
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 1000000000ns
+// 42ns
