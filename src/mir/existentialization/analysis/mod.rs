@@ -59,7 +59,7 @@ pub(super) struct Analysis {
 pub(super) fn analyze(lets: &LetsCache) -> Analysis {
     let program = lets.program;
     let mut kinds: FxHashMap<DefinitionId, Kind> =
-        program.definitions.par_iter().map(|(id, definition)| (*id, facts::kind_of(definition, lets))).collect();
+        program.definitions.par_iter().map(|(id, definition)| (*id, facts::kind_of(definition))).collect();
     kinds.extend(program.externals.keys().map(|id| (*id, Kind::Extern)));
 
     let mut facts = facts::collect(lets, &|id| kinds.get(&id).copied().unwrap_or(Kind::Extern));

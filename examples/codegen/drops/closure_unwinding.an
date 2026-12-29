@@ -1,0 +1,34 @@
+// An unwinding closure used to cause the compiler to panic in
+// some cases when its parent function also freed the same data on
+// the same unwind path.
+type Loud = name: String
+
+impl drop_loud: Drop Loud Print with
+    drop loud = println "drop ${loud.name}"
+
+impl eq_loud: Eq Loud pure with
+    (==) a b = a.name == b.name
+
+type Entry k v = key: k, value: v
+
+effect Stop = stop: fn Unit -> I32
+
+apply (f: once fn Unit [env] -> a can e): a can e = f ()
+
+same (key: ref k) {Eq k e}: Bool can e = key == key
+
+// `make` unwinds while `key` is in flight within the closure
+put (key: k) (make: once fn Unit [env] -> v can m) {Eq k e} {Drop k d} {Drop env d}: Unit can e, d, m =
+    if same key then
+        apply do Std.Mem.forget (Entry key (make ()))
+
+main () =
+    handle put (Loud "a") (do stop ())
+    | stop () -> println "stopped"
+    println "done"
+
+// args: --delete-binary --no-color
+// expected stdout:
+// stopped
+// drop a
+// done

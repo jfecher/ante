@@ -403,34 +403,35 @@ impl Definition {
         takes_evidence(&self.typ)
     }
 
-    /// True if the call may unwind. A callee which takes evidence can only reach a case which
-    /// exits through a capability it is given. A resume or the case of a handler takes none, and
-    /// neither does any definition among without_evidence.
-    fn can_unwind(&self, call: ExprId, without_evidence: &FxHashSet<DefinitionId>) -> bool {
+    /// True if the call may unwind, which a callee given evidence only does through a capability
+    fn can_unwind(&self, call: ExprId, unwinds_without_evidence: &FxHashSet<DefinitionId>) -> bool {
         let Expr::Call { callee, arguments, .. } = &self.exprs[call] else { return false };
         let is_capability = |argument: &Value| self.local_type(argument).is_some_and(|typ| typ.holds_capabilities());
-        !self.callee_takes_evidence(callee, without_evidence) || arguments.iter().any(is_capability)
+        self.callee_unwinds_without_evidence(callee, unwinds_without_evidence) || arguments.iter().any(is_capability)
     }
 
-    /// True if the callee takes evidence as its last parameter
-    fn callee_takes_evidence(&self, callee: &Callee, without_evidence: &FxHashSet<DefinitionId>) -> bool {
+    /// True if the callee may unwind without evidence, as a resume or the case of a handler may
+    fn callee_unwinds_without_evidence(
+        &self, callee: &Callee, unwinds_without_evidence: &FxHashSet<DefinitionId>,
+    ) -> bool {
         match callee {
-            Callee::Resume => false,
+            Callee::Resume => true,
             Callee::Function(Value::Definition(id)) | Callee::Closure(Value::Definition(id)) => {
-                !without_evidence.contains(id)
+                unwinds_without_evidence.contains(id)
             },
             Callee::Function(function) | Callee::Closure(function) => {
-                self.local_type(function).is_some_and(|typ| takes_evidence(&typ))
+                !self.local_type(function).is_some_and(|typ| takes_evidence(&typ))
             },
         }
     }
 
     /// Lowers unwinding into marker checks, returning this definition's resume copy if it has one
     pub(super) fn lower_unwind(
-        &mut self, without_evidence: &FxHashSet<DefinitionId>, suspending: Option<&(DefinitionTypes, Suspending)>,
+        &mut self, unwinds_without_evidence: &FxHashSet<DefinitionId>,
+        suspending: Option<&(DefinitionTypes, Suspending)>,
     ) -> Option<Definition> {
         // Checked over what was reachable before dropping edges, which includes all that still is
-        let (mut any_unwinds, mut changed) = self.drop_unwind_edges(without_evidence);
+        let (mut any_unwinds, mut changed) = self.drop_unwind_edges(unwinds_without_evidence);
         let (mut resume, mut saves) = (None, Saves::default());
         if let Some((types, suspending)) = suspending {
             if self.check_suspensions(suspending) {
@@ -458,12 +459,12 @@ impl Definition {
     }
 
     /// Drops unneeded unwind edges, returning whether anything still unwinds and whether this changed
-    fn drop_unwind_edges(&mut self, without_evidence: &FxHashSet<DefinitionId>) -> (bool, bool) {
+    fn drop_unwind_edges(&mut self, unwinds_without_evidence: &FxHashSet<DefinitionId>) -> (bool, bool) {
         // Lowering handlers has made tail calls of some calls which were not when they were built
         let mut any_unwinds = false;
         let mut dropped_edges = false;
         for expr in self.reachable_exprs() {
-            if (!self.can_unwind(expr, without_evidence) || self.needs_no_check(expr))
+            if (!self.can_unwind(expr, unwinds_without_evidence) || self.needs_no_check(expr))
                 && let Expr::Call { unwind: unwind @ Some(_), .. } = &mut self.exprs[expr]
             {
                 *unwind = None;

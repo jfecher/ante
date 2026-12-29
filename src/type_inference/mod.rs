@@ -67,6 +67,9 @@ mod type_definitions;
 pub mod types;
 mod value_impls;
 
+/// The Prelude's private dereference, which the compiler calls where it knows a read is safe
+const TRUSTED_DEREF: &str = "trusted_deref";
+
 pub use get_type::get_type_impl;
 pub use type_body::TypeBody;
 
@@ -1669,9 +1672,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         self.path_origin(path?)
     }
 
-    /// True if `expr` is a call to the Prelude's `deref`, which reads a value in place
+    /// True if `expr` is a call to the Prelude's `deref` or `trusted_deref`, which read a value in place
     pub(super) fn is_deref_call(&mut self, expr: ExprId) -> bool {
-        self.callee_origin(expr).is_some_and(|origin| origin == self.prelude_definition_origin("deref"))
+        self.callee_origin(expr).is_some_and(|origin| {
+            origin == self.prelude_definition_origin("deref")
+                || origin == self.private_prelude_definition_origin(TRUSTED_DEREF)
+        })
     }
 
     /// True if `expr` is a dereference, `r.*` or `deref r`
@@ -1694,8 +1700,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let arg_id = self.push_expr(original_expr, original_type.clone(), location.clone());
 
         // A trivially `Copy` value, such as a trait dictionary, may have no `Copy` impl to call.
-        // The Prelude's `deref` copies any value out of a reference.
-        let deref_name = if in_place || self.is_trivially_copy(&element_type) { "deref" } else { ".*" };
+        // The Prelude's `trusted_deref` copies any value out of a reference.
+        let trusted = in_place || self.is_trivially_copy(&element_type);
         let function_type = Type::Function(Shared::new(FunctionType {
             once: Type::MANY,
             parameters: vec![ParameterType::explicit(original_type)],
@@ -1703,7 +1709,11 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             return_type: element_type,
             effects: Type::pure(),
         }));
-        let func_expr = self.prelude_variable(deref_name, function_type, location);
+        let func_expr = if trusted {
+            self.private_prelude_variable(TRUSTED_DEREF, function_type, location)
+        } else {
+            self.prelude_variable(".*", function_type, location)
+        };
         cst::Expr::Call(cst::Call { function: func_expr, arguments: vec![cst::Argument::explicit(arg_id)] })
     }
 
@@ -2399,8 +2409,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         self.push_implicits_scope();
 
         let location = self.current_extended_context().pattern_location(pattern);
-        let run_main = self.private_prelude_definition_origin("run_main");
-        let run_main = self.variable_of_origin("run_main", run_main, Type::ERROR, location.clone());
+        let run_main = self.private_prelude_variable("run_main", Type::ERROR, location.clone());
         let main = self.variable_of_origin("main", Origin::TopLevelDefinition(main), Type::ERROR, location.clone());
         let call = cst::Call { function: run_main, arguments: vec![cst::Argument::explicit(main)] };
         let call = self.push_expr(cst::Expr::Call(call), Type::ERROR, location);

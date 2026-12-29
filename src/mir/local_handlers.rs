@@ -181,6 +181,7 @@ impl Program {
         {
             self.inline_at(definition, body, &inlinee, arguments, Targets { return_to: exit, unwind, exit_to: None });
             lets.update(definition);
+            lets.record(definition, body);
             changed = true;
         }
 

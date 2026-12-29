@@ -193,7 +193,7 @@ pub(super) struct BorrowChecker<'a, 'local, 'inner> {
     /// constructor. Nothing owns these, so they are dropped if the function unwinds meanwhile.
     pub(super) in_flight: Vec<ExprId>,
 
-    /// The expression dropping each whole place on behalf of a [DropSlot::OnAbort]
+    /// The expression dropping each whole place when the lambda being walked unwinds
     pub(super) abort_drops: FxHashMap<super::value_impls::Owned, ExprId>,
 
     /// Stack of effect rows for each enclosing lambda. Innermost lambda is last.
@@ -1744,6 +1744,8 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     fn walk_lambda(&mut self, lambda_expr: ExprId, depth: ScopeDepth, kind: LambdaKind) -> (MoveScope, bool) {
         // What the enclosing function has in flight is not this lambda's to drop
         let in_flight = std::mem::take(&mut self.in_flight);
+        // The enclosing function's drops were only checked against its own effects
+        let abort_drops = std::mem::take(&mut self.abort_drops);
         // `Some(handler_name)` exempts the handler's own name from being a capture
         let (self_name, context, resume) = match kind {
             LambdaKind::Closure => (None, Some(RepeatedContext::Closure), None),
@@ -1823,6 +1825,7 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         let exits = self.exit_closure(lambda_expr, lambda.body, &body, is_closure, completes);
         self.function_rows.pop();
         self.in_flight = in_flight;
+        self.abort_drops = abort_drops;
 
         if is_closure {
             self.record_move_captures(lambda_expr, self_name);

@@ -431,9 +431,6 @@ impl Program {
         &mut self, same_cycle: impl Fn(DefinitionId, DefinitionId) -> bool + Sync,
     ) {
         self.inline_in_rounds(HIGHER_ORDER_ROUNDS, |program, summaries, caller, lets| {
-            if caller.kind == DefinitionKind::Global {
-                return Vec::new();
-            }
             let resolver = Resolver { definition: caller, lets };
             // Whether the body of a handle is inlined is decided when its handlers are
             let has_handle = summaries.get(caller.id).is_some_and(|summary| summary.has_handle);

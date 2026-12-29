@@ -35,7 +35,7 @@ use crate::{
     },
     shared_arc::Shared,
     type_inference::{
-        Locateable, TypeChecker,
+        Locateable, TRUSTED_DEREF, TypeChecker,
         affine::{MoveScope, prelude_trait},
         borrows::BorrowChecker,
         errors::TypeErrorKind,
@@ -276,11 +276,10 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         Some(expr)
     }
 
-    /// Create a call to the Prelude function `name` with `argument`. The call still needs to be
-    /// type checked.
-    fn prelude_call(&mut self, name: &'static str, argument: ExprId, location: &Location) -> ExprId {
-        let function = self.prelude_variable(name, Type::ERROR, location.clone());
-        self.call_expr(function, argument, location.clone())
+    /// Create a call reading the value of `reference` in place. The call still needs to be type checked.
+    fn trusted_deref_call(&mut self, reference: ExprId, location: &Location) -> ExprId {
+        let function = self.private_prelude_variable(TRUSTED_DEREF, Type::ERROR, location.clone());
+        self.call_expr(function, reference, location.clone())
     }
 }
 
@@ -1038,7 +1037,7 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         // The reference should only be evaluated once, so bind it to a name for the drop to read
         let name = self.name_temporary(reference, "assigned", reference_type.clone());
         let Some(pointer) = self.tc.place_expr(&Place::variable(name), &location) else { return };
-        let value = self.tc.prelude_call("deref", pointer, &location);
+        let value = self.tc.trusted_deref_call(pointer, &location);
         if let Some(drop) = self.drop_value(value, &dropped) {
             drops.push(drop);
         }
@@ -1198,7 +1197,7 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
             let mut statements = Vec::new();
             for (field_path, dropped) in fields {
                 let reference = self.tc.push_expr(Expr::Variable(field_path), Type::ERROR, location.clone());
-                let value = self.tc.prelude_call("deref", reference, location);
+                let value = self.tc.trusted_deref_call(reference, location);
                 if let Some(drop) = self.drop_value(value, &dropped) {
                     statements.push(cst::SequenceItem { comments: Vec::new(), expr: drop });
                 }

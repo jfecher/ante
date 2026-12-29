@@ -122,14 +122,17 @@ impl Program {
     /// Lowers the remaining explicit unwinding, adding resume copies of definitions which may suspend
     pub(crate) fn lower_unwinding(mut self) -> Program {
         use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
-        let takes_none = |(id, definition): (&_, &super::Definition)| (!definition.takes_evidence()).then_some(*id);
-        let without_evidence = self.definitions.iter().filter_map(takes_none).collect();
+        // An extern function never unwinds
+        let unwinds = |(id, definition): (&_, &super::Definition)| {
+            (!definition.takes_evidence() && !definition.is_extern_function()).then_some(*id)
+        };
+        let unwinds_without_evidence = self.definitions.iter().filter_map(unwinds).collect();
         let suspends = self.definitions.values().any(|definition| definition.name.as_str() == super::suspend::RUN);
         let types = suspends.then(|| (self.definition_types(), self.suspending()));
         let resumes: Vec<_> = self
             .definitions
             .par_iter_mut()
-            .filter_map(|(_, definition)| definition.lower_unwind(&without_evidence, types.as_ref()))
+            .filter_map(|(_, definition)| definition.lower_unwind(&unwinds_without_evidence, types.as_ref()))
             .collect();
         for resume in resumes {
             self.definitions.insert(resume.id, resume);

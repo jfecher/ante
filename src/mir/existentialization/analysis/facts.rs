@@ -1,6 +1,5 @@
 //! This module collects what each definition contributes to the analysis on its own
 
-use crate::mir::TypeKind;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -41,14 +40,13 @@ pub(super) struct Facts {
     pub(super) materialized: FxHashSet<Var>,
 }
 
-pub(super) fn kind_of(definition: &Definition, lets: &LetsCache) -> Kind {
+pub(super) fn kind_of(definition: &Definition) -> Kind {
     if !definition.is_global() {
-        return Kind::Function;
-    }
-    let scope = Scope::new(lets, definition);
-    match definition.returned_value().and_then(|result| scope.prim(result)) {
-        Some((_, Prim::Extern(_))) if matches!(definition.typ.kind(), TypeKind::Function(_)) => Kind::Extern,
-        _ => Kind::Global,
+        Kind::Function
+    } else if definition.is_extern_function() {
+        Kind::Extern
+    } else {
+        Kind::Global
     }
 }
 

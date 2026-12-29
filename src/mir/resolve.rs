@@ -32,13 +32,11 @@ impl Lets {
     /// Collects only the bindings control can reach, for a definition which is done changing. A
     /// rewrite may leave an older binding of a variable behind where nothing reaches it.
     pub(crate) fn of_reachable(definition: &Definition) -> Self {
-        let mut lets = vec![None; definition.vars.len()];
+        let mut lets = Lets { lets: vec![None; definition.vars.len()], seen: definition.exprs.len() };
         for expr in definition.reachable_exprs() {
-            if let Expr::Let { var, .. } = &definition.exprs[expr] {
-                lets[usize::from(*var)] = Some(expr);
-            }
+            lets.record(definition, expr);
         }
-        Lets { lets, seen: definition.exprs.len() }
+        lets
     }
 
     /// The expression which binds the variable, if one does
@@ -57,16 +55,20 @@ impl Lets {
     /// Finds the bindings among the expressions added to the definition since the last update
     pub(super) fn update(&mut self, definition: &Definition) {
         for index in self.seen..definition.exprs.len() {
-            let expr = ExprId::from(index);
-            if let Expr::Let { var, .. } = &definition.exprs[expr] {
-                let index = usize::from(*var);
-                if self.lets.len() <= index {
-                    self.lets.resize(definition.vars.len().max(index + 1), None);
-                }
-                self.lets[index] = Some(expr);
-            }
+            self.record(definition, ExprId::from(index));
         }
         self.seen = definition.exprs.len();
+    }
+
+    /// Records the binding at an expression which was rewritten in place
+    pub(super) fn record(&mut self, definition: &Definition, expr: ExprId) {
+        if let Expr::Let { var, .. } = &definition.exprs[expr] {
+            let index = usize::from(*var);
+            if self.lets.len() <= index {
+                self.lets.resize(definition.vars.len().max(index + 1), None);
+            }
+            self.lets[index] = Some(expr);
+        }
     }
 }
 
@@ -147,6 +149,12 @@ impl<'a> Resolver<'a> {
                     KnownSlot::Capability(capability) => self.resolve_with_depth(capability, next),
                     KnownSlot::In(..) => value,
                 }
+            },
+            // Everything after an empty prefix is the evidence itself
+            Prim::RestEvidence { evidence, prefix }
+                if evidence::entries(prefix).is_empty() && self.typ(evidence) == self.typ(&value) =>
+            {
+                self.resolve_with_depth(*evidence, next)
             },
             Prim::RestEvidence { evidence, prefix } => {
                 match self.known_rest(var, *evidence, evidence::entries(prefix), depth) {
@@ -233,6 +241,11 @@ impl<'a> Resolver<'a> {
     /// slot in its original position, return that value. This is what a function builds when
     /// calling itself with its own row.
     fn repacked_evidence(&self, var: Var, items: &[EvidenceItem], depth: u32) -> Option<Value> {
+        if let [EvidenceItem::Splice(spliced)] = items
+            && self.typ(spliced) == Some(self.definition.vars[var].typ)
+        {
+            return Some(*spliced);
+        }
         let mut source = None;
         for (index, item) in items.iter().enumerate() {
             let (EvidenceItem::Capability(_, value) | EvidenceItem::Splice(value)) = item;
@@ -258,26 +271,25 @@ impl<'a> Resolver<'a> {
         (self.typ(&source) == Some(self.definition.vars[var].typ)).then_some(source)
     }
 
-    /// If the RestEvidence bound to the variable reads a single row generic out of a known
-    /// MakeEvidence, return the value the MakeEvidence used for that generic
+    /// If the RestEvidence bound to the variable reads a single row generic we know the source of,
+    /// return the value which is that generic's evidence
     fn known_rest(&self, var: Var, evidence: Value, prefix: &[EvidenceEntry], depth: u32) -> Option<Value> {
         let result = &self.definition.vars[var].typ;
         if !result.is_single_rest() {
             return None;
         }
-        let (source, ahead) = self.spliced_rest(evidence, prefix, depth)?;
-        (ahead.is_empty() && self.typ(&source).as_ref() == Some(result)).then_some(source)
+        let mut known = None;
+        self.rest_sources(evidence, prefix, depth, |source, ahead| {
+            if ahead.is_empty() && self.typ(&source).as_ref() == Some(result) {
+                known = Some(source);
+            }
+        });
+        known
     }
 
-    /// If the evidence is a known MakeEvidence, return the value it was built from which holds the
-    /// row generic after the prefix, along with the entries ahead of that row generic within the
-    /// returned value
-    fn spliced_rest(
-        &self, evidence: Value, prefix: &[EvidenceEntry], depth: u32,
-    ) -> Option<(Value, Vec<EvidenceEntry>)> {
-        let (_, Prim::MakeEvidence(items)) = self.prim(self.resolve_with_depth(evidence, depth + 1))? else {
-            return None;
-        };
+    /// Returns the item of a MakeEvidence which holds the row generic after the prefix, along with
+    /// the entries ahead of that row generic within the item
+    fn spliced_rest(&self, items: &[EvidenceItem], prefix: &[EvidenceEntry]) -> Option<(Value, Vec<EvidenceEntry>)> {
         let mut ahead = evidence::rest_count(prefix);
         for item in items {
             let EvidenceItem::Splice(spliced) = item else { continue };
@@ -295,19 +307,29 @@ impl<'a> Resolver<'a> {
     /// Returns the innermost evidence value we know holds the row generic after the prefix in the
     /// evidence
     pub(super) fn rest_source(&self, evidence: Value, prefix: &[EvidenceEntry]) -> Value {
+        let mut innermost = evidence;
+        self.rest_sources(evidence, prefix, 0, |source, _| innermost = source);
+        innermost
+    }
+
+    /// Visits each value we know holds the row generic after the prefix in the evidence, outermost
+    /// first, along with the entries ahead of that generic within the value
+    fn rest_sources(
+        &self, evidence: Value, prefix: &[EvidenceEntry], depth: u32, mut visit: impl FnMut(Value, &[EvidenceEntry]),
+    ) {
         let (mut evidence, mut prefix) = (evidence, prefix.to_vec());
-        for _ in 0..MAX_DEPTH {
-            if let Some((source, ahead)) = self.spliced_rest(evidence, &prefix, 0) {
-                (evidence, prefix) = (source, ahead);
-            } else if let Some((_, Prim::RestEvidence { evidence: inner, prefix: inner_prefix })) =
-                self.prim(self.resolve(evidence))
-            {
-                (evidence, prefix) = (*inner, [evidence::entries(inner_prefix), &prefix].concat());
-            } else {
-                break;
-            }
+        for depth in depth..=MAX_DEPTH {
+            visit(evidence, &prefix);
+            let next = match self.prim(self.resolve_with_depth(evidence, depth + 1)) {
+                Some((_, Prim::MakeEvidence(items))) => self.spliced_rest(items, &prefix),
+                Some((_, Prim::RestEvidence { evidence: inner, prefix: inner_prefix })) => {
+                    Some((*inner, [evidence::entries(inner_prefix), &prefix].concat()))
+                },
+                _ => None,
+            };
+            let Some(next) = next else { return };
+            (evidence, prefix) = next;
         }
-        evidence
     }
 
     /// The definition the value is, along with the generics of its Instantiate if any
@@ -426,5 +448,14 @@ impl Definition {
                 _ => return None,
             }
         }
+    }
+
+    /// True if this is a global bound to an extern function
+    pub(crate) fn is_extern_function(&self) -> bool {
+        if !self.is_global() || !matches!(self.typ.kind(), TypeKind::Function(_)) {
+            return false;
+        }
+        let Some(Value::Var(result)) = self.returned_value() else { return false };
+        matches!(Lets::of_reachable(self).prim(self, result), Some(Prim::Extern(_)))
     }
 }

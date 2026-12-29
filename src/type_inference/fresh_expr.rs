@@ -225,6 +225,12 @@ impl<'local, 'innter> TypeChecker<'local, 'innter> {
         self.variable_of_origin(name, origin, typ, location)
     }
 
+    /// Create a new expression of type `typ` referring to the possibly private Prelude definition `name`
+    pub(super) fn private_prelude_variable(&mut self, name: &'static str, typ: Type, location: Location) -> ExprId {
+        let origin = self.private_prelude_definition_origin(name);
+        self.variable_of_origin(name, origin, typ, location)
+    }
+
     /// Create a new expression of type `typ` referring to the definition `origin` by `name`
     pub(super) fn variable_of_origin(&mut self, name: &str, origin: Origin, typ: Type, location: Location) -> ExprId {
         // The path's type is overwritten if the expression is type checked

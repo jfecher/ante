@@ -1,0 +1,46 @@
+// A callback called inside a handle performs its own effects on the handlers outside of it
+effect Ask =
+    ask: fn Unit -> I32
+
+effect Stop =
+    stop: fn I32 -> Unit
+
+// The handle is around the loop and each call of the callback
+sum_inside (n: I32) (f: fn I32 -> I32 can e): I32 can e =
+    handle
+        var total = 0
+        var i = 0
+        while i < n do
+            total += f i + ask ()
+            i += 1
+        total
+    | ask () -> resume 1
+
+recursive_inside (n: I32) (f: fn I32 -> I32 can e): I32 can e =
+    handle (if n == 0 then ask () else f n + recursive_inside (n - 1) f)
+    | ask () -> resume 1
+
+choose (asks: Bool): fn I32 -> I32 can Ask, Stop =
+    if asks then (fn x -> x * 10 + ask ()) else (fn x -> (if x == 2 then stop x); x)
+
+run (asks: Bool): Unit can Print =
+    handle
+        handle
+            f = choose asks
+            println (sum_inside 3 f)
+            println (recursive_inside 3 f)
+        | ask () -> resume 100
+    | stop x ->
+        print "stopped at "
+        println x
+
+main () =
+    print_to_stdout do
+        run true
+        run false
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 333
+// 361
+// stopped at 2
