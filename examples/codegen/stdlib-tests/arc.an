@@ -1,0 +1,83 @@
+import Std.Sync.Arc.module, impl
+
+impl eq_account: Eq Account pure with
+    (==) l r = l.id == r.id
+
+impl cmp_account: Cmp Account with
+    (<) l r = l.id < r.id
+
+impl hash_account: Hash Account with
+    hash a = Hash.hash a.id
+
+impl display_account: Display Account pure with
+    print a = print a.id
+
+impl drop_account: Drop Account pure with
+    drop _ = ()
+
+type Account = id: I32
+
+main () =
+    abort_on_fail do
+
+    // Basic construction, as_ref, ref_count, ptr_eq
+    var a = Arc.of 42
+    assert <| ref_count a == 1
+    assert <| as_ref a == 42
+    assert <| ptr_eq a a
+
+    b = clone a
+    assert <| ref_count a == 2
+    assert <| ptr_eq a b
+    drop b
+    assert <| ref_count a == 1
+
+    other = Arc.of 42
+    assert <| not (ptr_eq a other)
+
+    // try_unwrap
+    unique = Arc.of 7
+    match try_unwrap unique
+    | Ok v -> assert <| v == 7
+    | Error _ -> panic "expected Ok"
+
+    aliased = Arc.of 8
+    keep = clone aliased
+    match try_unwrap aliased
+    | Ok _ -> panic "expected Error"
+    | Error returned -> assert <| as_ref returned == 8
+    assert <| as_ref keep == 8
+    drop keep
+
+    // unwrap_or_clone
+    assert <| unwrap_or_clone (Arc.of "hello") == "hello"
+
+    shared_string = Arc.of "world"
+    keep_string = clone shared_string
+    assert <| unwrap_or_clone shared_string == "world"
+    assert <| as_ref keep_string == "world"
+    ignore keep_string
+
+    // make_mut on a unique Arc updates it in place
+    var unique_mut = Arc.of 10
+    make_mut unique_mut := 11
+    assert <| as_ref unique_mut == 11
+
+    // make_mut on a shared Arc clones before mutating
+    var shared_mut = Arc.of 12
+    snapshot = clone shared_mut
+    make_mut shared_mut := 13
+    assert <| as_ref shared_mut == 13
+    assert <| as_ref snapshot == 12
+
+    // Eq, Cmp, Hash, Display
+    first = Arc.of (Account 1)
+    second = Arc.of (Account 1)
+    third = Arc.of (Account 2)
+    assert <| first == second
+    assert <| first != third
+    assert <| first < third
+    assert <| Hash.hash first == Hash.hash second
+    assert <| display first == "1"
+
+// args: --delete-binary --no-color
