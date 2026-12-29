@@ -1,0 +1,21 @@
+// Comments at the start of a line should not emit an extra newline token
+// regardless of how many leading slashes they have.
+main () : Unit =
+    ()
+
+// A regular comment
+// followed by a long banner comment
+////////////////////////////// Parsing //////////////////////////////
+parse_buttons (): Unit =
+    // Comment inside a block
+    //// Four slashes inside a block
+    ()
+
+/// A doc comment with no space
+/// A doc comment with a space
+helper (): Unit =
+    ()
+
+// args: --check --no-color
+// expected exit status: 0
+
