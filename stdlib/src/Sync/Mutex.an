@@ -24,9 +24,7 @@ held_with_waiter: I32 = 2
 
 /// A mutual exclusion primitive that is useful for protecting data shared between threads. Can be created using `Mutex.of`.
 ///
-/// When locked (e.g. via `with_lock`) other threads trying to acquire the lock will block until the lock has been released.
-///
-/// If the thread that locked this mutex has aborted without releasing the lock, it may leave the mutex locked, potentially continuing to block other threads forever.
+/// When locked (e.g. via `lock` or `with_lock`) other threads trying to acquire the lock will block until the lock has been released.
 #pub
 type Mutex t =
     // A pthread_mutex_t held only within `lock` and `unlock`, to wait for the lock or to signal a waiter
@@ -47,30 +45,63 @@ of (value: t): Mutex t = trust_me do
     ptr_store state (Atomic.of free_lock)
     Mutex raw released state value
 
+/// A held lock on a `Mutex`. The lock is released when the guard is dropped,
+/// including when the scope is left through an effect or a panic.
+#pub
+type MutexGuard t 'm =
+    mutex: ref 'm Mutex t
+
+#pub
+impl drop_mutex_guard: Drop (MutexGuard t 'm) with
+    drop (g: MutexGuard t 'm) =
+        release g.mutex
+
+/// Acquire the lock on `m`, blocking until it is available.
+#pub
+lock (m: ref 'm Mutex t): MutexGuard t 'm =
+    acquire m
+    MutexGuard m
+
+/// Try to acquire the lock on `m` without blocking.
+/// Returns `None` if the lock is held by another thread.
+#pub
+try_lock (m: ref 'm Mutex t): Maybe (MutexGuard t 'm) = trust_me do
+    state = ptr_to_ref m.state
+    if Atomic.compare_and_swap state free_lock held == free_lock
+    then Some (MutexGuard m)
+    else None
+
+/// A reference to the value guarded by `g`.
+#pub
+as_ref (g: ref 'g MutexGuard t 'm): ref 'g! t = trust_me do
+    v: ref 'm t = g.mutex.value
+    transmute v
+
+/// A mutable reference to the value guarded by `g`.
+#pub
+as_mut (g: ref 'g MutexGuard t 'm): mut 'g! t = trust_me do
+    v: ref 'm t = g.mutex.value
+    transmute v
+
 /// Acquires the lock, blocking until it can be acquired, then runs `f`, then releases the
 /// lock, returning the result of `f`.
 ///
-/// This may deadlock 
+/// This may deadlock
 #pub
 with_lock (m: ref Mutex t) (f: once fn (mut t) => r): r =
-    lock m
-
-    // We have to use an unsafe conversion for the internal mutability here
-    ref_to_mut: fn (ref t) -> mut t = fn r -> trust_me do transmute r
-    result = f (ref_to_mut m.value)
-
-    unlock m
+    g = lock m
+    result = f (as_mut (ref g))
     result
 
 /// Releases the lock, which must be held, runs `f`, which must not use the Mutex's value, then acquires the lock again
 #pub
 without_lock (m: ref Mutex t) (f: once fn Unit => Unit): Unit can Unsafe =
-    unlock m
+    release m
     f ()
-    lock m
+    acquire m
 
 // `f` may be resumed on another thread, which a pthread_mutex_t could not be unlocked from
-lock (m: ref Mutex t): Unit = trust_me do
+acquire (m: ref Mutex t): Unit = trust_me do
     state = ptr_to_ref m.state
     if Atomic.compare_and_swap state free_lock held != free_lock then
         _ = pthread_mutex_lock m.raw
@@ -78,7 +109,7 @@ lock (m: ref Mutex t): Unit = trust_me do
             _ = pthread_cond_wait m.released m.raw
         _ = pthread_mutex_unlock m.raw
 
-unlock (m: ref Mutex t): Unit = trust_me do
+release (m: ref Mutex t): Unit = trust_me do
     if Atomic.swap (ptr_to_ref m.state) free_lock == held_with_waiter then
         // Holding `raw` keeps this signal from coming before a thread which is about to wait
         _ = pthread_mutex_lock m.raw
