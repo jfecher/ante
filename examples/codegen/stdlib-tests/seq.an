@@ -49,25 +49,72 @@ main () =
     // get_copied:
     assert <| get_copied built 1 is Some 1
 
-    // Regression: push used to silently overwrite the `Tag 4` slot at seq.len
-    // and shrink data.len so the `Tag 5` slot was never dropped.
-    println "push-overwrite regression:"
+    // Elements which were popped while a clone could still see them are dropped
+    // once the seq is the only one left and is pushed to again
+    println "push after pop:"
     var s = Seq.empty ()
     s := push s (Tag 1) |> push (Tag 2) |> push (Tag 3) |> push (Tag 4) |> push (Tag 5)
     var snap = clone s
     s := remove_last s
     s := remove_last s
-    drop snap                                 // rc 2 -> 1, seq.len < data.len
-    s := push s (Tag 6)                       // drops the popped Tag 4 and Tag 5
-    drop s                                    // drops Tag 1, Tag 2, Tag 3, Tag 6
+    drop snap
+    s := push s (Tag 6)                       // drop 4, drop 5
+    println "dropping s:"
+    drop s                                    // drop 1, drop 2, drop 3, drop 6
+
+    // Popping below the fork point and pushing again must not drop shared elems
+    println "push below fork point:"
+    var owner = Seq.empty ()
+    owner := push owner (Tag 11) |> push (Tag 12) |> push (Tag 13)
+    var fork = clone owner
+    owner := push owner (Tag 14)
+    fork := push fork (Tag 15)                // forks, borrowing 11, 12, 13
+    fork := remove_last (remove_last fork)
+    fork := push fork (Tag 16)                // drop 15, but not the borrowed 13
+    assert <| owner.[2].id == 13
+    assert <| fork.[2].id == 16
+    println "dropping fork:"
+    drop fork                                 // drop 16
+    println "dropping owner:"
+    drop owner                                // drop 11, drop 12, drop 13, drop 14
+
+    // A fork takes over the elements it borrowed once nothing else refers to their owner
+    println "collapse:"
+    var first = Seq.empty ()
+    first := push first (Tag 21) |> push (Tag 22)
+    var second = clone first
+    first := push first (Tag 23)
+    second := push second (Tag 24)            // forks, borrowing 21, 22
+    drop first
+    second := push second (Tag 25)
+    second := push second (Tag 26)            // out of room: drop 23
+    println "dropping second:"
+    drop second                               // drop 21, drop 22, drop 24, drop 25, drop 26
 
 // args: --delete-binary --no-color
 // expected stdout:
-// push-overwrite regression:
+// push after pop:
 // drop 4
 // drop 5
+// dropping s:
 // drop 1
 // drop 2
 // drop 3
 // drop 6
-
+// push below fork point:
+// drop 15
+// dropping fork:
+// drop 16
+// dropping owner:
+// drop 11
+// drop 12
+// drop 13
+// drop 14
+// collapse:
+// drop 23
+// dropping second:
+// drop 21
+// drop 22
+// drop 24
+// drop 25
+// drop 26

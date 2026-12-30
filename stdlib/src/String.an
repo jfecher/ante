@@ -15,7 +15,7 @@ import Std.Sync.Atomic.module, type
 /// A container for working with text.
 ///
 /// String is a persistent data type that is thread-safe with fast appends and substrings.
-/// Internally, it is an ArcSeq specialized to Char elements (with all the Drop machinary removed).
+/// Internally, it is a Seq specialized to Char elements (with all the Drop machinary removed).
 ///
 /// Strings generally own or share their data, but can also refer to read-only memory (string literals).
 /// Mutating a string stored in read-only memory will allocate.
@@ -225,7 +225,8 @@ impl eq_string: Eq String pure with
             memcmp l.characters r.characters (len l) == 0
 
 #pub
-reverse (var s: String): String = trust_me do
+reverse (var s: String): String =
+    trust_me do
     // String literals have a null header pointer and read-only characters, so we must
     // copy them. Only attempt the in-place reverse when the buffer is heap
     // owned and uniquely referenced.
@@ -315,12 +316,14 @@ string_of (stream: s) {Stream s Char e}: String can Fail, e =
     string
 
 #pub
-from_utf8 (v: Vec Char): String can Fail = trust_me do
+from_utf8 (v: Vec Char): String can Fail =
+    trust_me do
     fail_if (not is_valid_utf8_bytes (transmute v.data) (Vec.len v))
     from_utf8_unchecked v
 
 #pub
-from_bytes (v: Vec U8): String can Fail = trust_me do
+from_bytes (v: Vec U8): String can Fail =
+    trust_me do
     fail_if (not is_valid_utf8_bytes v.data (Vec.len v))
     from_bytes_unchecked v
 
@@ -407,13 +410,14 @@ hex (n: U64): String =
     power_of_two_radix_string n 4
 
 /// Format `n` in base `2^bits`, for bases up to 16
-power_of_two_radix_string (var n: U64) (bits: U64): String = trust_me do
+power_of_two_radix_string (var n: U64) (bits: U64): String =
     var length = 1usz
     var rest = shr n bits
     while rest != 0 do
         length += 1
         rest := shr rest bits
 
+    trust_me do
     var string = uninitialized length
     mask = shl 1 bits - 1
     var pos = length
@@ -446,7 +450,7 @@ contains (s: ref String) (needle: ref String): Bool =
 
 /// Returns the index of the first letter that matches the first letter of `needle` if `needle` appears anywhere in `s`. O(n*m) naive scan.
 #pub
-index_of (s: ref String) (needle: ref String): Maybe Usz = trust_me do
+index_of (s: ref String) (needle: ref String): Maybe Usz =
     if len needle == 0 then return Some 0
     if len needle > len s then return None
     
@@ -455,6 +459,7 @@ index_of (s: ref String) (needle: ref String): Maybe Usz = trust_me do
 
     // SAFETY: We avoid bound checks here and in the loop to avoid the Panic effect.
     // It's safe here because len needle is guaranteed to be greater than s0
+    trust_me do
     first = char_at_unchecked needle 0
     last = char_at_unchecked needle (nlen - 1)
     
@@ -771,11 +776,12 @@ c_string_view (cstr: C.String): String can Unsafe =
 /// Returns the given string with each ASCII letter converted to lowercase.
 /// The original string is never mutated.
 #pub
-to_ascii_lowercase (s: ref String): String = trust_me do
+to_ascii_lowercase (s: ref String): String =
     len = len s
     all_lower = all (chars (clone s)) fn c -> c < 'A' or c > 'Z'
     if all_lower then return clone s
 
+    trust_me do
     var result = uninitialized len
     for i in 0 .. len do
         result.characters.[i] := to_ascii_lower s.characters.[i]
@@ -784,11 +790,12 @@ to_ascii_lowercase (s: ref String): String = trust_me do
 /// Returns the given string with each ASCII letter converted to uppercase.
 /// The original string is never mutated.
 #pub
-to_ascii_uppercase (s: ref String): String = trust_me do
+to_ascii_uppercase (s: ref String): String =
     len = len s
     all_upper = all (chars (clone s)) fn c -> c < 'a' or c > 'z'
     if all_upper then return clone s
 
+    trust_me do
     var result = uninitialized len
     for i in 0 .. len do
         result.characters.[i] := to_ascii_upper s.characters.[i]

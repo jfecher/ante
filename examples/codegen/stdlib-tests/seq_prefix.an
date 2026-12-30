@@ -8,14 +8,14 @@ impl drop_tag: Drop Tag Print with
             print "drop "
             println t.id
 
-sum (seq: imm Seq Tag mode): U32 =
+sum (seq: imm Seq Tag): U32 =
     var total = 0
     for tag in seq do
         total += tag.id
     total
 
 // 80 Tags are large enough for a fork to share them as its prefix
-forks (var base: Seq Tag mode): Unit can Print, Panic =
+forks (var base: Seq Tag): Unit can Print, Panic =
     for i in 0 .. 80 do
         base := push base (Tag i)
     base_sum = sum base
@@ -71,7 +71,7 @@ forks (var base: Seq Tag mode): Unit can Print, Panic =
     assert <| g.[0].id == 0 and sum g == base_sum + 109 + 4005
     drop g                                    // 100 and 109 are dropped by now
 
-compare (var base: Seq I32 mode): Unit can Panic =
+compare (var base: Seq I32): Unit can Panic =
     for i in 0 .. 80 do
         base := push base i
     a = push (clone base) 1
@@ -83,17 +83,11 @@ compare (var base: Seq I32 mode): Unit can Panic =
 main () =
     abort_on_fail do
 
-    println "Seq:"
     forks (Seq.empty ())
     compare (Seq.empty ())
 
-    println "ArcSeq:"
-    forks (Seq.arc_empty ())
-    compare (Seq.arc_empty ())
-
 // args: --delete-binary --no-color
 // expected stdout:
-// Seq:
 // set in a fork with a prefix:
 // drop 103
 // dropping d:
@@ -112,23 +106,3 @@ main () =
 // grow past the prefix:
 // drop 100
 // drop 109
-// ArcSeq:
-// set in a fork with a prefix:
-// drop 103
-// dropping d:
-// drop 104
-// drop 106
-// drop 105
-// set in a prefix shared with a clone:
-// drop 107
-// pop into the prefix:
-// drop 102
-// drop 108
-// drop 101
-// pop an unshared fork into the prefix:
-// drop 111
-// drop 110
-// grow past the prefix:
-// drop 100
-// drop 109
-

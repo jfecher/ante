@@ -7,10 +7,10 @@ impl drop_tag: Drop Tag Print with
         print "drop "
         println t.id
 
-of3 (base: ref Seq I32 mode) (a: I32) (b: I32) (c: I32): Seq I32 mode =
+of3 (base: ref Seq I32) (a: I32) (b: I32) (c: I32): Seq I32 =
     push (push (push (clone base) a) b) c
 
-sets (ints_base: Seq I32 mode) (tags: Seq Tag mode) (roomy: Seq Tag mode): Unit can Print, Panic =
+sets (ints_base: Seq I32) (tags: Seq Tag) (roomy: Seq Tag): Unit can Print, Panic =
     // Insert:
     var ints = of3 ints_base 1 2 3
     ints_snapshot = clone ints
@@ -120,73 +120,10 @@ sets (ints_base: Seq I32 mode) (tags: Seq Tag mode) (roomy: Seq Tag mode): Unit 
 main () =
     abort_on_fail do
 
-    println "Seq:"
     sets (Seq.empty ()) (Seq.empty ()) (Seq.with_capacity 4)
-
-    println "ArcSeq:"
-    sets (Seq.arc_empty ()) (Seq.arc_empty ()) (Seq.arc_with_capacity 4)
 
 // args: --delete-binary --no-color
 // expected stdout:
-// Seq:
-// set exclusive:
-// drop 32
-// dropping e:
-// drop 31
-// drop 34
-// drop 33
-// set shared:
-// drop 46
-// dropping b:
-// drop 47
-// drop 45
-// drop 41
-// drop 42
-// drop 43
-// drop 44
-// set private tail:
-// drop 53
-// dropping c:
-// drop 55
-// dropping d:
-// drop 51
-// drop 52
-// drop 54
-// set after collapse:
-// drop 62
-// dropping g:
-// drop 61
-// drop 65
-// drop 63
-// drop 64
-// set below fork point:
-// drop 75
-// dropping i:
-// drop 76
-// dropping h:
-// drop 71
-// drop 72
-// drop 73
-// drop 74
-// set then collapse:
-// drop 82
-// dropping k:
-// drop 81
-// drop 84
-// drop 83
-// drop 85
-// set in a fork of a fork:
-// drop 91
-// drop 92
-// dropping o:
-// drop 94
-// drop 96
-// drop 93
-// drop 95
-// drop 97
-// drop 98
-// drop 99
-// ArcSeq:
 // set exclusive:
 // drop 32
 // dropping e:

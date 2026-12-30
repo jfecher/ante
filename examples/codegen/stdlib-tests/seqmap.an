@@ -56,6 +56,8 @@ main () =
     test_fork ()
     test_collapse ()
     test_overwrite ()
+    test_overwrite_unshared ()
+    test_collapse_when_full ()
     test_insert_with ()
 
 test_growth () =
@@ -179,6 +181,50 @@ test_overwrite () =
     assert <| get counts 2 is Some 998
     println "end of overwrite"
 
+// A map that is not shared replaces entries in place instead of adding to the log
+test_overwrite_unshared () =
+    println "overwrite unshared:"
+    var map = SeqMap.empty ()
+    map := insert map 1u8 (Tag 71)
+    map := insert map 1 (Tag 72)          // drop 71
+    map := insert map 1 (Tag 73)          // drop 72
+    assert <| get map 1 is Some tag and tag.id == 73
+
+    snapshot = clone map
+    map := insert map 1 (Tag 74)
+    map := remove map 1                   // drop 74
+    assert <| is_empty map
+    assert <| get snapshot 1 is Some tag and tag.id == 73
+    map := insert map 1 (Tag 75)
+    map := insert map 2 (Tag 76)
+    assert <| not (contains snapshot 2)
+    println "dropping snapshot"
+    drop snapshot
+
+    // The map is alone again and drops the entries it writes over
+    map := insert map 2 (Tag 77)          // drop 76
+    map := remove map 1                   // drop 75
+    map := insert map 1 (Tag 78)
+    println "end of overwrite unshared"
+
+// A fork that fills its log takes over the entries it borrowed
+test_collapse_when_full () =
+    println "collapse when full:"
+    var base = SeqMap.empty ()
+    base := insert base 1u8 (Tag 81)
+    base := insert base 2 (Tag 82)
+
+    var other = clone base
+    base := insert base 3 (Tag 83)
+    other := insert other 4 (Tag 84)
+    drop base                             // drop 83
+
+    for i in 0 .. 10u8 do
+        other := insert other (10 + i) (Tag (90 + U32 i))
+    println "end of collapse when full"
+    assert <| SeqMap.len other == 13
+    assert <| get other 1 is Some tag and tag.id == 81
+
 test_insert_with () =
     var m = SeqMap.empty ()
     m := insert_with m 1u8 10u16 (do 0)
@@ -267,6 +313,33 @@ test_insert_with () =
 // end of overwrite
 // drop 51
 // drop 58
+// overwrite unshared:
+// drop 71
+// drop 72
+// drop 74
+// dropping snapshot
+// drop 76
+// drop 75
+// end of overwrite unshared
+// drop 73
+// drop 78
+// drop 77
+// collapse when full:
+// drop 83
+// end of collapse when full
+// drop 81
+// drop 82
+// drop 84
+// drop 90
+// drop 91
+// drop 92
+// drop 93
+// drop 94
+// drop 95
+// drop 96
+// drop 97
+// drop 98
+// drop 99
 // insert_with ok
 // insert_with drops:
 // drop 62

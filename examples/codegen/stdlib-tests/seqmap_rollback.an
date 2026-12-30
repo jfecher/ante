@@ -1,4 +1,4 @@
-import Std.Collections.SeqMap.module, impl, ArcSeqMap
+import Std.Collections.SeqMap.module, impl, type
 import Std.String.hex
 
 name (i: U64): String = "key number " ++ hex i
@@ -6,7 +6,7 @@ name (i: U64): String = "key number " ++ hex i
 main () =
     abort_on_fail do
 
-    var map: ArcSeqMap String U64 = SeqMap.arc_empty ()
+    var map: SeqMap String U64 = SeqMap.empty ()
     for i in 0 .. 3u64 do
         map := insert map (name i) i
     short = clone map

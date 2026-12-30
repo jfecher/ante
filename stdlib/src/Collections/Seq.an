@@ -1,7 +1,7 @@
 import Std.C.malloc, calloc, realloc, memcpy, free
 import Std.Mem.Type, null, ptr_to_ref, replace, transmute
 import Std.Bitwise.type, band, bxor, shl, shr, bitwise_u64, bitwise_usz
-import Std.Sync.MaybeAtomic.type, Local, Shared, is_shared, load_acquire, load_unordered, store_release, fetch_add_relaxed, fetch_sub_acq_rel, compare_and_swap_acq_rel
+import Std.Sync.Atomic.type, load_acquire, load_unordered, store_release, store_relaxed, fetch_add_relaxed, fetch_sub_acq_rel, compare_and_swap_acq_rel
 
 /// A persistent, growable array. Performance is meant to be comparable to a mutable Vec.
 ///
@@ -18,16 +18,10 @@ import Std.Sync.MaybeAtomic.type, Local, Shared, is_shared, load_acquire, load_u
 /// - Calling `set` on clones is O(N) on each fresh clone.
 ///
 /// Reusing the same Seq generally results in the best performance.
-///
-/// Seq is not thread-safe. Use ArcSeq to share clones between threads.
 #pub
-type Seq t (mode = Local) =
+type Seq t =
     len: U32
-    data: Ptr (Data mode t)   // the lowest bit is set when the Data has a prefix
-
-/// Thread-safe version of a Seq
-#pub
-type ArcSeq t = Seq t Shared
+    data: Ptr (Data t)   // the lowest bit is set when the Data has a prefix
 
 // The parts of a Seq:
 // - The array holds the elements inline after the Data header. Each Seq reads only its first
@@ -50,17 +44,17 @@ type ArcSeq t = Seq t Shared
 // - `fork_point` is 0 when `parent` is null.
 // - `start` is 0 exactly when `prefix` is null. A prefix has no prefix of its own.
 // - A prefix is always an ancestor through `parent`, which is what keeps it alive.
-type Data mode t =
-    rc: MaybeAtomic U64 mode          // 64 bits wide to keep `elements` 16-byte aligned
-    written: MaybeAtomic U32 mode     // the index after the last element written
-    collapsing: MaybeAtomic U32 mode  // either has_parents, being_collapsed or no_parents
-    pinned: MaybeAtomic U32 mode      // no Seq other than the leader has a len greater than this
-    branched: MaybeAtomic U32 mode    // set by the first Seq to fork from this array while it is full
+type Data t =
+    rc: Atomic U64          // 64 bits wide to keep `elements` 16-byte aligned
+    written: Atomic U32     // the index after the last element written
+    collapsing: Atomic U32  // either has_parents, being_collapsed or no_parents
+    pinned: Atomic U32      // no Seq other than the leader has a len greater than this
+    branched: Atomic U32    // set by the first Seq to fork from this array while it is full
     cap: U32                          // the array is full when `written` reaches this
     fork_point: U32                   // elements below this index are borrowed from `parent`
     start: U32                        // the index of the first element stored here. Lower ones are in `prefix`.
-    parent: Ptr (Data mode t)
-    prefix: Ptr (Data mode t)
+    parent: Ptr (Data t)
+    prefix: Ptr (Data t)
     overrides: U64                    // either 0, a bitmap with its lowest bit set, or a pointer to a larger bitmap
     elements: t                       // each element stored inline. Ante can't express this yet
     // element2...
@@ -68,33 +62,17 @@ type Data mode t =
 
 /// Return an empty sequence
 #pub
-empty (): Seq t = empty_in ()
-
-#pub
-arc_empty (): ArcSeq t = empty_in ()
-
-empty_in (): Seq t mode = Seq 0 (null ())
+empty (): Seq t = Seq 0 (null ())
 
 /// Create a sequence holding each item from the given stream
 #pub
 of (stream: s) {Stream s t e} {Drop t e}: Seq t can e =
     foldl stream (empty ()) push
 
-#pub
-arc_of (stream: s) {Stream s t e} {Drop t e}: ArcSeq t can e =
-    foldl stream (arc_empty ()) push
-
 /// Create a sequence with the given initial capacity
 #pub
 with_capacity (capacity: Usz): Seq t =
-    with_capacity_in capacity
-
-#pub
-arc_with_capacity (capacity: Usz): ArcSeq t =
-    with_capacity_in capacity
-
-with_capacity_in (capacity: Usz): Seq t mode =
-    if capacity == 0 then empty_in ()
+    if capacity == 0 then empty ()
     else Seq 0 (new_data (U32 capacity))
 
 // The states of `collapsing`
@@ -106,9 +84,9 @@ no_parents: U32 = 2
 min_prefix_bytes: Usz = 256
 
 /// Allocates an empty Data with room for `cap` elements
-new_data (cap: U32): Ptr (Data mode t) =
-    size = size_of (MkType: Type (Data mode t)) + (Usz cap - 1) * size_of (MkType: Type t)
-    data: Ptr (Data mode t) = malloc size
+new_data (cap: U32): Ptr (Data t) =
+    size = size_of (MkType: Type (Data t)) + (Usz cap - 1) * size_of (MkType: Type t)
+    data: Ptr (Data t) = malloc size
     d = ptr_to_ref data ~> trust_me
     d.rc.value := 1
     d.written.value := 0
@@ -124,25 +102,25 @@ new_data (cap: U32): Ptr (Data mode t) =
     data
 
 /// The Data of `seq`, with the prefix bit removed from its pointer
-data_of (seq: ref Seq t mode): Ptr (Data mode t) =
+data_of (seq: ref Seq t): Ptr (Data t) =
     trust_me do
     address: Usz = transmute seq.data
     transmute (address - band address 1)
 
 /// Returns `data` as a Seq stores it, which is with the lowest bit set if it has a prefix
-with_prefix_bit (data: Ptr (Data mode t)): Ptr (Data mode t) =
+with_prefix_bit (data: Ptr (Data t)): Ptr (Data t) =
     trust_me do
     if (ptr_to_ref data).start == 0 then return data
     address: Usz = transmute data
     transmute (address + 1)
 
 /// True if the Data of this seq has a prefix
-has_prefix (seq: ref Seq t mode): Bool =
+has_prefix (seq: ref Seq t): Bool =
     address: Usz = trust_me do transmute seq.data
     band address 1 != 0
 
 /// A pointer to the element at `index` of `seq`. It points into the prefix when `index` is below `start`.
-element_ptr (seq: ref Seq t mode) (index: Usz): Ptr t =
+element_ptr (seq: ref Seq t) (index: Usz): Ptr t =
     trust_me do
     if not has_prefix seq then
         return offset seq.data.elements index
@@ -154,7 +132,7 @@ element_ptr (seq: ref Seq t mode) (index: Usz): Ptr t =
 
 /// Copies the first `count` elements of `data` to the start of `buffer`.
 /// Elements below `start` are copied from the prefix.
-copy_elements (buffer: Ptr (Data mode t)) (data: Ptr (Data mode t)) (count: U32): Unit =
+copy_elements (buffer: Ptr (Data t)) (data: Ptr (Data t)) (count: U32): Unit =
     trust_me do
     d = ptr_to_ref data
     size = size_of (MkType: Type t)
@@ -166,46 +144,48 @@ copy_elements (buffer: Ptr (Data mode t)) (data: Ptr (Data mode t)) (count: U32)
 
 /// The number of elements currently in this Seq
 #pub
-len (seq: ref Seq a mode): Usz = Usz seq.len
+len (seq: ref Seq a): Usz = Usz seq.len
 
 /// True if this Seq has no elements
 #pub
-is_empty (seq: ref Seq a mode): Bool = seq.len == 0
+is_empty (seq: ref Seq a): Bool = seq.len == 0
 
 /// Push an element to this sequence, returning a new sequence.
 #pub
-push (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
+push (var seq: Seq t) (elem: t) {Drop t e}: Seq t can e =
     if seq.data == null () then
         seq.data := new_data 1
 
-    // The fast path needs an array with no prefix, room for the element, and nothing written
-    // past `len`. An ArcSeq must also hold the only reference to it.
-    if not has_prefix seq then
-        d = trust_me do ptr_to_ref seq.data
-        if (not is_shared (MkType: Type mode) or load_acquire d.rc == 1)
-            and seq.len < d.cap
-            and seq.len == d.written.value
-        then
-            trust_me do seq.data.elements.[len seq] := elem
-            seq.len += 1
-            d.written.value := seq.len
-            return seq
+    // `push_slow` is called from two places here, which keeps it from being inlined
+    // TODO: Add some fine-grained inlining attributes
+    if has_prefix seq then
+        return push_slow seq elem
+
+    // The fast path needs the leader, room for the element, and nothing written past `len`.
+    // A Seq stays the leader while it is owned by value, since only a clone of it can end that.
+    d = trust_me do ptr_to_ref seq.data
+    if seq.len > load_unordered d.pinned and seq.len < d.cap and seq.len == load_unordered d.written then
+        trust_me do seq.data.elements.[len seq] := elem
+        seq.len += 1
+        store_relaxed d.written seq.len
+        return seq
     push_slow seq elem
 
 /// The slow path of `push`. It handles a prefix, a shared array, a full array and a Seq that was popped.
-push_slow (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
+push_slow (var seq: Seq t) (elem: t) {Drop t e}: Seq t can e =
     data = data_of seq
     d = ptr_to_ref data ~> trust_me
     start = d.start
     new_len = seq.len + 1
-    exclusive = load_acquire d.rc == 1
 
     // This is the fast path again for an array that has a prefix
-    if (not is_shared (MkType: Type mode) or exclusive) and seq.len < d.cap and seq.len == d.written.value then
+    if seq.len > load_unordered d.pinned and seq.len < d.cap and seq.len == load_unordered d.written then
         trust_me do data.elements.[Usz (seq.len - start)] := elem
-        d.written.value := new_len
+        store_relaxed d.written new_len
         seq.len := new_len
         return seq
+
+    exclusive = load_acquire d.rc == 1
 
     // The array is full. This is tested separately so that `push_exclusive` has two call
     // sites, which keeps it from being inlined here.
@@ -234,7 +214,7 @@ push_slow (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
 
 /// Writes `elem` at the end of `seq`.
 /// Requires that the array has room and that no other Seq can write to it.
-push_in_place (var seq: Seq t mode) (elem: t): Seq t mode =
+push_in_place (var seq: Seq t) (elem: t): Seq t =
     data = data_of seq
     d = trust_me do ptr_to_ref data
     trust_me do data.elements.[Usz (seq.len - d.start)] := elem
@@ -243,20 +223,23 @@ push_in_place (var seq: Seq t mode) (elem: t): Seq t mode =
     seq
 
 /// Drops the elements at indices `start .. end`. Requires that none of them are in the prefix.
-drop_range (data: Ptr (Data mode t)) (start: U32) (end: U32) {Drop t e}: Unit can e = trust_me do
+drop_range (data: Ptr (Data t)) (start: U32) (end: U32) {Drop t e}: Unit can e =
+    trust_me do
     d = ptr_to_ref data
     for i in start .. end do
         drop <| deref data.elements.[Usz (i - d.start)]
 
 /// Pushes to a Seq that holds the only reference to its Data
-push_exclusive (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
+push_exclusive (var seq: Seq t) (elem: t) {Drop t e}: Seq t can e =
     drop_popped seq
     data = data_of seq
     d = trust_me do ptr_to_ref data
 
+    // No other Seq is left to have pinned this array, so this one becomes its leader
+    d.pinned.value := 0
+
     if seq.len == d.cap then
-        // No other Seq is left to have pinned this array or forked from it
-        d.pinned.value := 0
+        // No other Seq is left to have forked from this array
         d.branched.value := 0
         collapse_parents data
         seq := grow seq
@@ -266,7 +249,7 @@ push_exclusive (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
 /// Doubles the capacity of a full `seq`. An array that stores as many elements as its prefix
 /// does is joined with the prefix into one array.
 /// Requires that `seq` holds the only reference to its Data.
-grow (var seq: Seq t mode): Seq t mode =
+grow (var seq: Seq t): Seq t =
     data = data_of seq
     d = trust_me do ptr_to_ref data
     tail = seq.len - d.start
@@ -274,8 +257,8 @@ grow (var seq: Seq t mode): Seq t mode =
         cap = seq.len * 2
         return own_prefix seq cap
 
-    size = size_of (MkType: Type (Data mode t)) + (Usz tail * 2 - 1) * size_of (MkType: Type t)
-    moved: Ptr (Data mode t) = realloc data size
+    size = size_of (MkType: Type (Data t)) + (Usz tail * 2 - 1) * size_of (MkType: Type t)
+    moved: Ptr (Data t) = realloc data size
     m = trust_me do ptr_to_ref moved
     m.cap := m.start + tail * 2
     seq.data := with_prefix_bit moved
@@ -283,10 +266,10 @@ grow (var seq: Seq t mode): Seq t mode =
 
 /// Moves `seq` to a single array with room for `cap` elements that holds its prefix as well.
 /// Requires that `seq` holds the only reference to its Data.
-own_prefix (var seq: Seq t mode) (cap: U32): Seq t mode =
+own_prefix (var seq: Seq t) (cap: U32): Seq t =
     data = data_of seq
-    buffer: Ptr (Data mode t) = new_data cap
-    memcpy buffer data (size_of (MkType: Type (Data mode t)))
+    buffer: Ptr (Data t) = new_data cap
+    memcpy buffer data (size_of (MkType: Type (Data t)))
     copy_elements buffer data (trust_me do ptr_to_ref data).written.value
     free data
 
@@ -299,7 +282,7 @@ own_prefix (var seq: Seq t mode) (cap: U32): Seq t mode =
 
 /// Drops the elements that were popped from `seq` and are still owned by its Data.
 /// Requires that `seq` holds the only reference to its Data.
-drop_popped (seq: ref Seq t mode) {Drop t e}: Unit can e =
+drop_popped (seq: ref Seq t) {Drop t e}: Unit can e =
     data = data_of seq
     d = trust_me do ptr_to_ref data
     if seq.len < d.written.value then
@@ -311,7 +294,7 @@ drop_popped (seq: ref Seq t mode) {Drop t e}: Unit can e =
             d.fork_point := seq.len
 
 /// Pushes by moving `seq` to a new Data that borrows its elements from the old one
-push_fork (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
+push_fork (var seq: Seq t) (elem: t) {Drop t e}: Seq t can e =
     data = data_of seq
     collapse_parents data
     d = trust_me do ptr_to_ref data
@@ -332,7 +315,7 @@ push_fork (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
     growing = full and compare_and_swap_acq_rel d.branched 0 1 == 0
     small = Usz len * size_of (MkType: Type t) < min_prefix_bytes
 
-    var buffer: Ptr (Data mode t) = null ()
+    var buffer: Ptr (Data t) = null ()
     if growing or small or tail >= start then
         buffer := new_data (if full or small then max (len * 2) 1 else len + max (len / 8) 4)
         copy_elements buffer data len
@@ -362,7 +345,7 @@ push_fork (var seq: Seq t mode) (elem: t) {Drop t e}: Seq t mode can e =
     seq
 
 /// Moves `seq` to a new array that borrows every element from the old one
-fork (seq: mut Seq t mode) {Drop t e}: Unit can Mutate 'seq, e =
+fork (seq: mut Seq t) {Drop t e}: Unit can Mutate 'seq, e =
     data = data_of seq
     collapse_parents data
 
@@ -377,10 +360,10 @@ fork (seq: mut Seq t mode) {Drop t e}: Unit can Mutate 'seq, e =
 
     seq.data := buffer
 
-/// Return a new `Seq t mode` without the last element.
+/// Return a new `Seq t` without the last element.
 /// Returns the popped element if this seq was non-empty.
 #pub
-pop (var seq: Seq t mode) {Copy t}: Seq t mode, Maybe t =
+pop (var seq: Seq t) {Copy t}: Seq t, Maybe t =
     if not is_empty seq then
         elem = get_copied seq (len seq - 1)
         seq.len -= 1
@@ -391,7 +374,7 @@ pop (var seq: Seq t mode) {Copy t}: Seq t mode, Maybe t =
 /// Same as `pop` but does not return the last element, and thus
 /// does not require a `Copy` constraint
 #pub
-remove_last (var seq: Seq t mode): Seq t mode =
+remove_last (var seq: Seq t): Seq t =
     if not is_empty seq then
         seq.len -= 1
     seq
@@ -399,20 +382,20 @@ remove_last (var seq: Seq t mode): Seq t mode =
 /// Retrieve the element at the given index and copy it.
 // TODO: This can probably be removed since ante changed its shared-ref semantics
 #pub
-get_copied (seq: ref Seq t mode) (index: Usz) {Copy t}: Maybe t =
+get_copied (seq: ref Seq t) (index: Usz) {Copy t}: Maybe t =
     match get seq index
     | Some x -> Some x.*
     | None -> None
 
 /// Retrieve the element at the given index
 #pub
-get (seq: imm Seq t mode) (index: Usz): Maybe (imm! t) =
+get (seq: imm Seq t) (index: Usz): Maybe (imm! t) =
     if index < len seq then
         Some (trust_me do ptr_to_ref (element_ptr seq index))
     else None
 
 #pub
-impl extract_seq: Extract (ref 's Seq t mode) Usz (imm 's! t) Panic with
+impl extract_seq: Extract (ref 's Seq t) Usz (imm 's! t) Panic with
     (.[]) seq index =
         match get seq index
         | Some elem -> elem
@@ -420,13 +403,13 @@ impl extract_seq: Extract (ref 's Seq t mode) Usz (imm 's! t) Panic with
 
 /// Return `seq` with the element at `index` replaced
 #pub
-set (seq: Seq t mode) (index: Usz) (elem: t) {Drop t e}: Seq t mode can Panic, e =
+set (seq: Seq t) (index: Usz) (elem: t) {Drop t e}: Seq t can Panic, e =
     if index >= len seq then
         panic "Seq index out of bounds"
     set_in_bounds seq (U32 index) elem
 
 /// The same as `set` for an `index` that is known to be in bounds
-set_in_bounds (seq: Seq t mode) (index: U32) (elem: t) {Drop t e}: Seq t mode can e =
+set_in_bounds (seq: Seq t) (index: U32) (elem: t) {Drop t e}: Seq t can e =
     data = data_of seq
     d = trust_me do ptr_to_ref data
     exclusive = load_acquire d.rc == 1
@@ -438,7 +421,7 @@ set_in_bounds (seq: Seq t mode) (index: U32) (elem: t) {Drop t e}: Seq t mode ca
 
 /// The slow path of `set`. It handles an element that is borrowed from a parent and a Data
 /// that is shared with another Seq.
-set_shared (var seq: Seq t mode) (index: U32) (elem: t) (exclusive: Bool) {Drop t e}: Seq t mode can e =
+set_shared (var seq: Seq t) (index: U32) (elem: t) (exclusive: Bool) {Drop t e}: Seq t can e =
     data = data_of seq
     d = trust_me do ptr_to_ref data
     if not exclusive then
@@ -467,22 +450,22 @@ set_shared (var seq: Seq t mode) (index: U32) (elem: t) (exclusive: Bool) {Drop 
     seq
 
 #pub
-impl insert_seq {Drop t e}: Insert (mut 's Seq t mode) Usz t (Panic & Mutate 's & e) with
+impl insert_seq {Drop t e}: Insert (mut 's Seq t) Usz t (Panic & Mutate 's & e) with
     (.[]:=) seq index elem =
         if index >= len seq then
             panic "Seq index out of bounds"
 
         // The Seq is taken out so that a Drop handler cannot clone it while it is being modified
-        taken = replace seq (empty_in ())
+        taken = replace seq (empty ())
         seq := set_in_bounds taken (U32 index) elem
 
 /// True if no other Seq and no fork can read the elements of `seq` from `index` onward
-is_private_from (seq: ref Seq t mode) (index: U32): Bool =
+is_private_from (seq: ref Seq t) (index: U32): Bool =
     pinned = load_acquire (trust_me do ptr_to_ref (data_of seq)).pinned
     seq.len > pinned and index >= pinned
 
 /// Stores `elem` at `index` and drops the element it replaces. Requires that `data` owns that element.
-replace_element (data: Ptr (Data mode t)) (index: U32) (elem: t) {Drop t e}: Unit can e = trust_me do
+replace_element (data: Ptr (Data t)) (index: U32) (elem: t) {Drop t e}: Unit can e = trust_me do
     i = Usz (index - (ptr_to_ref data).start)
     old = deref data.elements.[i]
     data.elements.[i] := elem
@@ -497,18 +480,18 @@ override_words (overrides: U64): Ptr U64 =
     trust_me do transmute (Usz overrides)
 
 /// The bitmap word that covers `index`, shifted so that the bit for `index` is the lowest
-override_bits (d: ref Data mode t) (index: U32): U64 =
+override_bits (d: ref Data t) (index: U32): U64 =
     if is_inline d.overrides then
         shr d.overrides (U64 index + 1)
     else
         shr (trust_me do (override_words d.overrides).[Usz index / 64].*) (U64 index % 64)
 
 /// True if the borrowed element at `index` was replaced by one that `d` owns
-is_overridden (d: ref Data mode t) (index: U32): Bool =
+is_overridden (d: ref Data t) (index: U32): Bool =
     d.overrides != 0 and band (override_bits d index) 1 != 0
 
 /// Flips the bit that records whether the borrowed element at `index` was replaced
-toggle_override (data: Ptr (Data mode t)) (index: U32): Unit =
+toggle_override (data: Ptr (Data t)) (index: U32): Unit =
     d = trust_me do ptr_to_ref data
     if d.overrides == 0 then
         d.overrides := if d.fork_point < 64 then 1 else
@@ -523,7 +506,7 @@ toggle_override (data: Ptr (Data mode t)) (index: U32): Unit =
         trust_me do words.[word_index] := bxor words.[word_index].* (shl 1 (U64 index % 64))
 
 /// The first replaced index in `start .. end`, or `end` if there is none
-next_override (d: ref Data mode t) (start: U32) (end: U32): U32 =
+next_override (d: ref Data t) (start: U32) (end: U32): U32 =
     if d.overrides == 0 then
         return end
     var i = start
@@ -543,7 +526,7 @@ free_overrides (overrides: U64): Unit =
         free (override_words overrides)
 
 /// Drops the replaced elements at indices `start .. end` and clears their bits
-drop_overrides (data: Ptr (Data mode t)) (start: U32) (end: U32) {Drop t e}: Unit can e = trust_me do
+drop_overrides (data: Ptr (Data t)) (start: U32) (end: U32) {Drop t e}: Unit can e = trust_me do
     d = ptr_to_ref data
     var i = next_override d start end
     while i < end do
@@ -553,7 +536,7 @@ drop_overrides (data: Ptr (Data mode t)) (start: U32) (end: U32) {Drop t e}: Uni
 
 /// Moves the overrides of `parent` to `child` before `parent` is freed.
 /// A replaced element that `child` does not borrow is dropped.
-merge_overrides (child_ptr: Ptr (Data mode t)) (parent_ptr: Ptr (Data mode t)) {Drop t e}: Unit can e = trust_me do
+merge_overrides (child_ptr: Ptr (Data t)) (parent_ptr: Ptr (Data t)) {Drop t e}: Unit can e = trust_me do
     child = ptr_to_ref child_ptr
     parent = ptr_to_ref parent_ptr
 
@@ -577,8 +560,8 @@ merge_overrides (child_ptr: Ptr (Data mode t)) (parent_ptr: Ptr (Data mode t)) {
     free_overrides parent.overrides
 
 #pub
-impl print_seq {p: Display t e}: Display (Seq t mode) e with
-    print (seq: ref Seq t mode): Unit =
+impl print_seq {p: Display t e}: Display (Seq t) e with
+    print (seq: ref Seq t): Unit =
         print "["
         for i in 0 .. len seq do
             if i != 0 then print ", "
@@ -586,29 +569,29 @@ impl print_seq {p: Display t e}: Display (Seq t mode) e with
         print "]"
 
 /// Adds a reference to the Data of `seq` and pins it at the length of `seq`
-retain (seq: ref Seq t mode): Unit =
+retain (seq: ref Seq t): Unit =
     d = trust_me do ptr_to_ref (data_of seq)
     _ = fetch_add_relaxed d.rc 1
     pin d.pinned seq.len
 
 /// Raises `pinned` to at least `len`
-pin (pinned: ref MaybeAtomic U32 mode) (len: U32): Unit =
+pin (pinned: ref Atomic U32) (len: U32): Unit =
     current = load_acquire pinned
     // A failed swap means another clone of the same Seq has already stored `len`
     if current < len then
         _ = compare_and_swap_acq_rel pinned current len
 
 #pub
-impl clone_seq: Clone (Seq t mode) with
+impl clone_seq: Clone (Seq t) with
     // bug: multiple matching implicits if we just return `seq`
-    clone (seq: ref (Seq t mode)) =
+    clone (seq: ref (Seq t)) =
         if seq.data != null () then
             retain seq
         trust_me do deref seq
 
 #pub
-impl drop_seq {Drop t e}: Drop (Seq t mode) e with
-    drop (seq: Seq t mode) =
+impl drop_seq {Drop t e}: Drop (Seq t) e with
+    drop (seq: Seq t) =
         if seq.data != null () then
             data = data_of seq
             if load_acquire (trust_me do ptr_to_ref data).rc != 1 then
@@ -617,7 +600,7 @@ impl drop_seq {Drop t e}: Drop (Seq t mode) e with
 
 /// Called when a Seq of length `len` is dropped. If it was the leader then no other Seq can read
 /// the elements past `pinned`. They are dropped so that another Seq can become the leader.
-discard_unseen (data: Ptr (Data mode t)) (len: U32) {Drop t e}: Unit can e =
+discard_unseen (data: Ptr (Data t)) (len: U32) {Drop t e}: Unit can e =
     d = trust_me do ptr_to_ref data
     pinned = load_acquire d.pinned
     if len > pinned then
@@ -626,7 +609,7 @@ discard_unseen (data: Ptr (Data mode t)) (len: U32) {Drop t e}: Unit can e =
 
 /// Merges each parent of `child` into it for as long as `child` holds the only reference to
 /// that parent. `child` takes ownership of the elements it borrowed. The prefix is never merged.
-collapse_parents (child_ptr: Ptr (Data mode t)) {Drop t e}: Unit can e = trust_me do
+collapse_parents (child_ptr: Ptr (Data t)) {Drop t e}: Unit can e = trust_me do
     child = ptr_to_ref child_ptr
     if load_acquire child.collapsing == no_parents then
         return ()
@@ -653,7 +636,7 @@ collapse_parents (child_ptr: Ptr (Data mode t)) {Drop t e}: Unit can e = trust_m
 
 /// Gives up one reference to `data`. A Data with no references left is freed along with its
 /// reference to its parent.
-release (var data: Ptr (Data mode t)) {Drop t e}: Unit can e =
+release (var data: Ptr (Data t)) {Drop t e}: Unit can e =
     while data != null () do
         current = trust_me do ptr_to_ref data
         if fetch_sub_acq_rel current.rc 1 != 1 then break
@@ -668,7 +651,7 @@ release (var data: Ptr (Data mode t)) {Drop t e}: Unit can e =
         data := parent
 
 #pub
-impl stream_seq: Stream (imm Seq a mode) (imm a) e with
+impl stream_seq: Stream (imm Seq a) (imm a) e with
     stream seq = trust_me do
         if not has_prefix seq then
             for i in 0 .. len seq do
@@ -684,7 +667,7 @@ impl stream_seq: Stream (imm Seq a mode) (imm a) e with
                 emit (offset data.elements (i - start) |> ptr_to_ref)
 
 #pub
-impl eq_seq {Eq t e}: Eq (Seq t mode) e with
+impl eq_seq {Eq t e}: Eq (Seq t) e with
     (==) l r =
         if l.len != r.len then
             return false
@@ -695,7 +678,7 @@ impl eq_seq {Eq t e}: Eq (Seq t mode) e with
         true
 
 #pub
-impl cmp_seq {Cmp t}: Cmp (Seq t mode) with
+impl cmp_seq {Cmp t}: Cmp (Seq t) with
     (<) l r = trust_me do
         n = if l.len < r.len then len l else len r
         for i in 0 .. n do
