@@ -1,0 +1,37 @@
+/// An end-exclusive range of values from `start` (inclusive) to `end`
+/// (exclusive): `start .. end` contains every value `x` with
+/// `start <= x < end`.
+#pub
+type Range t = start: t, end: t
+
+#pub
+impl copy_range {Copy t}: Copy (Range t) with (.*) x = trust_me do deref x
+
+/// True if `x` lies within `range`: `range.start <= x < range.end`.
+/// Ranges are end-exclusive, so `range.end` itself is not contained,
+/// and neither is any value when the range is backwards.
+#pub
+contains (range: ref Range t) (x: ref t) {Cmp t}: Bool =
+    range.start <= x and x < range.end
+
+/// True if `range` contains no values, i.e. `range.end <= range.start`.
+#pub
+is_empty (range: ref Range t) {Cmp t}: Bool = range.end <= range.start
+
+/// The number of values in `range`. Empty and backwards ranges
+/// have a length of zero.
+#pub
+len (range: ref Range t) {Sub t} {Cmp t} {Copy t}: t =
+    if range.end <= range.start then range.start - range.start
+    else range.end - range.start
+
+#pub
+impl eq_range {Eq t e}: Eq (Range t) e with
+    (==) l r = l.start == r.start and l.end == r.end
+
+#pub
+impl display_range {Display t e}: Display (Range t) e with
+    print r =
+        print r.start
+        print ".."
+        print r.end

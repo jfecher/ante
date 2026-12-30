@@ -489,7 +489,7 @@ mod tests {
         assert_eq!(search_type(&session, prelude, "Maybe"), "");
         assert_eq!(search_type(&session, prelude, "Panic"), "");
         assert_eq!(search_type(&session, prelude, "Cast"), "");
-        assert_eq!(search_type(&session, prelude, "Range"), r#"{"p":[0,0],"i":[],"r":["Range",0],"e":[]}"#);
+        assert_eq!(search_type(&session, "Std.Range", "Range"), r#"{"p":[0,0],"i":[],"r":["Range",0],"e":[]}"#);
 
         // Variants, methods and operations are members
         assert_eq!(member_type(&session, prelude, "Maybe", "Some"), r#"{"p":[0],"i":[],"r":["Maybe",0],"e":[]}"#);

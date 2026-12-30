@@ -8,6 +8,7 @@ import Std.Fail.type, fail, try, on_fail, fail_if, or_panic, panic_on_fail, abor
 import Std.Stream.type, impl, stream, Emit, emit, iter, map, filter, foldl, (for), (while), Loop, (break), (continue)
 import Std.Collections.Vec.module, type, impl
 import Std.Collections.Seq.module, type, impl
+import Std.Range.module, type, impl
 import Std.String.type, len, append_string, clone_string, drop_string, eq_string, cmp_string
 import Std.Slice.impl
 import Std.Cast.type, impl, cast, TryCast, try_cast
@@ -72,18 +73,12 @@ export String, Cast, cast, cast_same, cast_ptr_usz, cast_usz_ptr, cast_u8_u16, c
     Vec, print_vec, extract_vec, insert_vec, stream_vec, stream_ref_vec, eq_vec, drop_vec, clone_vec, cmp_vec,
     Seq, clone_seq, drop_seq, print_seq, stream_seq, eq_seq, cmp_seq, extract_seq, insert_seq, eq_string,
     cmp_string, cmp_array, copy_slice, extract_slice, extract_ref_slice, insert_slice, stream_slice,
-    print_slice, cmp_slice, Unsafe, trust_me
+    print_slice, cmp_slice, Unsafe, trust_me, Range, copy_range, eq_range, display_range
 
 #pub
 type Maybe t =
    | None
    | Some t
-
-#pub
-type Range t = start: t, end: t
-
-#pub
-impl copy_range {Copy t}: Copy (Range t) with (.*) x = trust_me do deref x
 
 #pub
 (..) (start: t) (end: t): Range t = Range start end
