@@ -1,11 +1,19 @@
-import Std.C.fwrite, ungetc, free, copy_file, copy_cstring
+import Std.C.fread, fwrite, ungetc, malloc, realloc, free, copy_file, copy_cstring
 import Std.C
-import Std.Mem.null
+import Std.Mem.null, transmute
+import Std.Slice.type
 import Std.String
 
 #pub
 type File = c_file: C.File
 
+/// A mode in which a file can be opened.
+///
+/// The mode specifies whether the file is "read", "write", "readwrite" or "append",
+/// and whether the file is in "text" or "binary" mode.
+///
+/// In "write"-only modes the file is still readable, but is truncated on opening.
+/// In "append" modes, the file is positioned at the end of the file.
 #pub
 type FileMode =
    | Read
@@ -55,14 +63,74 @@ impl drop_file: Drop File Fs with
     drop f =
         _ = fclose f.c_file
 
-/// Convenience function for using feof with better types
+/// Return `true` when `f` reached "end of file" during a previous read, and `false` otherwise.
 #pub
 eof (f: ref File): Bool can Fs =
     feof f.c_file != 0
 
+/// Read the remainder of the file into a Vec of bytes.
+/// Fails if the file can't be read.
 #pub
-write (f: mut File) (text: String): Unit can Fs =
-    _ = fwrite (trust_me do transmute text.characters) 1 (String.len text) f.c_file
+read_bytes (file: File): Vec U8 can Fs, Fail =
+    var capacity = 4096usz
+    var data: Ptr U8 = malloc capacity
+    var len = 0usz
+
+    while data != null () do
+        len += fread (trust_me do offset data len) 1 (capacity - len) file.c_file
+        if len < capacity then break
+        capacity *= 2
+        data := realloc data capacity
+
+    read_error = data == null () or ferror file.c_file != 0
+    close file
+    fail_if read_error
+    Vec data len capacity
+
+/// Read the remainder of the file into a String.
+/// Fails if the file can't be read or its contents aren't UTF-8.
+#pub
+read (file: File): String can Fs, Fail =
+    var contents = ""
+    var chunk = 4096usz
+
+    while chunk != 0 do
+        start = len contents
+        contents := trust_me do extend_uninitialized contents chunk
+        read = fread (trust_me do transmute (offset contents.characters start)) 1 chunk file.c_file
+        if read < chunk then
+            contents := substr contents 0 (start + read)
+            break
+        // Double the string each time, up to the largest length a String can have
+        // TODO: Add a u32_max constant
+        chunk := min (len contents) (0xFFFF_FFFF - len contents)
+
+    // Filling the string without a short read means the file is too large
+    read_error = chunk == 0 or ferror file.c_file != 0
+    close file
+    fail_if read_error
+    fail_if (not String.is_valid_utf8 contents)
+    contents
+
+/// Write `bytes` to the file, overwriting data when not positioned at
+/// the end of the file. Fails if the file can't be written to.
+///
+/// `file` must be opened in a write-capable mode.
+#pub
+write_bytes (f: mut File) (bytes: Slice '_ u8): Unit can Fs, Fail =
+    count = len bytes
+    written = fwrite (trust_me do transmute bytes.data) 1 count f.c_file
+    fail_if (written != count)
+
+/// Write `bytes` to the file, overwriting data when not positioned at
+/// the end of the file.  Fails if the file can't be written to.
+///
+/// `file` must be opened in a write-capable mode.
+#pub
+write (f: mut File) (text: String): Unit can Fs, Fail =
+    count = len text
+    written = fwrite (trust_me do transmute text.characters) 1 count f.c_file
+    fail_if (written != count)
 
 /// Handles `Print` by writing everything printed to `file`
 #pub
