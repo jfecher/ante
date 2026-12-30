@@ -46,6 +46,7 @@ main () =
     // intersperse:
     assert <| (intersperse abc_stream ", " |> join) == "a, b, c"
     test_predicates ()
+    test_strip ()
     test_parse ()
 
     // replace:
@@ -110,6 +111,25 @@ test_predicates () =
     assert <| trim_end "  hi  " == "  hi"
     assert <| trim "   " == ""
     assert <| trim "no-trim" == "no-trim"
+
+test_strip () =
+    assert <| strip_prefix "libfoo.an" "lib" is Some rest and rest == "foo.an"
+    assert <| strip_prefix "foo.an" "lib" is None
+    assert <| strip_prefix "abc" "abc" is Some rest and rest == ""
+    assert <| strip_prefix "abc" "" is Some rest and rest == "abc"
+    assert <| strip_prefix "ab" "abc" is None
+    assert <| strip_prefix "héllo" "hé" is Some rest and rest == "llo"
+    assert <| strip_suffix "foo.an" ".an" is Some rest and rest == "foo"
+    assert <| strip_suffix "foo.an" ".rs" is None
+    assert <| strip_suffix "abc" "abc" is Some rest and rest == ""
+    assert <| strip_suffix "abc" "" is Some rest and rest == "abc"
+    assert <| strip_suffix "abc" "zabc" is None
+    assert <| strip_suffix "héllo" "lo" is Some rest and rest == "hél"
+
+    // The stripped result shares the original string's characters:
+    original = string_of (chars "hello world")
+    assert <| strip_prefix (clone original) "hello " is Some rest and rest == "world"
+    assert_eq original "hello world"
 
 test_parse () =
     assert <| (try do parse_i32 "0") is Some 0
