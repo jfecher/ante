@@ -439,6 +439,34 @@ ends_with (s: ref String) (suffix: ref String): Bool =
         skip = len s - len suffix
         memcmp (trust_me do offset_bytes s.characters skip) suffix.characters (len suffix) == 0
 
+/// Returns the substring of `s` after `prefix`, or None if `s` does not
+/// start with `prefix`.
+///
+/// The result shares the characters of `s` and does not allocate.
+///
+/// Example: `strip_prefix "libfoo.an" "lib" // Some "foo.an"`
+#pub
+strip_prefix (s: String) (prefix: String): Maybe String =
+    if not starts_with s prefix then None
+    else
+        prefix_len = len prefix
+        length = len s
+        Some (substr s prefix_len length)
+
+/// Returns the substring of `s` before `suffix`, or None if `s` does not
+/// end with `suffix`.
+///
+/// The result shares the characters of `s` and does not allocate.
+///
+/// Example: `strip_suffix "foo.an" ".an" // Some "foo"`
+#pub
+strip_suffix (s: String) (suffix: String): Maybe String =
+    if not ends_with s suffix then None
+    else
+        suffix_len = len suffix
+        length = len s
+        Some (substr s 0 (length - suffix_len))
+
 /// True if `needle` appears anywhere in `s`. O(n*m) naive scan.
 #pub
 contains (s: ref String) (needle: ref String): Bool =
