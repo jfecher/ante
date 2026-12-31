@@ -148,8 +148,8 @@ fourth ((_: a), (_: b), (_: c), d) {Drop a e} {Drop b e} {Drop c e} = d
 fifth ((_: a), (_: b), (_: c), (_: d), e) {Drop a eff} {Drop b eff} {Drop c eff} {Drop d eff} = e
 
 #pub
-trait Append a =
-    (++): fn a a -> a
+trait Append a (e: effect) =
+    (++): fn a a -> a can e
 
 #pub
 (;) (_: a) (second: b) {Drop a e} = second

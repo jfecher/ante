@@ -43,29 +43,21 @@ std::thread_local! {
     static READER: RefCell<Option<Arc<Source>>> = const { RefCell::new(None) };
 }
 
-/// Encode `value` into a spare buffer of the current [Writer], returning `None` outside of [write]
-fn encode<T: Serialize + ?Sized>(value: &T) -> Option<postcard::Result<Vec<u8>>> {
-    let spare = WRITER.with(|writer| Some(writer.borrow_mut().as_mut()?.spare.pop().unwrap_or_default()))?;
-    Some(postcard::to_extend(value, spare))
+/// Encode `value` alone into a spare buffer of the current [Writer]. Fails outside of [write].
+pub(crate) fn encode<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, String> {
+    let spare = WRITER.with(|writer| Some(writer.borrow_mut().as_mut()?.spare.pop().unwrap_or_default()));
+    let spare = spare.ok_or("a value was encoded outside of `write`")?;
+    postcard::to_extend(value, spare).map_err(|error| error.to_string())
 }
 
 /// Give a buffer from [encode] back to the current [Writer]
-fn recycle(mut buffer: Vec<u8>) {
+pub(crate) fn recycle(mut buffer: Vec<u8>) {
     buffer.clear();
     WRITER.with(|writer| {
         if let Some(writer) = writer.borrow_mut().as_mut() {
             writer.spare.push(buffer);
         }
     });
-}
-
-/// Call `f` with the encoding of `value` alone. Returns `None` outside of [write].
-pub fn with_encoded<T: Serialize + ?Sized, R>(value: &T, f: impl FnOnce(&[u8]) -> R) -> Option<postcard::Result<R>> {
-    Some(encode(value)?.map(|buffer| {
-        let result = f(&buffer);
-        recycle(buffer);
-        result
-    }))
 }
 
 /// Write `value` followed by each shared allocation it refers to
@@ -141,9 +133,9 @@ impl Source {
         (end <= self.bytes.len()).then_some(start..end)
     }
 
-    fn end_of_blob(&self, id: usize) -> Option<usize> {
-        let end = self.bytes.get(self.ends + id * 4..self.ends + id * 4 + 4)?;
-        Some(u32::from_le_bytes(end.try_into().unwrap()) as usize)
+    fn end_of_blob(&self, id: usize) -> usize {
+        let at = self.ends + id * 4;
+        u32::from_le_bytes(self.bytes[at..at + 4].try_into().unwrap()) as usize
     }
 
     /// The allocation with the given id, decoding it if this is its first use
@@ -152,10 +144,8 @@ impl Source {
         let value = match slot.get() {
             Some(value) => value.clone(),
             None => {
-                let start = if id == 0 { Some(0) } else { self.end_of_blob(id as usize - 1) };
-                let range =
-                    start.zip(self.end_of_blob(id as usize)).map(|(start, end)| self.blobs + start..self.blobs + end);
-                let range = range.ok_or_else(|| format!("shared Arc id {id} is cut short"))?;
+                let start = if id == 0 { 0 } else { self.end_of_blob(id as usize - 1) };
+                let range = self.blobs + start..self.blobs + self.end_of_blob(id as usize);
                 let value: T = self.decode(range).map_err(|error| error.to_string())?;
                 // Another thread may have decoded it first, in which case its copy is the shared one
                 slot.get_or_init(|| Arc::new(value)).clone()
@@ -239,9 +229,7 @@ impl<T: Serialize + Send + Sync + 'static> Serialize for Shared<T> {
         }
 
         // The writer must not be borrowed while encoding since this allocation may hold others
-        let blob =
-            encode(self.0.as_ref()).ok_or_else(|| S::Error::custom("a shared Arc was written outside of `write`"))?;
-        let blob = blob.map_err(S::Error::custom)?;
+        let blob = encode(self.0.as_ref()).map_err(S::Error::custom)?;
         let id = WRITER.with(|writer| {
             let mut writer = writer.borrow_mut();
             let writer = writer.as_mut().unwrap();

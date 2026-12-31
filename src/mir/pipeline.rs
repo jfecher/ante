@@ -4,8 +4,10 @@ use inc_complete::DbGet;
 use super::{Program, builder, cycles::Cycles};
 use crate::{
     cli::GenericsStrategy,
+    find_files::main_function,
     incremental::{
-        GetCrateGraph, GetItem, GetItemRaw, GetTypeBody, OverflowChecks, Parse, TargetPointerSize, TypeCheck,
+        AllDefinitions, GetCrateGraph, GetItem, GetItemRaw, GetTypeBody, OverflowChecks, Parse, TargetPointerSize,
+        TypeCheck,
     },
     name_resolution::namespace::CrateId,
     parser::ids::TopLevelId,
@@ -21,13 +23,22 @@ where
         + DbGet<GetItemRaw>
         + DbGet<GetTypeBody>
         + DbGet<GetCrateGraph>
+        + DbGet<AllDefinitions>
         + DbGet<Parse>
         + DbGet<OverflowChecks>
         + Sync,
 {
     let mut program = time_subphase("build", show_time, || {
-        let local = collect_items(compiler, |crate_id| crate_id == CrateId::LOCAL);
-        builder::build_program(compiler, local, || collect_all_items(compiler))
+        // Most of a program is unused library code, so only what a local main refers to is built
+        let crates = GetCrateGraph.get(compiler);
+        let files = crates.get(&CrateId::LOCAL).into_iter().flat_map(|local| local.source_files().values());
+        let mains: Vec<TopLevelId> =
+            files.filter_map(|file| Some(main_function(compiler, *file)?.top_level_item)).collect();
+        if mains.is_empty() {
+            builder::build_program(compiler, collect_all_items(compiler), false)
+        } else {
+            builder::build_program(compiler, mains, true)
+        }
     });
     program.lower_effects(show_time);
     program
@@ -42,6 +53,7 @@ where
         + DbGet<GetItemRaw>
         + DbGet<GetTypeBody>
         + DbGet<GetCrateGraph>
+        + DbGet<AllDefinitions>
         + DbGet<Parse>
         + DbGet<TargetPointerSize>
         + DbGet<OverflowChecks>
@@ -81,21 +93,11 @@ pub fn collect_all_items<Db>(compiler: &Db) -> Vec<TopLevelId>
 where
     Db: DbGet<GetCrateGraph> + DbGet<Parse>,
 {
-    collect_items(compiler, |_| true)
-}
-
-/// Collect all items of each crate that `include` accepts
-fn collect_items<Db>(compiler: &Db, include: impl Fn(CrateId) -> bool) -> Vec<TopLevelId>
-where
-    Db: DbGet<GetCrateGraph> + DbGet<Parse>,
-{
     let mut items = Vec::new();
-    for (crate_id, crate_) in GetCrateGraph.get(compiler).iter() {
-        if include(*crate_id) {
-            for file in crate_.source_files().values() {
-                let parse = Parse(*file).get(compiler);
-                items.extend(parse.cst.top_level_items.iter().map(|item| item.id));
-            }
+    for crate_ in GetCrateGraph.get(compiler).values() {
+        for file in crate_.source_files().values() {
+            let parse = Parse(*file).get(compiler);
+            items.extend(parse.cst.top_level_items.iter().map(|item| item.id));
         }
     }
     items

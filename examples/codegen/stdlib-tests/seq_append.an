@@ -1,0 +1,137 @@
+import Std.Collections.Seq.module, type, impl
+
+type Tag = id: U32
+
+impl drop_tag: Drop Tag Print with
+    drop (t: Tag) =
+        print "drop "
+        println t.id
+
+// A clone is told apart from the Tag it was made from by its id
+impl clone_tag: Clone Tag with
+    clone t = Tag (t.id + 1000)
+
+tags (from: U32) (to: U32): Seq Tag can Print =
+    Seq.of (map (from .. to) Tag)
+
+numbers (from: U32) (to: U32): Seq U32 =
+    Seq.of (from .. to)
+
+main () = print_to_stdout do
+    abort_on_fail do
+
+    assert <| Seq.of [1, 2] ++ Seq.of [3, 4, 5] == Seq.of [1, 2, 3, 4, 5]
+    assert <| Seq.empty () ++ Seq.of [1, 2] == Seq.of [1, 2]
+    assert <| Seq.of [1, 2] ++ Seq.empty () == Seq.of [1, 2]
+
+    // A Seq appended to its own clone reads and writes the same array
+    single = numbers 0 3
+    copy = clone single
+    assert <| single ++ copy == Seq.of [0, 1, 2, 0, 1, 2]
+
+    // Neither clone sees what the other appended, and 200 elements are enough for a prefix
+    base = numbers 0 200
+    first = clone base ++ numbers 200 300             // in place
+    second = clone base ++ numbers 500 505            // forks and shares `base` as its prefix
+    third = clone second ++ clone second              // reads `second` across its prefix
+    assert <| base == numbers 0 200
+    assert <| first == numbers 0 300
+    assert <| len second == 205 and second.[199].* == 199 and second.[204].* == 504
+    assert <| len third == 410 and third.[204].* == 504 and third.[205].* == 0 and third.[409].* == 504
+
+    // A shared Seq that cannot hold the other one forks once to its final size
+    assert <| clone base ++ numbers 200 1000 == numbers 0 1000
+    assert <| base == numbers 0 200
+
+    // Appending many elements grows the array once
+    var grown = numbers 0 10
+    grown := grown ++ numbers 10 5000
+    assert <| grown == numbers 0 5000
+
+    println "moved:"
+    moved = tags 1 3 ++ tags 3 5
+    println "dropping moved:"
+    drop moved                                        // drop 1 to drop 4
+
+    println "cloned:"
+    kept = tags 11 13
+    cloned = tags 13 15 ++ clone kept
+    println "dropping cloned:"
+    drop cloned                                       // drop 13, drop 14, drop 1011, drop 1012
+    println "dropping kept:"
+    drop kept                                         // drop 11, drop 12
+
+    println "popped on the left:"
+    left = remove_last (tags 21 24) ++ tags 31 32     // drop 23
+    println "dropping left:"
+    drop left                                         // drop 21, drop 22, drop 31
+
+    println "popped on the right:"
+    right = tags 41 42 ++ remove_last (tags 51 54)    // drop 53
+    println "dropping right:"
+    drop right                                        // drop 41, drop 51, drop 52
+
+    println "fork on the right:"
+    owner = tags 61 63
+    fork = push (clone owner) (Tag 63)
+    joined = tags 71 72 ++ fork                       // drop 63
+    println "dropping joined:"
+    drop joined                                       // drop 71, drop 1061, drop 1062, drop 1063
+    println "dropping owner:"
+    drop owner                                        // drop 61, drop 62
+
+    println "fork on the left:"
+    short = tags 81 83
+    long = clone short ++ tags 91 94
+    println "dropping long:"
+    drop long                                         // drop 91, drop 92, drop 93
+    println "dropping short:"
+    drop short                                        // drop 81, drop 82
+
+// args: --delete-binary --no-color
+// expected stdout:
+// moved:
+// dropping moved:
+// drop 1
+// drop 2
+// drop 3
+// drop 4
+// cloned:
+// dropping cloned:
+// drop 13
+// drop 14
+// drop 1011
+// drop 1012
+// dropping kept:
+// drop 11
+// drop 12
+// popped on the left:
+// drop 23
+// dropping left:
+// drop 21
+// drop 22
+// drop 31
+// popped on the right:
+// drop 53
+// dropping right:
+// drop 41
+// drop 51
+// drop 52
+// fork on the right:
+// drop 63
+// dropping joined:
+// drop 71
+// drop 1061
+// drop 1062
+// drop 1063
+// dropping owner:
+// drop 61
+// drop 62
+// fork on the left:
+// dropping long:
+// drop 91
+// drop 92
+// drop 93
+// dropping short:
+// drop 81
+// drop 82

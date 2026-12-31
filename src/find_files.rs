@@ -5,6 +5,7 @@ use std::{
     sync::Arc,
 };
 
+use inc_complete::DbGet;
 use rustc_hash::FxHashSet;
 
 use crate::{
@@ -45,7 +46,7 @@ pub fn find_project_main_file() -> Option<PathBuf> {
 }
 
 /// The `main` function defined in the given file, if any
-pub fn main_function(compiler: &Db, file: SourceFileId) -> Option<TopLevelName> {
+pub fn main_function(compiler: &impl DbGet<AllDefinitions>, file: SourceFileId) -> Option<TopLevelName> {
     let definitions = AllDefinitions(file).get(compiler);
     let mut mains = definitions.definitions.iter().filter(|(name, _)| name.as_str() == "main");
     mains.find(|(_, main)| main.top_level_item.source_file == file).map(|(_, main)| *main)

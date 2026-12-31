@@ -6,7 +6,7 @@ use inc_complete::{Cell, CellSet, Computation, StorageFor};
 use rustc_hash::FxBuildHasher;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned, ser::SerializeSeq};
 
-use crate::shared_arc::{Source, with_encoded};
+use crate::shared_arc::{Source, encode, recycle};
 
 /// Like inc-complete's `HashMapStorage`, with outputs that stay encoded until they are needed
 pub struct LazyStorage<K: Computation> {
@@ -35,10 +35,14 @@ where
     K: Computation + Eq + Hash,
     K::Output: DeserializeOwned + Clone,
 {
+    fn source(&self) -> &Arc<Source> {
+        self.source.as_ref().expect("an encoded output always has a source")
+    }
+
     /// Decode the output at `range`, storing it for later calls
     fn decode(&self, cell: Cell, range: Range<usize>) -> K::Output {
-        let source = self.source.as_ref().expect("an encoded output always has a source");
-        let output: K::Output = source
+        let output: K::Output = self
+            .source()
             .decode(range)
             .unwrap_or_else(|error| panic!("failed to decode a cached {}: {error}", std::any::type_name::<K>()));
 
@@ -133,21 +137,22 @@ where
 {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::Error;
-        let cells: Vec<Cell> = self.cell_to_key.iter().map(|entry| *entry.key()).collect();
-        let mut seq = serializer.serialize_seq(Some(cells.len()))?;
-        for cell in cells {
-            // A still-encoded output holds ids of its old file's shared Arcs, so it is encoded again
-            let output = self.get_output(cell);
-            let key = self.get_input(cell);
-            match output {
-                None => seq.serialize_element(&(cell, key, None::<Bytes>))?,
-                Some(output) => {
-                    let written =
-                        with_encoded(&output, |bytes| seq.serialize_element(&(cell, &key, Some(Bytes(bytes)))));
-                    written
-                        .ok_or_else(|| S::Error::custom("a query output was written outside of `write`"))?
-                        .map_err(S::Error::custom)??
+        let mut seq = serializer.serialize_seq(Some(self.cell_to_key.len()))?;
+        for entry in self.cell_to_key.iter() {
+            let (key, slot) = entry.value();
+            let bytes = match slot {
+                Slot::Unset => None,
+                Slot::Decoded(output) => Some(encode(output)),
+                // A still-encoded output holds ids of its old file's shared Arcs, so it is encoded again
+                Slot::Encoded(range) => {
+                    let output: K::Output = self.source().decode(range.clone()).map_err(S::Error::custom)?;
+                    Some(encode(&output))
                 },
+            };
+            let bytes = bytes.transpose().map_err(S::Error::custom)?;
+            seq.serialize_element(&(entry.key(), key, bytes.as_deref().map(Bytes)))?;
+            if let Some(bytes) = bytes {
+                recycle(bytes);
             }
         }
         seq.end()

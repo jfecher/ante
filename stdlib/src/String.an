@@ -810,7 +810,7 @@ impl cmp_string: Cmp String with
         else len l < len r
 
 #pub
-impl append_string: Append String with
+impl append_string: Append String pure with
     (++) s1 s2 =
         if len s1 == 0 then return s2
         if len s2 == 0 then return s1

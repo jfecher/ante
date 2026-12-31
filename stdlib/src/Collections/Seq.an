@@ -246,7 +246,11 @@ drop_range (data: Ptr (Data t)) (start: Usz) (end: Usz) {Drop t e}: Unit can e =
         drop <| deref data.elements.[i - d.start]
 
 /// Pushes to a Seq that holds the only reference to its Data
-push_exclusive (var seq: Seq t) (elem: t) {Drop t e}: Seq t can e =
+push_exclusive (seq: Seq t) (elem: t) {Drop t e}: Seq t can e =
+    push_in_place (reserve_exclusive seq 1) elem
+
+/// Makes room for `extra` more elements in a Seq that holds the only reference to its Data
+reserve_exclusive (var seq: Seq t) (extra: Usz) {Drop t e}: Seq t can e =
     drop_popped seq
     data = data_of seq
     d = trust_me do ptr_to_ref data
@@ -254,26 +258,24 @@ push_exclusive (var seq: Seq t) (elem: t) {Drop t e}: Seq t can e =
     // No other Seq is left to have pinned this array, so this one becomes its leader
     d.pinned.value := 0
 
-    if seq.len == d.cap then
+    needed = seq.len + extra
+    if needed > d.cap then
         // No other Seq is left to have forked from this array
         d.branched.value := 0
         collapse_parents data
-        seq := grow seq
+        seq := grow_to seq needed
+    seq
 
-    push_in_place seq elem
-
-/// Doubles the capacity of a full `seq`. An array that stores as many elements as its prefix
-/// does is joined with the prefix into one array.
+/// Raises the capacity of `seq` to at least `needed` and at least doubles the size of its array.
+/// An array that will store more elements than its prefix does is joined with the prefix into one array.
 /// Requires that `seq` holds the only reference to its Data.
-grow (var seq: Seq t): Seq t =
+grow_to (var seq: Seq t) (needed: Usz): Seq t =
     data = data_of seq
     d = trust_me do ptr_to_ref data
-    tail = seq.len - d.start
-    if d.start != 0 and tail >= d.start then
-        cap = seq.len * 2
-        return own_prefix seq cap
+    if d.start != 0 and needed - d.start > d.start then
+        return own_prefix seq (max needed (d.cap * 2)).*
 
-    cap = d.start + tail * 2
+    cap = max needed (d.start + (d.cap - d.start) * 2) |> copy
     moved: Ptr (Data t) = realloc data (data_size (MkType: Type t) d.start cap)
     if moved == null () then
         abort "Seq allocation failed"
@@ -360,12 +362,12 @@ push_fork (var seq: Seq t) (elem: t) {Drop t e}: Seq t can e =
     seq.data := with_prefix_bit buffer
     seq
 
-/// Moves `seq` to a new array that borrows every element from the old one
-fork (seq: mut Seq t) {Drop t e}: Unit can Mutate 'seq, e =
+/// Moves `seq` to a new array of capacity `cap` that borrows every element from the old one
+fork (seq: mut Seq t) (cap: Usz) {Drop t e}: Unit can Mutate 'seq, e =
     data = data_of seq
     collapse_parents data
 
-    buffer = new_data 0 seq.len
+    buffer = new_data 0 cap
     copy_elements buffer data seq.len
 
     b = trust_me do ptr_to_ref buffer
@@ -375,6 +377,80 @@ fork (seq: mut Seq t) {Drop t e}: Unit can Mutate 'seq, e =
     b.collapsing.value := has_parents
 
     seq.data := buffer
+
+/// The number of elements that `seq` can write after its last one without moving to another array
+room (seq: ref Seq t): Usz =
+    d = trust_me do ptr_to_ref (data_of seq)
+    is_leader = seq.len > load_unordered d.pinned
+    if is_leader and seq.len == load_unordered d.written and seq.len >= d.start then d.cap - seq.len
+    else 0
+
+/// The number of elements from `index` onward that `seq` stores in one array
+run_length (seq: ref Seq t) (index: Usz): Usz =
+    start = (trust_me do ptr_to_ref (data_of seq)).start
+    if index < start then (min start seq.len).* - index
+    else seq.len - index
+
+/// True if no other Seq uses the Data of `seq` and it borrows no element, so they can be moved out.
+/// The elements that were popped from `seq` are dropped when that is the case.
+owns_every_element (seq: ref Seq t) {Drop t e}: Bool can e =
+    data = data_of seq
+    d = trust_me do ptr_to_ref data
+    if load_acquire d.rc != 1 then
+        return false
+    collapse_parents data
+    if d.parent != null () then
+        return false
+    drop_popped seq
+    true
+
+/// Writes a clone of each of the `count` elements at `source` to `target`
+clone_elements (var target: Ptr t) (source: Ptr t) (count: Usz) {Clone t}: Unit =
+    trust_me do
+    for i in 0 .. count do
+        target.[i] := offset source i |> ptr_to_ref |> clone
+
+/// Appends the elements of `b` to `a`. They are moved if no other Seq shares them and cloned otherwise.
+#pub
+impl append_seq {Clone t} {Drop t e}: Append (Seq t) e with
+    (++) (var a: Seq t) (var b: Seq t): Seq t =
+        if is_empty b then return a
+        if is_empty a then return b
+
+        moving = owns_every_element b
+
+        // A shared `a` that cannot hold `b` forks once to its final size
+        d = trust_me do ptr_to_ref (data_of a)
+        if load_acquire d.rc != 1 and len b >= a.len and d.cap - a.len < len b then
+            fork a (a.len + len b)
+
+        var appended = 0usz
+        while appended < len b do
+            d = trust_me do ptr_to_ref (data_of a)
+            if load_acquire d.rc == 1 and a.len >= d.start then
+                a := reserve_exclusive a (len b - appended)
+
+            source = element_ptr b appended
+            count = (min (room a) (run_length b appended)).*
+            if count == 0 then
+                // `push` takes whichever slow path the array of `a` needs
+                next = trust_me do ptr_to_ref source
+                a := push a (if moving then (trust_me do deref next) else clone next)
+                appended += 1
+            else
+                target = element_ptr a a.len
+                if moving then memcpy target source (count * size_of (MkType: Type t))
+                else clone_elements target source count
+                a.len += count
+                store_relaxed (trust_me do ptr_to_ref (data_of a)).written a.len
+                appended += count
+
+        // The elements of `b` now belong to `a`, so its Data no longer owns any
+        if moving then
+            b.len := 0
+            d = trust_me do ptr_to_ref (data_of b)
+            d.written.value := 0
+        a
 
 /// Return a new `Seq t` without the last element.
 /// Returns the popped element if this seq was non-empty.
@@ -445,7 +521,7 @@ set_shared (var seq: Seq t) (index: Usz) (elem: t) (exclusive: Bool) {Drop t e}:
         if is_private_from seq index then
             replace_element data index elem
             return seq
-        fork seq
+        fork seq seq.len
     else
         // Before its first override, a Seq tries to take ownership of the element instead
         if d.overrides == 0 then
