@@ -158,8 +158,14 @@ fn compile(request: CompileRequest) {
     let checks_whole_program = request.check
         || matches!(request.emit, None | Some(EmitTarget::Ir | EmitTarget::MirMono | EmitTarget::MirExist));
 
-    let stdlib_cache = options.stdlib_cache.as_deref().filter(|_| checks_whole_program);
-    let (mut compiler, metadata_file) = make_compiler(&request.files, options.incremental, stdlib_cache);
+    // Checking part of the program can reuse the stdlib cache but would leave one it writes incomplete
+    let reads_stdlib_cache =
+        checks_whole_program || matches!(request.emit, Some(EmitTarget::AstT | EmitTarget::Mir | EmitTarget::MirOpt));
+    let stdlib_cache = options.stdlib_cache.as_deref().filter(|_| reads_stdlib_cache);
+    let (mut compiler, mut metadata_file) = make_compiler(&request.files, options.incremental, stdlib_cache);
+    if stdlib_cache.is_some() && !checks_whole_program {
+        metadata_file = None;
+    }
 
     let program_name = get_program_name(&mut compiler, &request);
 
@@ -288,7 +294,9 @@ fn print_phase_timings(compiler: &mut Db) {
     // Per-item: rolls up the type-check dependency graph and SCC partitioning.
     time_phase("Type inference", true, || {
         let compiler = &*compiler;
-        incremental::TypeCheckDependencyGraph.get(compiler);
+        for crate_id in GetCrateGraph.get(compiler).keys() {
+            incremental::TypeCheckDependencyGraph(*crate_id).get(compiler);
+        }
         item_ids.par_iter().for_each(|id| {
             incremental::TypeCheck(*id).get(compiler);
         });

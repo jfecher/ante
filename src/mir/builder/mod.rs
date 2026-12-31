@@ -87,7 +87,9 @@ where
 }
 
 /// Builds every item of the program, with the default shared global [SharedIdsMap]
-pub(crate) fn build_program<T>(compiler: &T, items: Vec<TopLevelId>) -> crate::mir::Program
+pub(crate) fn build_program<T>(
+    compiler: &T, local_items: Vec<TopLevelId>, all_items: impl FnOnce() -> Vec<TopLevelId>,
+) -> crate::mir::Program
 where
     T: DbGet<TypeCheck> + DbGet<GetItem> + DbGet<GetItemRaw> + DbGet<GetTypeBody> + DbGet<OverflowChecks> + Sync,
 {
@@ -95,16 +97,16 @@ where
     let named = types::NamedTypes::default();
     let build = |item: &TopLevelId| build_flat_item(compiler, &NAME_IDS, &named, *item);
 
-    // Most of a program is library code it never uses, so only build what main refers to. Without a
-    // main there is nowhere to start from, and everything is built.
+    // Most of a program is library code it never uses, so only build what the local crate's main
+    // refers to. Without a main there is nowhere to start from, and everything is built.
     let mentions_main = |item: &TopLevelId| {
         let RawItem(_, context) = GetItemRaw(*item).get(compiler);
         context.names.values().any(|name| name.as_str() == "main")
     };
-    let mut next: Vec<TopLevelId> = items.iter().copied().filter(mentions_main).collect();
+    let mut next: Vec<TopLevelId> = local_items.into_iter().filter(mentions_main).collect();
     let build_all = next.is_empty();
     if build_all {
-        next = items;
+        next = all_items();
     }
 
     let mut program = FlatProgram::default();

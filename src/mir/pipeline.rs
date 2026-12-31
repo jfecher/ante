@@ -7,6 +7,7 @@ use crate::{
     incremental::{
         GetCrateGraph, GetItem, GetItemRaw, GetTypeBody, OverflowChecks, Parse, TargetPointerSize, TypeCheck,
     },
+    name_resolution::namespace::CrateId,
     parser::ids::TopLevelId,
     timings::time_subphase,
 };
@@ -24,8 +25,10 @@ where
         + DbGet<OverflowChecks>
         + Sync,
 {
-    let mut program =
-        time_subphase("build", show_time, || builder::build_program(compiler, collect_all_items(compiler)));
+    let mut program = time_subphase("build", show_time, || {
+        let local = collect_items(compiler, |crate_id| crate_id == CrateId::LOCAL);
+        builder::build_program(compiler, local, || collect_all_items(compiler))
+    });
     program.lower_effects(show_time);
     program
 }
@@ -78,11 +81,21 @@ pub fn collect_all_items<Db>(compiler: &Db) -> Vec<TopLevelId>
 where
     Db: DbGet<GetCrateGraph> + DbGet<Parse>,
 {
+    collect_items(compiler, |_| true)
+}
+
+/// Collect all items of each crate that `include` accepts
+fn collect_items<Db>(compiler: &Db, include: impl Fn(CrateId) -> bool) -> Vec<TopLevelId>
+where
+    Db: DbGet<GetCrateGraph> + DbGet<Parse>,
+{
     let mut items = Vec::new();
-    for crate_ in GetCrateGraph.get(compiler).values() {
-        for file in crate_.source_files().values() {
-            let parse = Parse(*file).get(compiler);
-            items.extend(parse.cst.top_level_items.iter().map(|item| item.id));
+    for (crate_id, crate_) in GetCrateGraph.get(compiler).iter() {
+        if include(*crate_id) {
+            for file in crate_.source_files().values() {
+                let parse = Parse(*file).get(compiler);
+                items.extend(parse.cst.top_level_items.iter().map(|item| item.id));
+            }
         }
     }
     items

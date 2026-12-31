@@ -101,10 +101,9 @@ pub fn populate_crates_from_memory(compiler: &mut Db, stdlib: &[(&str, &str)], l
         for (path, contents) in files {
             let path = Arc::new(PathBuf::from(path));
             let id = SourceFileId::new(crate_id, &path);
-            id.set(compiler, Arc::new(SourceFile::new(path.clone(), contents.to_string())));
-            source_files.insert(path, id);
+            source_files.insert(path.clone(), (id, SourceFile::new(path, contents.to_string())));
         }
-        register_source_files(compiler, crate_id, &mut crate_, &source_files);
+        register_source_files(compiler, crate_id, &mut crate_, source_files);
         crates.insert(crate_id, crate_);
     }
     set_crate_inputs(compiler, crates);
@@ -174,21 +173,20 @@ fn add_source_files_of_crate(compiler: &mut Db, crates: &mut CrateGraph, crate_i
                 let id = SourceFileId::new(crate_id, src_relative);
                 let abs_path =
                     path.canonicalize().unwrap_or_else(|_| std::env::current_dir().unwrap_or_default().join(&path));
-                let data = read_file_data(abs_path);
-                id.set(compiler, Arc::new(data));
-                source_files.insert(Arc::new(src_relative.to_path_buf()), id);
+                source_files.insert(Arc::new(src_relative.to_path_buf()), (id, read_file_data(abs_path)));
             }
         }
     }
 
-    register_source_files(compiler, crate_id, crates.get_mut(&crate_id).unwrap(), &source_files);
+    register_source_files(compiler, crate_id, crates.get_mut(&crate_id).unwrap(), source_files);
 }
 
 /// Add each file to its crate along with a module for each directory holding them
 fn register_source_files(
-    compiler: &mut Db, crate_id: CrateId, crate_: &mut Crate, files: &BTreeMap<Arc<PathBuf>, SourceFileId>,
+    compiler: &mut Db, crate_id: CrateId, crate_: &mut Crate,
+    mut files: BTreeMap<Arc<PathBuf>, (SourceFileId, SourceFile)>,
 ) {
-    for (path, id) in files {
+    for (path, (id, _)) in &files {
         crate_.insert_source_file(path.clone(), *id);
     }
 
@@ -200,7 +198,7 @@ fn register_source_files(
         children.entry(module_name(name)).or_default().insert(child, id);
     };
 
-    for (path, id) in files {
+    for (path, (id, _)) in &files {
         let mut dir = module_path(path.parent().unwrap_or(Path::new("")));
         add_child(&dir, path.file_stem().unwrap(), path.clone(), *id);
 
@@ -220,10 +218,15 @@ fn register_source_files(
         let children = children.into_iter().map(|(name, files)| (name, ModuleFile::from_candidates(&files))).collect();
 
         if let Some(file_id) = file_beside_directory(&dir, crate_) {
-            let file = file_id.get(compiler);
-            let source_file =
-                SourceFile { path: file.path.clone(), contents: file.contents.clone(), submodules: children };
-            file_id.set(compiler, Arc::new(source_file));
+            if let Some((_, file)) = files.values_mut().find(|(id, _)| *id == file_id) {
+                file.submodules = children;
+            } else {
+                // A starting file given on the command line is already set
+                let file = file_id.get(compiler);
+                let source_file =
+                    SourceFile { path: file.path.clone(), contents: file.contents.clone(), submodules: children };
+                file_id.set(compiler, Arc::new(source_file));
+            }
             continue;
         }
         let dir_id = SourceFileId::new(crate_id, &dir);
@@ -231,6 +234,11 @@ fn register_source_files(
         source_file.submodules = children;
         dir_id.set(compiler, Arc::new(source_file));
         crate_.insert_source_file(Arc::new(dir), dir_id);
+    }
+
+    // Set once, with its submodules, so an unchanged file never looks changed
+    for (id, file) in files.into_values() {
+        id.set(compiler, Arc::new(file));
     }
 }
 

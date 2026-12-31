@@ -6,7 +6,7 @@ use std::{
     time::SystemTime,
 };
 
-use crate::incremental::Db;
+use crate::{incremental::Db, shared_arc::Source};
 
 /// The incremental metadata file along with the state it was loaded in
 pub struct MetadataFile {
@@ -59,8 +59,13 @@ pub fn make_compiler(
 /// Deserialize the database in `path`, ignoring it if it was written for a different `stamp`
 fn read_db(path: &Path, stamp: &[u8]) -> Option<Db> {
     let bytes = read_binary_file(path).ok()?;
-    let bytes = bytes.strip_prefix(stamp)?;
-    let db = crate::shared_arc::with_sharing(|| postcard::from_bytes::<Db>(bytes));
+    if !bytes.starts_with(stamp) {
+        return None;
+    }
+    let db = match Source::new(bytes, stamp.len()) {
+        Some(source) => source.decode_root::<Db>().map_err(|error| error.to_string()),
+        None => Err("the file is cut short".to_string()),
+    };
     db.inspect_err(|error| eprintln!("warning: failed to load incremental cache `{}`: {error}", path.display())).ok()
 }
 
@@ -79,7 +84,7 @@ pub fn write_metadata(compiler: &Db, metadata_file: &MetadataFile) -> Result<(),
     let file = File::create(&temporary).map_err(write_error)?;
     let mut writer = BufWriter::with_capacity(1 << 20, file);
     writer.write_all(stamp).map_err(write_error)?;
-    crate::shared_arc::with_sharing(|| postcard::to_io(compiler, &mut writer))
+    crate::shared_arc::write(compiler, &mut writer)
         .map_err(|error| format!("Failed to serialize database:\n{error}"))?;
     writer.flush().map_err(write_error)?;
 

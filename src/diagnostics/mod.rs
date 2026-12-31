@@ -1798,10 +1798,13 @@ pub(crate) fn check_all(_: &CheckAll, compiler: &DbHandle) {
     incremental::enter_query();
     incremental::println(format_args!("Checking the entire program"));
 
-    // Built first so rayon workers aren't all blocked on it while it runs its own par_iter
-    TypeCheckDependencyGraph.get(compiler);
-
     let crates = GetCrateGraph.get(compiler);
+
+    // Built first so rayon workers aren't all blocked on them while they run their own par_iter
+    for crate_id in crates.keys() {
+        TypeCheckDependencyGraph(*crate_id).get(compiler);
+    }
+
     crates.par_iter().for_each(|(_, crate_)| {
         crate_.source_files().par_iter().for_each(|(_, file)| CheckFile(*file).get(compiler));
     });

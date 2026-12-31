@@ -721,9 +721,9 @@ dependencies = [
 
 [[package]]
 name = "inc-complete"
-version = "0.11.3"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "114681701e21ad7962981d25825ddd001c0d7e7bc9826b784e3a420a88eb9270"
+checksum = "976068b7a0b7cfaf710dda9d7b84b5767170e90d20e68bb7792dbc3bbd70857e"
 dependencies = [
  "dashmap 6.2.1",
  "inc-complete-derive",

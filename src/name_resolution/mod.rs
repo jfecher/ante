@@ -15,8 +15,8 @@ pub mod namespace;
 use crate::{
     diagnostics::{Diagnostic, Location, NameKind},
     incremental::{
-        self, DbHandle, ExportedDefinitions, ExportedTypes, GetCrateGraph, GetItem, ModuleFile, Resolve, Submodules,
-        VisibleDefinitions, VisibleDefinitionsResult, VisibleVariants,
+        self, DbHandle, ExportedDefinitions, ExportedTypes, GetCrate, GetItem, LocalDependencies, ModuleFile, Resolve,
+        Submodules, VisibleDefinitions, VisibleDefinitionsResult, VisibleVariants,
     },
     iterator_extensions::mapvec,
     lexer::token::Token,
@@ -599,18 +599,12 @@ impl<'local, 'inner> Resolver<'local, 'inner> {
             let (first, _) = components.peek().unwrap();
 
             // Check if it is an absolute path
-            let crates = GetCrateGraph.get(self.compiler);
-            let local_crate = &crates[&CrateId::LOCAL];
-
-            for dependency_id in &local_crate.dependencies {
-                let dependency = &crates[dependency_id];
-
-                if **first == dependency.name {
-                    // Discard the crate name
-                    components.next();
-                    let namespace = Namespace::Crate(*dependency_id);
-                    return self.lookup_in(components, namespace, deferral, is_type);
-                }
+            let dependencies = LocalDependencies.get(self.compiler);
+            if let Some((_, dependency_id)) = dependencies.iter().find(|(name, _)| **first == *name) {
+                // Discard the crate name
+                components.next();
+                let namespace = Namespace::Crate(*dependency_id);
+                return self.lookup_in(components, namespace, deferral, is_type);
             }
         }
 
@@ -1441,7 +1435,12 @@ pub fn resolve_path_qualifier<Db>(
     db: &Db, file: SourceFileId, components: &[(Name, Location)], index: usize,
 ) -> Option<Qualifier>
 where
-    Db: DbGet<GetCrateGraph> + DbGet<VisibleDefinitions> + DbGet<GetItem> + DbGet<ExportedTypes> + DbGet<Submodules>,
+    Db: DbGet<GetCrate>
+        + DbGet<LocalDependencies>
+        + DbGet<VisibleDefinitions>
+        + DbGet<GetItem>
+        + DbGet<ExportedTypes>
+        + DbGet<Submodules>,
 {
     if index + 1 >= components.len() {
         return None;
@@ -1453,18 +1452,22 @@ pub fn resolve_qualifier<'a, Db>(
     db: &Db, file: SourceFileId, names: impl IntoIterator<Item = &'a String>,
 ) -> Option<Qualifier>
 where
-    Db: DbGet<GetCrateGraph> + DbGet<VisibleDefinitions> + DbGet<GetItem> + DbGet<ExportedTypes> + DbGet<Submodules>,
+    Db: DbGet<GetCrate>
+        + DbGet<LocalDependencies>
+        + DbGet<VisibleDefinitions>
+        + DbGet<GetItem>
+        + DbGet<ExportedTypes>
+        + DbGet<Submodules>,
 {
     let mut names = names.into_iter().peekable();
     let mut current = None;
 
     // The first qualifier may name a dependency crate
-    let crates = GetCrateGraph.get(db);
-    if let Some(local_crate) = crates.get(&CrateId::LOCAL)
-        && let Some(first) = names.peek()
-        && let Some(crate_id) = local_crate.dependencies.iter().copied().find(|id| **first == crates[id].name)
+    let dependencies = LocalDependencies.get(db);
+    if let Some(first) = names.peek()
+        && let Some((_, crate_id)) = dependencies.iter().find(|(name, _)| *first == name)
     {
-        current = Some(Qualifier::Crate(crate_id));
+        current = Some(Qualifier::Crate(*crate_id));
         names.next();
     }
 
@@ -1481,7 +1484,12 @@ fn resolve_qualifier_child<Db>(
     db: &Db, current_file: SourceFileId, name: &String, current: Option<Qualifier>,
 ) -> Result<Option<Qualifier>, Vec<Arc<PathBuf>>>
 where
-    Db: DbGet<GetCrateGraph> + DbGet<VisibleDefinitions> + DbGet<GetItem> + DbGet<ExportedTypes> + DbGet<Submodules>,
+    Db: DbGet<GetCrate>
+        + DbGet<LocalDependencies>
+        + DbGet<VisibleDefinitions>
+        + DbGet<GetItem>
+        + DbGet<ExportedTypes>
+        + DbGet<Submodules>,
 {
     match find_submodule(db, current_file, name, current) {
         Some(ModuleFile::Unique(submodule)) => Ok(Some(Qualifier::Module(submodule))),
@@ -1520,7 +1528,7 @@ where
 /// `current = None` will find `name` in `current_file`
 fn find_submodule<Db>(db: &Db, current_file: SourceFileId, name: &str, current: Option<Qualifier>) -> Option<ModuleFile>
 where
-    Db: DbGet<GetCrateGraph> + DbGet<Submodules>,
+    Db: DbGet<GetCrate> + DbGet<Submodules>,
 {
     match current {
         None => Submodules(current_file).get(db).get(name).cloned(),
@@ -1531,9 +1539,8 @@ where
 }
 
 /// Retrieve the top-level module `name` of the given crate
-fn get_crate_module(db: &impl DbGet<GetCrateGraph>, crate_id: CrateId, name: &str) -> Option<ModuleFile> {
-    let crates = GetCrateGraph.get(db);
-    let crate_ = crates.get(&crate_id)?;
+fn get_crate_module(db: &impl DbGet<GetCrate>, crate_id: CrateId, name: &str) -> Option<ModuleFile> {
+    let crate_ = GetCrate(crate_id).get(db)?;
 
     // TODO: This should be a relative lookup, not an absolute one in the current crate
     if let Some(module) = crate_.file_or_directory_module(std::path::Path::new(name)) {

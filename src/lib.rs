@@ -16,6 +16,7 @@ pub mod diagnostics;
 pub mod files;
 pub mod incremental;
 mod iterator_extensions;
+pub mod lazy_storage;
 pub mod manifest;
 pub mod paths;
 pub mod project;

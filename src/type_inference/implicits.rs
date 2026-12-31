@@ -6,7 +6,7 @@ use rustc_hash::FxHashSet;
 use crate::{
     definition_collection::kind_of_generic_param,
     diagnostics::{Diagnostic, ImportSuggestion, Location},
-    incremental::{ExportedDefinitions, GetCrateGraph, GetItem, VisibleImplicits},
+    incremental::{ExportedDefinitions, GetCrate, GetItem, VisibleImplicits},
     iterator_extensions::mapvec,
     lexer::token::{FloatKind, Integer, IntegerKind},
     name_resolution::{Origin, namespace::CrateId},
@@ -1627,10 +1627,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         collect_user_defined_crates(target_type, &mut candidate_crates);
 
         let mut suggestions = Vec::new();
-        let crates = GetCrateGraph.get(self.compiler);
-
         for crate_id in &candidate_crates {
-            let Some(crate_) = crates.get(crate_id) else { continue };
+            let Some(crate_) = GetCrate(*crate_id).get(self.compiler) else { continue };
             for (module_path, source_file_id) in crate_.importable_modules() {
                 let exports = ExportedDefinitions(source_file_id).get(self.compiler);
 

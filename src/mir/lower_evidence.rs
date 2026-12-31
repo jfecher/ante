@@ -4,6 +4,10 @@
 //! After this pass, evidence is a tuple holding the capability of each slot in the same order as
 //! its type, so each slot is just an index into the tuple.
 
+use std::cell::RefCell;
+
+use rustc_hash::FxHashMap;
+
 use super::{
     Definition, EvidenceItem, Expr, Prim, Program, Type, TypeKind, Value,
     edit::{Binding, bind},
@@ -16,7 +20,7 @@ use crate::{
 impl Program {
     pub(crate) fn lower_evidence(mut self) -> Program {
         self.for_each_definition_mut(lower_definition);
-        self.types.map_bodies(|_, body| lower_type(body));
+        self.types.map_bodies(|_, body| lower_type(body, &Lowered::default()));
         self
     }
 }
@@ -77,8 +81,12 @@ fn lower_definition(definition: &mut Definition) {
         definition.replace(id, before, rest);
     }
 
-    definition.for_each_type_mut(|typ| *typ = lower_type(typ));
+    let lowered = Lowered::default();
+    definition.for_each_type_mut(|typ| *typ = lower_type(typ, &lowered));
 }
+
+/// Each type lowered so far. A type may hold the same type many times over.
+type Lowered = RefCell<FxHashMap<Type, Type>>;
 
 fn count(entries: &[EvidenceEntry], effect: EffectName) -> usize {
     evidence::count(entries, effect).expect("every row generic is substituted before evidence is lowered")
@@ -97,14 +105,19 @@ fn slot(evidence: Value, held: &Type, effect: EffectName, ahead: usize) -> Prim 
     Prim::IndexTuple { tuple: evidence, index: index as u32 }
 }
 
-fn lower_type(typ: &Type) -> Type {
+fn lower_type(typ: &Type, lowered: &Lowered) -> Type {
     if !typ.contains_evidence() {
         return *typ;
     }
-    match typ.kind() {
-        TypeKind::Evidence(entries) => {
-            Type::tuple(mapvec(Type::evidence_capabilities(entries), |(_, capability)| lower_type(capability)))
-        },
-        _ => typ.map_children(lower_type),
+    if let Some(result) = lowered.borrow().get(typ) {
+        return *result;
     }
+    let result = match typ.kind() {
+        TypeKind::Evidence(entries) => {
+            Type::tuple(mapvec(Type::evidence_capabilities(entries), |(_, capability)| lower_type(capability, lowered)))
+        },
+        _ => typ.map_children(|child| lower_type(child, lowered)),
+    };
+    lowered.borrow_mut().insert(*typ, result);
+    result
 }

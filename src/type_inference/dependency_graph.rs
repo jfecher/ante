@@ -1,16 +1,17 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use petgraph::graph::DiGraph;
-use rayon::iter::{IntoParallelIterator, IntoParallelRefIterator, ParallelIterator};
+use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     incremental::{
-        self, DbHandle, ExportedDefinitions, GetCrateGraph, GetItem, GetTypeCheckSCC, Parse, Resolve, TypeCheck,
+        self, DbHandle, ExportedDefinitions, GetCrate, GetItem, GetTypeCheckSCC, Parse, Resolve, TypeCheck,
         TypeCheckDependencyGraph, TypeCheckSCC,
     },
     iterator_extensions::mapvec,
+    name_resolution::namespace::{CrateId, SourceFileId},
     parser::{
         cst::{Name, TopLevelItemKind},
         ids::{NameId, TopLevelId},
@@ -44,11 +45,14 @@ pub type SCC = Arc<Vec<TopLevelId>>;
 //   V
 // TypeCheck <-> TypeCheckSCC
 
-/// Build a type inference dependency graph for the entire local crate, finding the
-/// SCCs in the graph, and deferring to TypeCheckSCC.
-pub fn get_type_check_graph_impl(_: &TypeCheckDependencyGraph, db: &DbHandle) -> Arc<TypeCheckDependencyGraphResult> {
+/// Build one crate's type inference dependency graph and find its SCCs. A cycle never spans crates.
+pub fn get_type_check_graph_impl(
+    context: &TypeCheckDependencyGraph, db: &DbHandle,
+) -> Arc<TypeCheckDependencyGraphResult> {
     incremental::enter_query();
-    incremental::println(format_args!("Building the type-check dependency graph"));
+    incremental::println(format_args!("Building the type-check dependency graph of {:?}", context.0));
+    let crate_id = context.0;
+    let files = crate_source_files(crate_id, db);
 
     let mut graph = DiGraph::new();
     let mut item_to_index = FxHashMap::default();
@@ -65,7 +69,7 @@ pub fn get_type_check_graph_impl(_: &TypeCheckDependencyGraph, db: &DbHandle) ->
         }
     };
 
-    let mut queue = get_all_top_level_ids(db);
+    let mut queue = get_all_top_level_ids(&files, db);
     let mut visited = FxHashSet::default();
 
     let lacks_known_type_map: FxHashMap<TopLevelId, bool> = queue
@@ -81,15 +85,12 @@ pub fn get_type_check_graph_impl(_: &TypeCheckDependencyGraph, db: &DbHandle) ->
 
     // Callees resolved by their first argument's type may refer to any exported definition
     // of the same name. Only those lacking a known type need an edge.
-    let crates = GetCrateGraph.get(db);
     let mut untyped_exports: FxHashMap<Name, Vec<TopLevelId>> = FxHashMap::default();
-    for crate_ in crates.values() {
-        for file in crate_.source_files().values() {
-            let exported = ExportedDefinitions(*file).get(db);
-            for (name, id) in &exported.definitions {
-                if lacks_known_type_map.get(&id.top_level_item).copied().unwrap_or(false) {
-                    untyped_exports.entry(name.clone()).or_default().push(id.top_level_item);
-                }
+    for file in &files {
+        let exported = ExportedDefinitions(*file).get(db);
+        for (name, id) in &exported.definitions {
+            if lacks_known_type_map.get(&id.top_level_item).copied().unwrap_or(false) {
+                untyped_exports.entry(name.clone()).or_default().push(id.top_level_item);
             }
         }
     }
@@ -103,9 +104,8 @@ pub fn get_type_check_graph_impl(_: &TypeCheckDependencyGraph, db: &DbHandle) ->
         let item_index = add_node(&mut graph, item);
 
         for &dependency_id in &resolution.referenced_items {
-            let dependency_index = add_node(&mut graph, dependency_id);
-
-            if lacks_known_type(dependency_id) {
+            if dependency_id.source_file.crate_id == crate_id && lacks_known_type(dependency_id) {
+                let dependency_index = add_node(&mut graph, dependency_id);
                 graph.update_edge(item_index, dependency_index, ());
             }
         }
@@ -135,11 +135,13 @@ pub fn get_type_check_graph_impl(_: &TypeCheckDependencyGraph, db: &DbHandle) ->
     Arc::new(TypeCheckDependencyGraphResult { sccs: order, id_to_scc })
 }
 
-/// Retrieves all top-level ids in the program (including dependencies)
-fn get_all_top_level_ids(db: &DbHandle) -> Vec<TopLevelId> {
-    let crates = GetCrateGraph.get(db);
-    let files: Vec<_> = crates.values().flat_map(|crate_| crate_.source_files().values().copied()).collect();
-    let parses: Vec<_> = files.into_par_iter().map(|file| Parse(file).get(db)).collect();
+fn crate_source_files(crate_id: CrateId, db: &DbHandle) -> Vec<SourceFileId> {
+    GetCrate(crate_id).get(db).map(|crate_| crate_.source_files().values().copied().collect()).unwrap_or_default()
+}
+
+/// Retrieves all top-level ids in the given files
+fn get_all_top_level_ids(files: &[SourceFileId], db: &DbHandle) -> Vec<TopLevelId> {
+    let parses: Vec<_> = files.par_iter().map(|file| Parse(*file).get(db)).collect();
     parses.iter().flat_map(|parse| parse.top_level_data.keys().copied()).collect()
 }
 
@@ -169,13 +171,10 @@ pub fn get_type_check_scc_impl(context: &GetTypeCheckSCC, db: &DbHandle) -> SCC 
     incremental::enter_query();
     incremental::println(format_args!("Getting the type-check SCC of {:?}", context.0));
 
-    let graph = TypeCheckDependencyGraph.get(db);
+    let graph = TypeCheckDependencyGraph(context.0.source_file.crate_id).get(db);
 
     let result = match graph.id_to_scc.get(&context.0) {
         Some(index) => graph.sccs[*index as usize].clone(),
-        // Ids in the stdlib currently are excluded from the dependency graph.
-        // We assume these are mostly types currently and return them in their own SCC.
-        // TODO: This should be replaced with an unwrap when the stdlib type checks.
         None => Arc::new(vec![context.0]),
     };
 

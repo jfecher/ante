@@ -384,6 +384,9 @@ struct ModuleContext<'ctx> {
 
     /// The struct type of each named type converted so far in this module
     named_types: FxHashMap<mir::TypeId, StructType<'ctx>>,
+
+    /// Each tuple and array type converted so far. A type may hold the same type many times over.
+    converted_types: FxHashMap<mir::Type, BasicTypeEnum<'ctx>>,
 }
 
 impl<'ctx> ModuleContext<'ctx> {
@@ -415,6 +418,7 @@ impl<'ctx> ModuleContext<'ctx> {
             conts: Default::default(),
             phis: Default::default(),
             named_types: Default::default(),
+            converted_types: Default::default(),
         }
     }
 
@@ -779,9 +783,13 @@ impl<'ctx> ModuleContext<'ctx> {
         match typ.kind() {
             mir::TypeKind::Primitive(primitive_type) => self.convert_primitive_type(*primitive_type),
             mir::TypeKind::Tuple(fields) => {
+                if let Some(converted) = self.converted_types.get(typ) {
+                    return *converted;
+                }
                 let fields = mapvec(fields.iter(), |typ| self.convert_type(typ));
-                let struct_type = self.llvm.struct_type(&fields, false);
-                BasicTypeEnum::StructType(struct_type)
+                let struct_type = BasicTypeEnum::StructType(self.llvm.struct_type(&fields, false));
+                self.converted_types.insert(*typ, struct_type);
+                struct_type
             },
             // After `lower_closures`, every Function type is a raw fn ptr; closures
             // are explicit Tuples handled by the `Tuple` arm above.
@@ -792,7 +800,12 @@ impl<'ctx> ModuleContext<'ctx> {
                     mir::TypeKind::U32(n) => *n,
                     other => panic!("LLVM codegen: Array with non-constant length {other}"),
                 };
-                self.convert_type(element).array_type(length).into()
+                if let Some(converted) = self.converted_types.get(typ) {
+                    return *converted;
+                }
+                let array_type = self.convert_type(element).array_type(length).into();
+                self.converted_types.insert(*typ, array_type);
+                array_type
             },
             mir::TypeKind::U32(_) => self.llvm.struct_type(&[], false).into(),
             mir::TypeKind::Generic(_) => self.llvm.ptr_type(AddressSpace::default()).into(),

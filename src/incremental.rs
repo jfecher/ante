@@ -23,6 +23,7 @@ use crate::{
     },
     diagnostics::{Diagnostic, Location, check_all, check_file},
     find_files::CrateGraph,
+    lazy_storage::LazyStorage,
     name_resolution::{
         self, ResolutionResult,
         namespace::{CrateId, SourceFileId},
@@ -57,8 +58,8 @@ pub type Db = inc_complete::Db<DbStorage>;
 pub type DbHandle<'db> = inc_complete::DbHandle<'db, DbStorage>;
 
 /// Here we define which functions we want to cache (through wrapper structs defined below)
-/// as well as what storage we want to use for each. We don't really care for specifics so
-/// `HashMapStorage` is a good default for all of them. See where each type is defined
+/// as well as what storage we want to use for each. `LazyStorage` is a good default since
+/// it only decodes what is used of a metadata file. See where each type is defined
 /// for more, including which function it actually maps to (e.g. `Parse` maps to `parser::parse_impl`).
 /// Generally speaking, each type here maps to a function ending with `_impl`, so when you
 /// see that suffix elsewhere you know that function is incremental and is meant to be called
@@ -66,34 +67,37 @@ pub type DbHandle<'db> = inc_complete::DbHandle<'db, DbStorage>;
 #[derive(Default, Serialize, Deserialize, Storage)]
 pub struct DbStorage {
     files: HashMapStorage<SourceFileId>,
-    submodules: HashMapStorage<Submodules>,
+    submodules: LazyStorage<Submodules>,
     crate_graph: SingletonStorage<GetCrateGraph>,
+    crates: LazyStorage<GetCrate>,
+    crate_names: HashMapStorage<CrateNamed>,
+    local_dependencies: SingletonStorage<LocalDependencies>,
     ptr_size: SingletonStorage<TargetPointerSize>,
     overflow_checks: SingletonStorage<OverflowChecks>,
 
-    parse_results: HashMapStorage<Parse>,
-    visible_definitions: HashMapStorage<VisibleDefinitions>,
-    visible_types: HashMapStorage<VisibleTypes>,
-    visible_variants: HashMapStorage<VisibleVariants>,
-    visible_implicits: HashMapStorage<VisibleImplicits>,
-    implicit_keys: HashMapStorage<GetImplicitKey>,
-    all_definitions: HashMapStorage<AllDefinitions>,
-    all_types: HashMapStorage<AllTypes>,
-    local_exported_definitions: HashMapStorage<LocalExportedDefinitions>,
-    local_exported_types: HashMapStorage<LocalExportedTypes>,
-    exported_definitions: HashMapStorage<ExportedDefinitions>,
-    exported_types: HashMapStorage<ExportedTypes>,
+    parse_results: LazyStorage<Parse>,
+    visible_definitions: LazyStorage<VisibleDefinitions>,
+    visible_types: LazyStorage<VisibleTypes>,
+    visible_variants: LazyStorage<VisibleVariants>,
+    visible_implicits: LazyStorage<VisibleImplicits>,
+    implicit_keys: LazyStorage<GetImplicitKey>,
+    all_definitions: LazyStorage<AllDefinitions>,
+    all_types: LazyStorage<AllTypes>,
+    local_exported_definitions: LazyStorage<LocalExportedDefinitions>,
+    local_exported_types: LazyStorage<LocalExportedTypes>,
+    exported_definitions: LazyStorage<ExportedDefinitions>,
+    exported_types: LazyStorage<ExportedTypes>,
     validate_exports: HashMapStorage<ValidateExports>,
-    get_imports: HashMapStorage<GetImports>,
-    resolves: HashMapStorage<Resolve>,
-    top_level_items_desugared: HashMapStorage<GetItem>,
-    top_level_items: HashMapStorage<GetItemRaw>,
+    get_imports: LazyStorage<GetImports>,
+    resolves: LazyStorage<Resolve>,
+    top_level_items_desugared: LazyStorage<GetItem>,
+    top_level_items: LazyStorage<GetItemRaw>,
     implicit_items: HashMapStorage<IsImplicitItem>,
-    get_types: HashMapStorage<GetType>,
-    type_check_sccs: HashMapStorage<TypeCheckSCC>,
-    type_checks: HashMapStorage<TypeCheck>,
-    type_dependency_graph: SingletonStorage<TypeCheckDependencyGraph>,
-    get_type_check_sccs: HashMapStorage<GetTypeCheckSCC>,
+    get_types: LazyStorage<GetType>,
+    type_check_sccs: LazyStorage<TypeCheckSCC>,
+    type_checks: LazyStorage<TypeCheck>,
+    type_dependency_graph: LazyStorage<TypeCheckDependencyGraph>,
+    get_type_check_sccs: LazyStorage<GetTypeCheckSCC>,
     check_imports: HashMapStorage<CheckImports>,
     check_files: HashMapStorage<CheckFile>,
     all_diagnostics: SingletonStorage<CheckAll>,
@@ -104,7 +108,7 @@ pub struct DbStorage {
 
     #[inc_complete(accumulate)]
     diagnostics: Accumulator<Diagnostic>,
-    diagnostics_storage: HashMapStorage<Accumulated<Diagnostic>>,
+    diagnostics_storage: LazyStorage<Accumulated<Diagnostic>>,
 }
 
 std::thread_local! {
@@ -317,6 +321,38 @@ pub struct GetCrateGraph;
 // SourceFileIds along with CrateIds are the main inputs to the compiler.
 // A CrateId maps to a Crate which is used for organizing dependencies.
 define_input!(200, GetCrateGraph -> Arc<CrateGraph>, DbStorage);
+
+/// A single crate, so that queries on it are not re-run when another crate changes
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GetCrate(pub CrateId);
+define_intermediate!(210, GetCrate -> Option<Arc<Crate>>, DbStorage, |context, db| {
+    GetCrateGraph.get(db).get(&context.0).cloned().map(Arc::new)
+});
+
+/// The crate with the given name, if any
+#[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrateNamed(pub String);
+define_intermediate!(220, CrateNamed -> Option<CrateId>, DbStorage, |context, db| {
+    let crates = GetCrateGraph.get(db);
+    crates.iter().find(|(_, crate_)| crate_.name == context.0).map(|(id, _)| *id)
+});
+
+/// The name and id of each direct dependency of the local crate
+#[derive(Debug, Copy, Clone, Serialize, Deserialize)]
+pub struct LocalDependencies;
+define_intermediate!(230, LocalDependencies -> Arc<Vec<(String, CrateId)>>, DbStorage, |_, db| {
+    let crates = GetCrateGraph.get(db);
+    let dependencies = crates.get(&CrateId::LOCAL).map(|local| local.dependencies.as_slice()).unwrap_or_default();
+    Arc::new(dependencies.iter().filter_map(|id| Some((crates.get(id)?.name.clone(), *id))).collect())
+});
+
+/// The crate with the given name, if any
+pub fn crate_named<Db>(db: &Db, name: &str) -> Option<Arc<Crate>>
+where
+    Db: inc_complete::DbGet<CrateNamed> + inc_complete::DbGet<GetCrate>,
+{
+    GetCrate(CrateNamed(name.to_owned()).get(db)?).get(db)
+}
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 /// For each file name, we cache the parse result of that file. This includes not only
@@ -569,8 +605,8 @@ impl DebugWithDb<DbStorage> for TypeCheck {
 /// of type inference and deferring to TypeCheckSCC. This is somewhat different from a general
 /// dependency graph in that the only dependencies we consider are those which require type
 /// inference beforehand. Dependent definitions which are already annotated can be checked in any order.
-#[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TypeCheckDependencyGraph;
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypeCheckDependencyGraph(pub CrateId);
 define_intermediate!(1700, assume_changed TypeCheckDependencyGraph -> Arc<TypeCheckDependencyGraphResult>, DbStorage, type_inference::dependency_graph::get_type_check_graph_impl);
 
 /// Retrieve the SCC this item is a part of.

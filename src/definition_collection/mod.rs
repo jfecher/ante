@@ -7,10 +7,9 @@ use std::{
 use crate::{
     diagnostics::{Diagnostic, Location},
     incremental::{
-        self, AllDefinitions, AllTypes, DbHandle, Definitions, ExportedDefinitions, ExportedTypes, GetCrateGraph,
-        GetImports, IsImplicitItem, LocalExportedDefinitions, LocalExportedTypes, ModuleFile, Parse, Submodules,
-        TypeDefinitions, TypeMembers, ValidateExports, VisibleDefinitions, VisibleDefinitionsResult, VisibleTypes,
-        VisibleVariants,
+        self, AllDefinitions, AllTypes, DbHandle, Definitions, ExportedDefinitions, ExportedTypes, GetImports,
+        IsImplicitItem, LocalExportedDefinitions, LocalExportedTypes, ModuleFile, Parse, Submodules, TypeDefinitions,
+        TypeMembers, ValidateExports, VisibleDefinitions, VisibleDefinitionsResult, VisibleTypes, VisibleVariants,
     },
     name_resolution::namespace::SourceFileId,
     parser::{
@@ -206,8 +205,7 @@ fn push_ambiguous_module_error(
 
 /// Find the file module at `module_path` in the given crate
 fn get_module(target_crate_name: &str, module_path: &Path, db: &DbHandle) -> Option<ModuleFile> {
-    let crates = GetCrateGraph.get(db);
-    let crate_ = crates.values().find(|crate_| crate_.name == target_crate_name)?;
+    let crate_ = incremental::crate_named(db, target_crate_name)?;
     crate_.module(&module_path.with_extension("an"))
 }
 
@@ -219,8 +217,7 @@ fn get_file_id(target_crate_name: &str, module_path: &Path, db: &DbHandle) -> Op
 /// When an import's module path is not a file, try resolving each imported item as a submodule
 /// of that path instead. E.g. `import Std.IO` resolves IO as the IO.an submodule in the Std crate.
 fn resolve_submodule_imports(import: &Import, visible: &mut VisibleDefinitionsResult, db: &DbHandle) {
-    let crates = GetCrateGraph.get(db);
-    let Some(crate_) = crates.values().find(|c| c.name == import.crate_name) else {
+    let Some(crate_) = incremental::crate_named(db, &import.crate_name) else {
         push_no_such_file_error(import, import.location.clone(), db);
         return;
     };
@@ -700,8 +697,7 @@ fn find_module_in_imports(
 fn imported_module(
     db: &DbHandle, import: &Import, name: &Name, visited: &mut Vec<SourceFileId>,
 ) -> Option<SourceFileId> {
-    let crates = GetCrateGraph.get(db);
-    let crate_ = crates.values().find(|crate_| crate_.name == import.crate_name)?;
+    let crate_ = incremental::crate_named(db, &import.crate_name)?;
 
     if import.module_item().is_some() && import.module_name() == Some(name.as_str()) {
         return crate_.file_or_directory_module(&import.module_path)?.unique();
