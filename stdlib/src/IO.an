@@ -1,6 +1,5 @@
-import Std.C.fread, malloc, realloc, free, getchar, copy_file, copy_cstring
+import Std.C.free, getchar, copy_cstring
 import Std.C
-import Std.Mem.null
 import Std.String
 
 /// Read a line from stdin, ending with (and not including) a terminating '\n'
@@ -14,50 +13,17 @@ read_line (): String can Fs =
         line := push line (Char c)
     line
 
-/// Read a line from stdin and gives a vector of bytes.
+/// Read the entire file at `path` into a Vec of bytes.
+/// Fails if the file can't be read.
 #pub
 read_file_bytes (path: String): Vec U8 can Fs, Fail =
-    file = File.open path ReadBinary
-    var capacity = 4096usz
-    var data: Ptr U8 = malloc capacity
-    var len = 0usz
-
-    while data != null () do
-        len += fread (trust_me do offset data len) 1 (capacity - len) file.c_file
-        if len < capacity then break
-        capacity *= 2
-        data := realloc data capacity
-
-    read_error = data == null () or ferror file.c_file != 0
-    close file
-    fail_if read_error
-    Vec data len capacity
+    File.open path ReadBinary |> read_bytes
 
 /// Read the entire file at `path` into a String.
 /// Fails if the file can't be read or its contents aren't UTF-8.
 #pub
 read_file (path: String): String can Fs, Fail =
-    file = File.open path ReadBinary
-    var contents = ""
-    var chunk = 4096usz
-
-    while chunk != 0 do
-        start = len contents
-        contents := trust_me do extend_uninitialized contents chunk
-        read = fread (trust_me do transmute (offset contents.characters start)) 1 chunk file.c_file
-        if read < chunk then
-            contents := substr contents 0 (start + read)
-            break
-        // Double the string each time, up to the largest length a String can have
-        // TODO: Add a u32_max constant
-        chunk := min (len contents) (0xFFFF_FFFF - len contents)
-
-    // Filling the string without a short read means the file is too large
-    read_error = chunk == 0 or ferror file.c_file != 0
-    close file
-    fail_if read_error
-    fail_if (not String.is_valid_utf8 contents)
-    contents
+    File.open path Read |> read
 
 create_dir_: fn C.String -> I32 can Fs = extern "ante_create_dir"
 
