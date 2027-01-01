@@ -191,6 +191,7 @@
 
                   buildInputs = anteDeps;
                   nativeBuildInputs = [ pkgs.stdenv.cc ];
+                  NIX_ENFORCE_NO_NATIVE = "0";
                 } // commonEnv);
               };
 
@@ -199,6 +200,7 @@
 
                 LLVM_SYS_211_PREFIX = "${pkgs.llvmPackages_21.llvm.dev}";
                 NIX_CFLAGS_COMPILE = "-U_FORTIFY_SOURCE";
+                NIX_ENFORCE_NO_NATIVE = "0";
               };
             })
         ));
