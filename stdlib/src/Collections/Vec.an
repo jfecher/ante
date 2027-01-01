@@ -109,10 +109,10 @@ remove_index (v: mut Vec t) (idx: Usz): t can Fail, Mutate 'v = trust_me do
     else
         fail ()
 
-/// Removes the first instance of the given element from the vector,
-/// returning the index it was found at. Returns `None` if the element was not found.
+/// Removes the first instance of the given element from the vector, dropping it,
+/// and returns the index it was found at. Returns `None` if the element was not found.
 #pub
-remove_first (v: mut Vec t) (elem: t) {Eq t e} {Copy t}: Maybe Usz can Panic, e, Mutate 'v =
+remove_first (v: mut Vec t) (elem: t) {Eq t e}: Maybe Usz can Panic, e, Mutate 'v =
     for i in 0 .. v.len do
         if (trust_me do elem == v.data.[i]) then
             _ = remove_index v i ~> panic_on_fail
@@ -144,17 +144,20 @@ remove_indices (v: mut Vec t) (idxs: Vec Usz): Unit can Fail, Mutate 'v = trust_
 
     v.len -= moved
 
-/// Remove all matching elements from the vector and
+/// Remove all matching elements from the vector, dropping them, and
 /// return the number of elements removed.
 /// Uses = to determine element equality.
 #pub
-remove_all (v: mut Vec t) (elem: t) {Eq t e} {Copy t}: Usz can Panic, e, Mutate 'v =
+remove_all (v: mut Vec t) (elem: t) {Eq t e}: Usz can Panic, e, Mutate 'v = trust_me do
     var idxs = empty ()
     for i in 0 .. v.len do
         if (trust_me do elem == v.data.[i]) then
             push idxs i
 
     count = idxs.len
+    for i in 0 .. count do
+        idx = deref idxs.data.[i]
+        deref v.data.[idx] |> drop
     handle (remove_indices v idxs)
     | fail () -> panic "remove_all: index out of bounds"
     count
