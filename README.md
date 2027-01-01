@@ -22,7 +22,11 @@ for more information, or try it out on the [online playground](https://antelang.
 Ante's performance is generally better than other languages with effect handlers, and
 roughly on par with C++, Rust, and Zig. Just look at the benchmarks:
 
+[effect-handlers-bench](https://github.com/ante-lang/effect-handlers-bench):
+
 <a href="assets/effect-handlers.svg"><img src="assets/effect-handlers.svg" alt="Effect handler benchmark run times for Ante, Effekt, OCaml, libmpeff, Koka and Flix"></a>
+
+[lang-bench](https://github.com/ante-lang/lang-bench):
 
 <a href="assets/languages.svg"><img src="assets/languages.svg" alt="Benchmark run times for Ante, Rust, C++, Zig, OCaml and Haskell"></a>
 
