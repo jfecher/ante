@@ -1,5 +1,13 @@
 import Std.Collections.Vec
 
+// `remove_first` and `remove_all` only need `Eq`, not `Copy`, and drop the elements they remove
+type Tag = id: U32, label: U32
+
+impl drop_tag: Drop Tag with
+    drop tag = dbg "drop ${tag.label}"
+
+impl eq_tag: Eq Tag pure with
+    (==) a b = a.id == b.id
 
 main () =
     abort_on_fail do
@@ -9,6 +17,7 @@ main () =
     test_remove_indices ()
     test_remove_all ()
     test_swap_remove ()
+    test_remove_dropped ()
     test_indexing ()
     test_stream ()
     test_eq ()
@@ -69,6 +78,18 @@ test_swap_remove () =
     assert <| v == Vec.of [10, 40]
     assert <| try (do swap_remove v 2) is None
 
+test_remove_dropped () =
+    var v = Vec.empty ()
+    push v (Tag 1 10)
+    push v (Tag 2 20)
+    push v (Tag 1 11)
+    push v (Tag 1 12)
+    assert <| remove_first v (Tag 1 99) is Some 0
+    assert <| len v == 3
+    assert <| remove_all v (Tag 1 98) == 2
+    assert <| len v == 1
+    assert <| (trust_me do v.data.[0].id) == 2
+
 test_indexing () =
     v = Vec.of [10, 40, 30]
     fourty = v.[1]
@@ -128,4 +149,12 @@ test_sort_by () =
 // 7
 // 8
 // 9
+
+// expected stderr:
+// drop 10
+// drop 99
+// drop 11
+// drop 12
+// drop 98
+// drop 20
 

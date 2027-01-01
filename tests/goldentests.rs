@@ -14,11 +14,13 @@ fn goldentests() -> TestResult<()> {
     config.run_tests()
 }
 
-/// Test each codegen example with the C backend as well to ensure consistency
+/// Test each codegen example with the C backend as well to ensure consistency.
+/// Target a generic CPU so the compiler does not pass `-march=native`/`-mcpu=native`
+/// to the C compiler, which Nix's sandbox and some GCC versions reject with a warning on stderr.
 #[test]
 fn goldentests_c_backend() -> TestResult<()> {
     let mut config = TestConfig::new(env!("CARGO_BIN_EXE_ante"), "examples/codegen", "// ");
-    config.base_args = format!("--backend=c {}", stdlib_cache());
+    config.base_args = format!("--backend=c --target-cpu generic {}", stdlib_cache());
     config.run_tests()
 }
 
