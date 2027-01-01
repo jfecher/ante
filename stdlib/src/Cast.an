@@ -258,9 +258,10 @@ count_digits (x: U64): Usz =
         else recur (x / 10) (sum + 1)
 
 /// Format `magnitude` in decimal, prefixed with `-` when `negative`
-decimal_string (var magnitude: U64) (negative: Bool): String = trust_me do
+decimal_string (var magnitude: U64) (negative: Bool) (min_digits: Usz): String = trust_me do
     sign_length = if negative then 1 else 0
-    len = count_digits magnitude + sign_length
+    digits = count_digits magnitude
+    len = (if digits > min_digits then digits else min_digits) + sign_length
     var string = String.uninitialized len
     if negative then
         string.characters.[0] := '-'
@@ -271,16 +272,16 @@ decimal_string (var magnitude: U64) (negative: Bool): String = trust_me do
         digit = magnitude % 10 + U64 '0'
         string.characters.[pos] := Char digit
         magnitude /= 10
-        magnitude > 0
+        pos > sign_length
     do ()
     string
 
-unsigned_to_string (x: U64): String = decimal_string x false
+unsigned_to_string (x: U64): String = decimal_string x false 1
 
 signed_to_string (x: I64): String = trust_me do
     // Negating the minimum I64 overflows, so offset by one before negating
-    if x < 0 then decimal_string (transmute (0 - (x + 1)) + 1) true
-    else decimal_string (transmute x) false
+    if x < 0 then decimal_string (transmute (0 - (x + 1)) + 1) true 1
+    else decimal_string (transmute x) false 1
 
 #pub
 impl cast_u8_string:  Cast U8  String pure with cast x = unsigned_to_string (U64 x)
@@ -315,12 +316,38 @@ impl cast_bool_string: Cast Bool String pure with
     cast b = if b then "true" else "false"
 
 float_to_string (f: F64): String =
-    is_neg = f < 0.0
-    abs = if is_neg then 0.0 - f else f
-    uint = U64 abs
-    fraction = U64 ((abs - F64 uint) * 10_000.0)
-    prefix = if is_neg then "-" else ""
-    prefix ++ unsigned_to_string uint ++ "." ++ unsigned_to_string fraction
+    inf = 1.0 / 0.0
+    if f != f then
+        "NaN"
+    else if f == inf then
+        "Infinity"
+    else if f == 0.0 - inf then
+        "-Infinity"
+    else
+        is_neg = f < 0.0
+        abs = if is_neg then 0.0 - f else f
+        if abs >= 4294967296.0 * 4294967296.0 then
+            large_float_to_string abs is_neg
+        else
+            prefix = if is_neg then "-" else ""
+            prefix ++ fixed_point_to_string abs
+
+fixed_point_to_string (abs: F64): String =
+    var integer = U64 abs
+    var fraction = U64 ((abs - F64 integer) * 10_000.0)
+    if fraction >= 10_000 then
+        integer += fraction / 10_000
+        fraction %= 10_000
+    frac = if fraction == 0 then "0" else decimal_string fraction false 4
+    unsigned_to_string integer ++ "." ++ frac
+
+large_float_to_string (var abs: F64) (negative: Bool): String =
+    var exp: U64 = 0
+    while abs >= 10.0 do
+        abs := abs / 10.0
+        exp += 1
+    prefix = if negative then "-" else ""
+    prefix ++ fixed_point_to_string abs ++ "e" ++ unsigned_to_string exp
 
 #pub
 impl cast_f32_string: Cast F32 String pure with
