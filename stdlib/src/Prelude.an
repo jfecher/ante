@@ -63,6 +63,7 @@ export String, Cast, cast, cast_same, cast_ptr_usz, cast_usz_ptr, cast_u8_u16, c
     hash_u16, hash_u32, hash_u64, hash_usz, hash_i8, hash_i16, hash_i32, hash_i64, hash_isz, hash_f32,
     hash_f64, hash_bool, hash_char, hash_pair, hash_maybe, hash_result, append_string, extract_array,
     insert_array, array_len, copy_array, copy_type, copy_duration, copy_instant,
+    eq_instant, cmp_instant,
     clone_string, Print, write, write_char, write_u64, write_i64, write_f64, print_to_sink,
     print_to_stdout, print_to_stderr, dbg, Display, print, println, print_u8, print_u16, print_u32, print_u64,
     print_usz, print_i8, print_i16, print_i32, print_i64, print_isz, print_char, print_f64, print_f32,

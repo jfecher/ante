@@ -1,0 +1,15 @@
+import Std.Time.Instant.type, add
+import Std.Time.Duration.from_secs
+
+main () =
+    a = Instant 10
+    b = add a (from_secs 1)
+    assert (a < b)
+    assert (b > a)
+    assert (b == Instant 1_000_000_010)
+    assert (not (a == b))
+    println (add b (from_secs 2)).nanos
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 3000000010
