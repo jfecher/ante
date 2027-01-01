@@ -1,200 +1,173 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="1190" viewBox="0 0 880 1190" role="img" aria-label="Effect handler benchmark run times for Ante, Koka, Effekt, OCaml, libmpeff and Flix">
-<rect x="0.5" y="0.5" width="879" height="1189" rx="14" fill="#181818" stroke="#2a2a2a"/>
-<text xml:space="preserve" x="36.0" y="58.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="24" font-weight="700" fill="#FF4D6D" text-anchor="start">effect</text>
-<text xml:space="preserve" x="123.0" y="58.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="24" font-weight="700" fill="#B983FF" text-anchor="start"> Handlers</text>
-<text x="36.0" y="84.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#999999" text-anchor="start">Mean wall-clock time on the effect-handlers-bench suite · lower is better</text>
-<line x1="145.7" y1="142" x2="145.7" y2="298" stroke="#5a5a5a" stroke-width="1.5" stroke-dasharray="6 4"/>
-<text x="36.0" y="126.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#E6E1FF" text-anchor="start">Geometric mean time relative to Ante</text>
-<text x="36.0" y="159.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="600" fill="#E6E1FF" text-anchor="start">Ante</text>
-<path d="M114.0,148.0 h27.7 a4,4 0 0 1 4,4 v6.0 a4,4 0 0 1 -4,4 h-27.7 z" fill="#FF4D6D"/>
-<text x="153.7" y="159.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#E6E1FF" text-anchor="start">1.0×</text>
-<text x="36.0" y="185.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="400" fill="#999999" text-anchor="start">Effekt</text>
-<path d="M114.0,174.0 h40.5 a4,4 0 0 1 4,4 v6.0 a4,4 0 0 1 -4,4 h-40.5 z" fill="#3d3a4a"/>
-<text x="166.5" y="185.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#999999" text-anchor="start">1.40×</text>
-<text x="36.0" y="211.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="400" fill="#999999" text-anchor="start">OCaml</text>
-<path d="M114.0,200.0 h183.8 a4,4 0 0 1 4,4 v6.0 a4,4 0 0 1 -4,4 h-183.8 z" fill="#3d3a4a"/>
-<text x="309.8" y="211.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#999999" text-anchor="start">5.93×</text>
-<text x="36.0" y="237.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="400" fill="#999999" text-anchor="start">libmpeff</text>
-<path d="M114.0,226.0 h208.1 a4,4 0 0 1 4,4 v6.0 a4,4 0 0 1 -4,4 h-208.1 z" fill="#3d3a4a"/>
-<text x="334.1" y="237.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#999999" text-anchor="start">6.69×</text>
-<text x="36.0" y="263.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="400" fill="#999999" text-anchor="start">Koka</text>
-<path d="M114.0,252.0 h286.7 a4,4 0 0 1 4,4 v6.0 a4,4 0 0 1 -4,4 h-286.7 z" fill="#3d3a4a"/>
-<text x="412.7" y="263.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#999999" text-anchor="start">9.17×</text>
-<text x="36.0" y="289.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="400" fill="#999999" text-anchor="start">Flix</text>
-<path d="M114.0,278.0 h576.0 a4,4 0 0 1 4,4 v6.0 a4,4 0 0 1 -4,4 h-576.0 z" fill="#3d3a4a"/>
-<text x="702.0" y="289.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#999999" text-anchor="start">18.30×</text>
-<line x1="36" y1="324" x2="844" y2="324" stroke="#2a2a2a" stroke-width="1"/>
-<text x="36.0" y="360.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" font-weight="600" fill="#8FC6F6" text-anchor="start">countdown</text>
-<text x="420.0" y="360.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="end">Ante &amp; Effekt optimize the loop away</text>
-<line x1="114.0" y1="372" x2="114.0" y2="508" stroke="#262626" stroke-width="1"/>
-<text x="36.0" y="389.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="600" fill="#E6E1FF" text-anchor="start">Ante</text>
-<path d="M114.0,379.0 h0.0 a2.0,2.0 0 0 1 2.0,2.0 v8.0 a2.0,2.0 0 0 1 -2.0,2.0 h-0.0 z" fill="#FF4D6D"/>
-<text x="122.0" y="389.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#E6E1FF" text-anchor="start">1.56 ms</text>
-<text x="36.0" y="411.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Effekt</text>
-<path d="M114.0,401.0 h0.0 a2.0,2.0 0 0 1 2.0,2.0 v8.0 a2.0,2.0 0 0 1 -2.0,2.0 h-0.0 z" fill="#3d3a4a"/>
-<text x="122.0" y="411.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">2.70 ms</text>
-<text x="36.0" y="433.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">OCaml</text>
-<path d="M114.0,423.0 h53.3 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-53.3 z" fill="#3d3a4a"/>
-<text x="177.3" y="433.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">8.42 s</text>
-<text x="36.0" y="455.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">libmpeff</text>
-<path d="M114.0,445.0 h6.2 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-6.2 z" fill="#3d3a4a"/>
-<text x="130.2" y="455.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.50 s</text>
-<text x="36.0" y="477.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Koka</text>
-<path d="M114.0,467.0 h9.8 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-9.8 z" fill="#3d3a4a"/>
-<text x="133.8" y="477.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">2.03 s</text>
-<text x="36.0" y="499.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Flix</text>
-<path d="M114.0,489.0 h240.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-240.0 z" fill="#3d3a4a"/>
-<text x="364.0" y="499.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">35.87 s</text>
-<text x="460.0" y="360.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" font-weight="600" fill="#8FC6F6" text-anchor="start">fibonacci_recursive</text>
-<text x="844.0" y="360.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="end">1.04× faster than next best</text>
-<line x1="538.0" y1="372" x2="538.0" y2="508" stroke="#262626" stroke-width="1"/>
-<text x="460.0" y="389.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="600" fill="#E6E1FF" text-anchor="start">Ante</text>
-<path d="M538.0,379.0 h129.1 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-129.1 z" fill="#FF4D6D"/>
-<text x="677.1" y="389.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#E6E1FF" text-anchor="start">944 ms</text>
-<text x="460.0" y="411.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Effekt</text>
-<path d="M538.0,401.0 h228.9 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-228.9 z" fill="#3d3a4a"/>
-<text x="776.9" y="411.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.65 s</text>
-<text x="460.0" y="433.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">OCaml</text>
-<path d="M538.0,423.0 h240.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-240.0 z" fill="#3d3a4a"/>
-<text x="788.0" y="433.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.73 s</text>
-<text x="460.0" y="455.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">libmpeff</text>
-<path d="M538.0,445.0 h134.3 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-134.3 z" fill="#3d3a4a"/>
-<text x="682.3" y="455.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">981 ms</text>
-<text x="460.0" y="477.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Koka</text>
-<path d="M538.0,467.0 h191.9 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-191.9 z" fill="#3d3a4a"/>
-<text x="739.9" y="477.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.39 s</text>
-<text x="460.0" y="499.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Flix</text>
-<path d="M538.0,489.0 h180.8 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-180.8 z" fill="#3d3a4a"/>
-<text x="728.8" y="499.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.31 s</text>
-<text x="36.0" y="544.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" font-weight="600" fill="#8FC6F6" text-anchor="start">product_early</text>
-<text x="420.0" y="544.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5a5a5a" text-anchor="end">1.26× slower than best</text>
-<line x1="114.0" y1="556" x2="114.0" y2="692" stroke="#262626" stroke-width="1"/>
-<text x="36.0" y="573.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="600" fill="#E6E1FF" text-anchor="start">Ante</text>
-<path d="M114.0,563.0 h10.1 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-10.1 z" fill="#FF4D6D"/>
-<text x="134.1" y="573.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#E6E1FF" text-anchor="start">154 ms</text>
-<text x="36.0" y="595.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Effekt</text>
-<path d="M114.0,585.0 h16.1 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-16.1 z" fill="#3d3a4a"/>
-<text x="140.1" y="595.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">221 ms</text>
-<text x="36.0" y="617.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">OCaml</text>
-<path d="M114.0,607.0 h7.2 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-7.2 z" fill="#3d3a4a"/>
-<text x="131.2" y="617.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">123 ms</text>
-<text x="36.0" y="639.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">libmpeff</text>
-<path d="M114.0,629.0 h8.1 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-8.1 z" fill="#3d3a4a"/>
-<text x="132.1" y="639.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">133 ms</text>
-<text x="36.0" y="661.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Koka</text>
-<path d="M114.0,651.0 h161.7 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-161.7 z" fill="#3d3a4a"/>
-<text x="285.7" y="661.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.82 s</text>
-<text x="36.0" y="683.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Flix</text>
-<path d="M114.0,673.0 h240.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-240.0 z" fill="#3d3a4a"/>
-<text x="364.0" y="683.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">2.68 s</text>
-<text x="460.0" y="544.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" font-weight="600" fill="#8FC6F6" text-anchor="start">iterator</text>
-<text x="844.0" y="544.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="end">1.89× faster than next best</text>
-<line x1="538.0" y1="556" x2="538.0" y2="692" stroke="#262626" stroke-width="1"/>
-<text x="460.0" y="573.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="600" fill="#E6E1FF" text-anchor="start">Ante</text>
-<path d="M538.0,563.0 h0.0 a2.0,2.0 0 0 1 2.0,2.0 v8.0 a2.0,2.0 0 0 1 -2.0,2.0 h-0.0 z" fill="#FF4D6D"/>
-<text x="546.0" y="573.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#E6E1FF" text-anchor="start">9.44 ms</text>
-<text x="460.0" y="595.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Effekt</text>
-<path d="M538.0,585.0 h0.0 a2.0,2.0 0 0 1 2.0,2.0 v8.0 a2.0,2.0 0 0 1 -2.0,2.0 h-0.0 z" fill="#3d3a4a"/>
-<text x="546.0" y="595.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">17.9 ms</text>
-<text x="460.0" y="617.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">OCaml</text>
-<path d="M538.0,607.0 h55.4 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-55.4 z" fill="#3d3a4a"/>
-<text x="603.4" y="617.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">931 ms</text>
-<text x="460.0" y="639.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">libmpeff</text>
-<path d="M538.0,629.0 h5.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-5.0 z" fill="#3d3a4a"/>
-<text x="553.0" y="639.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">140 ms</text>
-<text x="460.0" y="661.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Koka</text>
-<path d="M538.0,651.0 h11.4 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-11.4 z" fill="#3d3a4a"/>
-<text x="559.4" y="661.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">242 ms</text>
-<text x="460.0" y="683.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Flix</text>
-<path d="M538.0,673.0 h240.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-240.0 z" fill="#3d3a4a"/>
-<text x="788.0" y="683.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">3.82 s</text>
-<text x="36.0" y="728.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" font-weight="600" fill="#8FC6F6" text-anchor="start">generator</text>
-<text x="420.0" y="728.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="end">1.99× faster than next best</text>
-<line x1="114.0" y1="740" x2="114.0" y2="876" stroke="#262626" stroke-width="1"/>
-<text x="36.0" y="757.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="600" fill="#E6E1FF" text-anchor="start">Ante</text>
-<path d="M114.0,747.0 h18.4 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-18.4 z" fill="#FF4D6D"/>
-<text x="142.4" y="757.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#E6E1FF" text-anchor="start">786 ms</text>
-<text x="36.0" y="779.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Effekt</text>
-<path d="M114.0,769.0 h43.4 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-43.4 z" fill="#3d3a4a"/>
-<text x="167.4" y="779.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.66 s</text>
-<text x="36.0" y="801.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">OCaml</text>
-<path d="M114.0,791.0 h40.5 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-40.5 z" fill="#3d3a4a"/>
-<text x="164.5" y="801.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.56 s</text>
-<text x="36.0" y="823.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">libmpeff</text>
-<path d="M114.0,813.0 h116.1 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-116.1 z" fill="#3d3a4a"/>
-<text x="240.1" y="823.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">4.22 s</text>
-<text x="36.0" y="845.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Koka</text>
-<path d="M114.0,835.0 h215.5 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-215.5 z" fill="#3d3a4a"/>
-<text x="339.5" y="845.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">7.70 s</text>
-<text x="36.0" y="867.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Flix</text>
-<path d="M114.0,857.0 h240.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-240.0 z" fill="#3d3a4a"/>
-<text x="364.0" y="867.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">8.56 s</text>
-<text x="460.0" y="728.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" font-weight="600" fill="#8FC6F6" text-anchor="start">parsing_dollars</text>
-<text x="844.0" y="728.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="end">Ante &amp; Effekt optimize the loop away</text>
-<line x1="538.0" y1="740" x2="538.0" y2="876" stroke="#262626" stroke-width="1"/>
-<text x="460.0" y="757.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="600" fill="#E6E1FF" text-anchor="start">Ante</text>
-<path d="M538.0,747.0 h0.0 a2.0,2.0 0 0 1 2.0,2.0 v8.0 a2.0,2.0 0 0 1 -2.0,2.0 h-0.0 z" fill="#FF4D6D"/>
-<text x="546.0" y="757.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#E6E1FF" text-anchor="start">1.78 ms</text>
-<text x="460.0" y="779.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Effekt</text>
-<path d="M538.0,769.0 h0.0 a2.0,2.0 0 0 1 2.0,2.0 v8.0 a2.0,2.0 0 0 1 -2.0,2.0 h-0.0 z" fill="#3d3a4a"/>
-<text x="546.0" y="779.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">2.87 ms</text>
-<text x="460.0" y="801.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">OCaml</text>
-<path d="M538.0,791.0 h112.9 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-112.9 z" fill="#3d3a4a"/>
-<text x="660.9" y="801.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">4.92 s</text>
-<text x="460.0" y="823.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">libmpeff</text>
-<path d="M538.0,813.0 h23.3 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-23.3 z" fill="#3d3a4a"/>
-<text x="571.3" y="823.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.15 s</text>
-<text x="460.0" y="845.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Koka</text>
-<path d="M538.0,835.0 h73.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-73.0 z" fill="#3d3a4a"/>
-<text x="621.0" y="845.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">3.24 s</text>
-<text x="460.0" y="867.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Flix</text>
-<path d="M538.0,857.0 h240.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-240.0 z" fill="#3d3a4a"/>
-<text x="788.0" y="867.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">10.27 s</text>
-<text x="36.0" y="912.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" font-weight="600" fill="#8FC6F6" text-anchor="start">resume_nontail</text>
-<text x="420.0" y="912.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5a5a5a" text-anchor="end">1.08× slower than best</text>
-<line x1="114.0" y1="924" x2="114.0" y2="1060" stroke="#262626" stroke-width="1"/>
-<text x="36.0" y="941.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="600" fill="#E6E1FF" text-anchor="start">Ante</text>
-<path d="M114.0,931.0 h12.4 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-12.4 z" fill="#FF4D6D"/>
-<text x="136.4" y="941.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#E6E1FF" text-anchor="start">154 ms</text>
-<text x="36.0" y="963.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Effekt</text>
-<path d="M114.0,953.0 h11.2 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-11.2 z" fill="#3d3a4a"/>
-<text x="135.2" y="963.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">143 ms</text>
-<text x="36.0" y="985.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">OCaml</text>
-<path d="M114.0,975.0 h124.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-124.0 z" fill="#3d3a4a"/>
-<text x="248.0" y="985.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.21 s</text>
-<text x="36.0" y="1007.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">libmpeff</text>
-<path d="M114.0,997.0 h194.3 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-194.3 z" fill="#3d3a4a"/>
-<text x="318.3" y="1007.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.87 s</text>
-<text x="36.0" y="1029.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Koka</text>
-<path d="M114.0,1019.0 h240.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-240.0 z" fill="#3d3a4a"/>
-<text x="364.0" y="1029.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">2.30 s</text>
-<text x="36.0" y="1051.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Flix</text>
-<path d="M114.0,1041.0 h174.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-174.0 z" fill="#3d3a4a"/>
-<text x="298.0" y="1051.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.68 s</text>
-<text x="460.0" y="912.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" font-weight="600" fill="#8FC6F6" text-anchor="start">handler_sieve</text>
-<text x="844.0" y="912.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5a5a5a" text-anchor="end">1.22× slower than best</text>
-<line x1="538.0" y1="924" x2="538.0" y2="1060" stroke="#262626" stroke-width="1"/>
-<text x="460.0" y="941.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="600" fill="#E6E1FF" text-anchor="start">Ante</text>
-<path d="M538.0,931.0 h0.0 a2.346911197059654,2.346911197059654 0 0 1 2.346911197059654,2.346911197059654 v7.3 a2.346911197059654,2.346911197059654 0 0 1 -2.346911197059654,2.346911197059654 h-0.0 z" fill="#FF4D6D"/>
-<text x="546.3" y="941.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#E6E1FF" text-anchor="start">438 ms</text>
-<text x="460.0" y="963.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Effekt</text>
-<path d="M538.0,953.0 h0.0 a2.0,2.0 0 0 1 2.0,2.0 v8.0 a2.0,2.0 0 0 1 -2.0,2.0 h-0.0 z" fill="#3d3a4a"/>
-<text x="546.0" y="963.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">360 ms</text>
-<text x="460.0" y="985.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">OCaml</text>
-<path d="M538.0,975.0 h41.5 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-41.5 z" fill="#3d3a4a"/>
-<text x="589.5" y="985.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">8.50 s</text>
-<text x="460.0" y="1007.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">libmpeff</text>
-<path d="M538.0,997.0 h240.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-240.0 z" fill="#3d3a4a"/>
-<text x="788.0" y="1007.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">45.52 s</text>
-<text x="460.0" y="1029.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Koka</text>
-<path d="M538.0,1019.0 h17.6 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-17.6 z" fill="#3d3a4a"/>
-<text x="565.6" y="1029.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">4.02 s</text>
-<text x="460.0" y="1051.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Flix</text>
-<path d="M538.0,1041.0 h72.5 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-72.5 z" fill="#3d3a4a"/>
-<text x="620.5" y="1051.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">14.27 s</text>
-<text x="36.0" y="1096.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5a5a5a" text-anchor="start">Apple M1 Pro, macOS · hyperfine, ≥5 runs · github.com/effect-handlers/effect-handlers-bench</text>
-<text x="36.0" y="1112.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5a5a5a" text-anchor="start">Geometric mean excludes countdown and parsing_dollars, whose loops Ante and Effekt reduce to constants</text>
-<text x="36.0" y="1128.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5a5a5a" text-anchor="start">Ante --release -O 3 · Koka 3.2.9 -O3 · Effekt 0.89 LLVM --optimize · OCaml 5.4 flambda -O3 · libmpeff clang -O3 -flto</text>
-<text x="36.0" y="1144.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5a5a5a" text-anchor="start">Flix 0.82.3 on OpenJDK 25, programs and JVM flags from upstream pull request #65 · Flix times include JVM startup</text>
-<text x="36.0" y="1160.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5a5a5a" text-anchor="start">Effekt generator and handler_sieve are from effekt-lang/effekt&#x27;s own benchmarks; Koka uses final ctl for never-resuming operations</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="866" viewBox="0 0 880 866" role="img" aria-label="Effect handler benchmark run times for Ante, Koka, Effekt, OCaml, libmpeff and Flix">
+<rect x="0.5" y="0.5" width="879" height="865" rx="14" fill="#181818" stroke="#2a2a2a"/>
+<text xml:space="preserve" x="36.0" y="58.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="24" font-weight="700" fill="#E6E1FF" text-anchor="start">effect-handlers-bench</text>
+<text x="36.0" y="100.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" font-weight="600" fill="#8FC6F6" text-anchor="start">countdown</text>
+<text x="420.0" y="100.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="end">1.73× faster than next best</text>
+<line x1="114.0" y1="112" x2="114.0" y2="248" stroke="#262626" stroke-width="1"/>
+<text x="36.0" y="129.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="600" fill="#E6E1FF" text-anchor="start">Ante</text>
+<path d="M114.0,119.0 h0.0 a2.0,2.0 0 0 1 2.0,2.0 v8.0 a2.0,2.0 0 0 1 -2.0,2.0 h-0.0 z" fill="#FF4D6D"/>
+<text x="122.0" y="129.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#E6E1FF" text-anchor="start">1.56 ms</text>
+<text x="36.0" y="151.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Effekt</text>
+<path d="M114.0,141.0 h0.0 a2.0,2.0 0 0 1 2.0,2.0 v8.0 a2.0,2.0 0 0 1 -2.0,2.0 h-0.0 z" fill="#3d3a4a"/>
+<text x="122.0" y="151.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">2.70 ms</text>
+<text x="36.0" y="173.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">libmpeff</text>
+<path d="M114.0,163.0 h6.2 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-6.2 z" fill="#3d3a4a"/>
+<text x="130.2" y="173.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.50 s</text>
+<text x="36.0" y="195.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">OCaml</text>
+<path d="M114.0,185.0 h53.3 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-53.3 z" fill="#3d3a4a"/>
+<text x="177.3" y="195.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">8.42 s</text>
+<text x="36.0" y="217.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Koka</text>
+<path d="M114.0,207.0 h9.8 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-9.8 z" fill="#3d3a4a"/>
+<text x="133.8" y="217.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">2.03 s</text>
+<text x="36.0" y="239.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Flix</text>
+<path d="M114.0,229.0 h240.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-240.0 z" fill="#3d3a4a"/>
+<text x="364.0" y="239.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">35.87 s</text>
+<text x="460.0" y="100.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" font-weight="600" fill="#8FC6F6" text-anchor="start">fibonacci_recursive</text>
+<text x="844.0" y="100.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="end">1.04× faster than next best</text>
+<line x1="538.0" y1="112" x2="538.0" y2="248" stroke="#262626" stroke-width="1"/>
+<text x="460.0" y="129.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="600" fill="#E6E1FF" text-anchor="start">Ante</text>
+<path d="M538.0,119.0 h129.1 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-129.1 z" fill="#FF4D6D"/>
+<text x="677.1" y="129.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#E6E1FF" text-anchor="start">944 ms</text>
+<text x="460.0" y="151.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Effekt</text>
+<path d="M538.0,141.0 h228.9 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-228.9 z" fill="#3d3a4a"/>
+<text x="776.9" y="151.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.65 s</text>
+<text x="460.0" y="173.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">libmpeff</text>
+<path d="M538.0,163.0 h134.3 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-134.3 z" fill="#3d3a4a"/>
+<text x="682.3" y="173.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">981 ms</text>
+<text x="460.0" y="195.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">OCaml</text>
+<path d="M538.0,185.0 h240.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-240.0 z" fill="#3d3a4a"/>
+<text x="788.0" y="195.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.73 s</text>
+<text x="460.0" y="217.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Koka</text>
+<path d="M538.0,207.0 h191.9 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-191.9 z" fill="#3d3a4a"/>
+<text x="739.9" y="217.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.39 s</text>
+<text x="460.0" y="239.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Flix</text>
+<path d="M538.0,229.0 h180.8 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-180.8 z" fill="#3d3a4a"/>
+<text x="728.8" y="239.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.31 s</text>
+<text x="36.0" y="284.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" font-weight="600" fill="#8FC6F6" text-anchor="start">product_early</text>
+<text x="420.0" y="284.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5a5a5a" text-anchor="end">1.26× slower than best</text>
+<line x1="114.0" y1="296" x2="114.0" y2="432" stroke="#262626" stroke-width="1"/>
+<text x="36.0" y="313.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="600" fill="#E6E1FF" text-anchor="start">Ante</text>
+<path d="M114.0,303.0 h10.1 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-10.1 z" fill="#FF4D6D"/>
+<text x="134.1" y="313.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#E6E1FF" text-anchor="start">154 ms</text>
+<text x="36.0" y="335.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Effekt</text>
+<path d="M114.0,325.0 h16.1 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-16.1 z" fill="#3d3a4a"/>
+<text x="140.1" y="335.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">221 ms</text>
+<text x="36.0" y="357.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">libmpeff</text>
+<path d="M114.0,347.0 h8.1 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-8.1 z" fill="#3d3a4a"/>
+<text x="132.1" y="357.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">133 ms</text>
+<text x="36.0" y="379.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">OCaml</text>
+<path d="M114.0,369.0 h7.2 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-7.2 z" fill="#3d3a4a"/>
+<text x="131.2" y="379.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">123 ms</text>
+<text x="36.0" y="401.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Koka</text>
+<path d="M114.0,391.0 h161.7 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-161.7 z" fill="#3d3a4a"/>
+<text x="285.7" y="401.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.82 s</text>
+<text x="36.0" y="423.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Flix</text>
+<path d="M114.0,413.0 h240.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-240.0 z" fill="#3d3a4a"/>
+<text x="364.0" y="423.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">2.68 s</text>
+<text x="460.0" y="284.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" font-weight="600" fill="#8FC6F6" text-anchor="start">iterator</text>
+<text x="844.0" y="284.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="end">1.89× faster than next best</text>
+<line x1="538.0" y1="296" x2="538.0" y2="432" stroke="#262626" stroke-width="1"/>
+<text x="460.0" y="313.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="600" fill="#E6E1FF" text-anchor="start">Ante</text>
+<path d="M538.0,303.0 h0.0 a2.0,2.0 0 0 1 2.0,2.0 v8.0 a2.0,2.0 0 0 1 -2.0,2.0 h-0.0 z" fill="#FF4D6D"/>
+<text x="546.0" y="313.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#E6E1FF" text-anchor="start">9.44 ms</text>
+<text x="460.0" y="335.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Effekt</text>
+<path d="M538.0,325.0 h0.0 a2.0,2.0 0 0 1 2.0,2.0 v8.0 a2.0,2.0 0 0 1 -2.0,2.0 h-0.0 z" fill="#3d3a4a"/>
+<text x="546.0" y="335.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">17.9 ms</text>
+<text x="460.0" y="357.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">libmpeff</text>
+<path d="M538.0,347.0 h5.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-5.0 z" fill="#3d3a4a"/>
+<text x="553.0" y="357.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">140 ms</text>
+<text x="460.0" y="379.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">OCaml</text>
+<path d="M538.0,369.0 h55.4 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-55.4 z" fill="#3d3a4a"/>
+<text x="603.4" y="379.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">931 ms</text>
+<text x="460.0" y="401.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Koka</text>
+<path d="M538.0,391.0 h11.4 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-11.4 z" fill="#3d3a4a"/>
+<text x="559.4" y="401.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">242 ms</text>
+<text x="460.0" y="423.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Flix</text>
+<path d="M538.0,413.0 h240.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-240.0 z" fill="#3d3a4a"/>
+<text x="788.0" y="423.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">3.82 s</text>
+<text x="36.0" y="468.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" font-weight="600" fill="#8FC6F6" text-anchor="start">generator</text>
+<text x="420.0" y="468.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="end">1.99× faster than next best</text>
+<line x1="114.0" y1="480" x2="114.0" y2="616" stroke="#262626" stroke-width="1"/>
+<text x="36.0" y="497.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="600" fill="#E6E1FF" text-anchor="start">Ante</text>
+<path d="M114.0,487.0 h18.4 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-18.4 z" fill="#FF4D6D"/>
+<text x="142.4" y="497.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#E6E1FF" text-anchor="start">786 ms</text>
+<text x="36.0" y="519.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Effekt</text>
+<path d="M114.0,509.0 h43.4 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-43.4 z" fill="#3d3a4a"/>
+<text x="167.4" y="519.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.66 s</text>
+<text x="36.0" y="541.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">libmpeff</text>
+<path d="M114.0,531.0 h116.1 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-116.1 z" fill="#3d3a4a"/>
+<text x="240.1" y="541.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">4.22 s</text>
+<text x="36.0" y="563.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">OCaml</text>
+<path d="M114.0,553.0 h40.5 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-40.5 z" fill="#3d3a4a"/>
+<text x="164.5" y="563.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.56 s</text>
+<text x="36.0" y="585.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Koka</text>
+<path d="M114.0,575.0 h215.5 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-215.5 z" fill="#3d3a4a"/>
+<text x="339.5" y="585.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">7.70 s</text>
+<text x="36.0" y="607.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Flix</text>
+<path d="M114.0,597.0 h240.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-240.0 z" fill="#3d3a4a"/>
+<text x="364.0" y="607.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">8.56 s</text>
+<text x="460.0" y="468.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" font-weight="600" fill="#8FC6F6" text-anchor="start">parsing_dollars</text>
+<text x="844.0" y="468.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="end">1.62× faster than next best</text>
+<line x1="538.0" y1="480" x2="538.0" y2="616" stroke="#262626" stroke-width="1"/>
+<text x="460.0" y="497.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="600" fill="#E6E1FF" text-anchor="start">Ante</text>
+<path d="M538.0,487.0 h0.0 a2.0,2.0 0 0 1 2.0,2.0 v8.0 a2.0,2.0 0 0 1 -2.0,2.0 h-0.0 z" fill="#FF4D6D"/>
+<text x="546.0" y="497.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#E6E1FF" text-anchor="start">1.78 ms</text>
+<text x="460.0" y="519.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Effekt</text>
+<path d="M538.0,509.0 h0.0 a2.0,2.0 0 0 1 2.0,2.0 v8.0 a2.0,2.0 0 0 1 -2.0,2.0 h-0.0 z" fill="#3d3a4a"/>
+<text x="546.0" y="519.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">2.87 ms</text>
+<text x="460.0" y="541.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">libmpeff</text>
+<path d="M538.0,531.0 h23.3 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-23.3 z" fill="#3d3a4a"/>
+<text x="571.3" y="541.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.15 s</text>
+<text x="460.0" y="563.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">OCaml</text>
+<path d="M538.0,553.0 h112.9 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-112.9 z" fill="#3d3a4a"/>
+<text x="660.9" y="563.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">4.92 s</text>
+<text x="460.0" y="585.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Koka</text>
+<path d="M538.0,575.0 h73.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-73.0 z" fill="#3d3a4a"/>
+<text x="621.0" y="585.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">3.24 s</text>
+<text x="460.0" y="607.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Flix</text>
+<path d="M538.0,597.0 h240.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-240.0 z" fill="#3d3a4a"/>
+<text x="788.0" y="607.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">10.27 s</text>
+<text x="36.0" y="652.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" font-weight="600" fill="#8FC6F6" text-anchor="start">resume_nontail</text>
+<text x="420.0" y="652.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5a5a5a" text-anchor="end">1.08× slower than best</text>
+<line x1="114.0" y1="664" x2="114.0" y2="800" stroke="#262626" stroke-width="1"/>
+<text x="36.0" y="681.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="600" fill="#E6E1FF" text-anchor="start">Ante</text>
+<path d="M114.0,671.0 h12.4 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-12.4 z" fill="#FF4D6D"/>
+<text x="136.4" y="681.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#E6E1FF" text-anchor="start">154 ms</text>
+<text x="36.0" y="703.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Effekt</text>
+<path d="M114.0,693.0 h11.2 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-11.2 z" fill="#3d3a4a"/>
+<text x="135.2" y="703.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">143 ms</text>
+<text x="36.0" y="725.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">libmpeff</text>
+<path d="M114.0,715.0 h194.3 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-194.3 z" fill="#3d3a4a"/>
+<text x="318.3" y="725.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.87 s</text>
+<text x="36.0" y="747.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">OCaml</text>
+<path d="M114.0,737.0 h124.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-124.0 z" fill="#3d3a4a"/>
+<text x="248.0" y="747.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.21 s</text>
+<text x="36.0" y="769.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Koka</text>
+<path d="M114.0,759.0 h240.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-240.0 z" fill="#3d3a4a"/>
+<text x="364.0" y="769.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">2.30 s</text>
+<text x="36.0" y="791.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Flix</text>
+<path d="M114.0,781.0 h174.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-174.0 z" fill="#3d3a4a"/>
+<text x="298.0" y="791.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">1.68 s</text>
+<text x="460.0" y="652.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" font-weight="600" fill="#8FC6F6" text-anchor="start">handler_sieve</text>
+<text x="844.0" y="652.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5a5a5a" text-anchor="end">1.22× slower than best</text>
+<line x1="538.0" y1="664" x2="538.0" y2="800" stroke="#262626" stroke-width="1"/>
+<text x="460.0" y="681.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="600" fill="#E6E1FF" text-anchor="start">Ante</text>
+<path d="M538.0,671.0 h0.0 a2.346911197059654,2.346911197059654 0 0 1 2.346911197059654,2.346911197059654 v7.3 a2.346911197059654,2.346911197059654 0 0 1 -2.346911197059654,2.346911197059654 h-0.0 z" fill="#FF4D6D"/>
+<text x="546.3" y="681.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#E6E1FF" text-anchor="start">438 ms</text>
+<text x="460.0" y="703.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Effekt</text>
+<path d="M538.0,693.0 h0.0 a2.0,2.0 0 0 1 2.0,2.0 v8.0 a2.0,2.0 0 0 1 -2.0,2.0 h-0.0 z" fill="#3d3a4a"/>
+<text x="546.0" y="703.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">360 ms</text>
+<text x="460.0" y="725.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">libmpeff</text>
+<path d="M538.0,715.0 h240.0 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-240.0 z" fill="#3d3a4a"/>
+<text x="788.0" y="725.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">45.52 s</text>
+<text x="460.0" y="747.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">OCaml</text>
+<path d="M538.0,737.0 h41.5 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-41.5 z" fill="#3d3a4a"/>
+<text x="589.5" y="747.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">8.50 s</text>
+<text x="460.0" y="769.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Koka</text>
+<path d="M538.0,759.0 h17.6 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-17.6 z" fill="#3d3a4a"/>
+<text x="565.6" y="769.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">4.02 s</text>
+<text x="460.0" y="791.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#999999" text-anchor="start">Flix</text>
+<path d="M538.0,781.0 h72.5 a4,4 0 0 1 4,4 v4.0 a4,4 0 0 1 -4,4 h-72.5 z" fill="#3d3a4a"/>
+<text x="620.5" y="791.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#999999" text-anchor="start">14.27 s</text>
+<text x="36.0" y="836.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#5a5a5a" text-anchor="start">All benchmarks run on an M1 Pro Macbook</text>
 </svg>
