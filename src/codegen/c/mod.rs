@@ -91,7 +91,13 @@ pub fn codegen_c(
 
 /// The gcc and clang flag to target the host CPU, or none for a generic one
 fn target_cpu_flag(target_cpu: TargetCpu) -> Option<&'static str> {
-    if target_cpu == TargetCpu::Generic {
+    // Nix's cc wrapper strips native CPU flags and warns on stderr, so don't pass them there
+    let enforce_no_native = std::env::var("NIX_ENFORCE_NO_NATIVE").is_ok_and(|value| value == "1");
+    target_cpu_flag_for(target_cpu, enforce_no_native)
+}
+
+fn target_cpu_flag_for(target_cpu: TargetCpu, enforce_no_native: bool) -> Option<&'static str> {
+    if target_cpu == TargetCpu::Generic || enforce_no_native {
         return None;
     }
     match std::env::consts::ARCH {
@@ -1823,9 +1829,24 @@ fn float_kind_c_name(kind: FloatKind) -> &'static str {
 #[cfg(test)]
 mod tests {
 
-    use super::{Builder, ordered_type_definitions};
+    use super::{Builder, ordered_type_definitions, target_cpu_flag_for};
+    use crate::cli::TargetCpu;
     use crate::lexer::token::IntegerKind;
     use crate::mir::Type;
+
+    #[test]
+    fn target_cpu_flags_respect_generic_and_nix() {
+        assert_eq!(target_cpu_flag_for(TargetCpu::Native, true), None);
+        assert_eq!(target_cpu_flag_for(TargetCpu::Generic, false), None);
+        assert_eq!(target_cpu_flag_for(TargetCpu::Generic, true), None);
+
+        let expected = match std::env::consts::ARCH {
+            "x86" | "x86_64" | "s390x" | "loongarch64" => Some("-march=native"),
+            "aarch64" | "arm" | "powerpc" | "powerpc64" => Some("-mcpu=native"),
+            _ => None,
+        };
+        assert_eq!(target_cpu_flag_for(TargetCpu::Native, false), expected);
+    }
 
     fn func(params: Vec<Type>, ret: Type) -> Type {
         Type::from(crate::mir::FunctionType { parameters: params, environment: Type::NO_CLOSURE_ENV, return_type: ret })
