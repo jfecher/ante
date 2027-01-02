@@ -1,0 +1,57 @@
+import Std.Sync.Mutex.module, type
+
+// MutexGuard releases the lock when it is dropped, including when the scope is
+// left through an effect. try_lock acquires the lock without blocking.
+
+effect Abort =
+    abort: fn Unit -> Never
+
+check_held (m: ref Mutex U32): Unit can Panic =
+    assert <| try_lock m is None
+
+main () =
+    abort_on_fail do
+    var m = Mutex.of 0u32
+
+    // lock acquires and dropping the guard releases
+    g = lock (ref m)
+    check_held (ref m)
+    v = as_mut (ref g)
+    v.* := 5
+    assert <| (as_ref (ref g)).* == 5
+    drop g
+    assert <| try_lock (ref m) is Some _
+
+    // A guard in a match branch is dropped at the end of the branch
+    match try_lock (ref m)
+    | Some g2 ->
+        u = as_mut (ref g2)
+        u.* += 1
+    | None -> panic "expected the lock to be free"
+    assert <| (with_lock (ref m) fn value -> value.*) == 6
+
+    // A guard is dropped and unlocks when the scope is aborted through an effect
+    handle
+        g3 = lock (ref m)
+        u3 = as_mut (ref g3)
+        u3.* := 7
+        abort ()
+    | abort () -> ()
+    assert <| (with_lock (ref m) fn value -> value.*) == 7
+
+    // with_lock releases the lock when aborted
+    handle
+        with_lock (ref m) fn value ->
+            value.* := 9
+            abort ()
+    | abort () -> ()
+    assert <| (with_lock (ref m) fn value -> value.*) == 9
+
+    // with_lock returns the value from the callback
+    assert <| (with_lock (ref m) fn value -> value.*) == 9
+
+    println (with_lock (ref m) fn value -> value.*)
+    assert <| try_lock (ref m) is Some _
+
+// args: --delete-binary --no-color
+// expected stdout: 9
