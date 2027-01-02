@@ -91,7 +91,9 @@ pub fn codegen_c(
 
 /// The gcc and clang flag to target the host CPU, or none for a generic one
 fn target_cpu_flag(target_cpu: TargetCpu) -> Option<&'static str> {
-    if target_cpu == TargetCpu::Generic {
+    // Nix's cc wrapper rejects impure native flags with a warning, which would
+    // pollute stderr for every C compilation during `nix flake check`.
+    if target_cpu == TargetCpu::Generic || nix_forbids_native() {
         return None;
     }
     match std::env::consts::ARCH {
@@ -99,6 +101,11 @@ fn target_cpu_flag(target_cpu: TargetCpu) -> Option<&'static str> {
         "aarch64" | "arm" | "powerpc" | "powerpc64" => Some("-mcpu=native"),
         _ => None,
     }
+}
+
+/// True if Nix's cc wrapper will reject `-march=native` / `-mcpu=native`
+fn nix_forbids_native() -> bool {
+    std::env::var_os("NIX_ENFORCE_NO_NATIVE").is_some_and(|value| value == "1")
 }
 
 /// The main context struct to build a [CFile] from a [mir::Program]
