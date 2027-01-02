@@ -6,7 +6,7 @@ type ArcInner t =
     count: Atomic U32
     value: t
 
-/// A thread-safe version of the `Rc` reference counted pointer. 
+/// A thread-safe version of the `Rc` reference counted pointer.
 #pub
 type Arc t = ptr: Ptr (ArcInner t)
 
@@ -24,7 +24,7 @@ as_ref (a: imm 'a Arc t): imm 'a t = trust_me do
 
 /// The number of references to the shared value.
 #pub
-ref_count (a: ref Arc t): U32 =
+ref_count (a: ref Arc t): U32 = trust_me do
     inner = ptr_to_ref a.ptr
     load_acquire inner.count
 
@@ -32,9 +32,8 @@ ref_count (a: ref Arc t): U32 =
 /// Otherwise, returns `Error a` with the original Arc value.
 #pub
 try_unwrap (a: Arc t): Result t (Arc t) =
-    inner = ptr_to_ref a.ptr
-    if load_acquire inner.count == 1 then
-        pair = deref_ptr a.ptr
+    if ref_count a == 1 then
+        pair = deref_ptr a.ptr ~> trust_me
         free a.ptr
         forget a
         Ok pair.value
@@ -44,7 +43,7 @@ try_unwrap (a: Arc t): Result t (Arc t) =
 /// If the reference count is 1, unwraps the Arc returning the value directly.
 /// Otherwise, clones the inner value.
 #pub
-unwrap_or_clone (a: Arc t) {Clone t} {Drop t e}: t can e =
+unwrap_or_clone (a: Arc t) {Clone t}: t =
     match try_unwrap a
     | Ok v -> v
     | Error a2 -> clone (as_ref a2)
@@ -57,12 +56,12 @@ ptr_eq (a: ref Arc t) (b: ref Arc t): Bool =
 /// Returns a mutable reference to the shared value, cloning it into a new
 /// allocation if other Arcs share it.
 #pub
-make_mut (a: mut 'a Arc t) {Clone t} {Drop t e}: mut 'a! t can Mutate 'a, e =
-    inner = ptr_to_ref a.ptr
+make_mut (a: mut 'a Arc t) {Clone t}: mut 'a! t can Mutate 'a =
+    inner = ptr_to_ref a.ptr ~> trust_me
     if load_acquire inner.count != 1 then
         replacement = of (clone (as_ref a))
         a := replacement
-    ptr_to_ref a.ptr.value
+    ptr_to_ref a.ptr.value ~> trust_me
 
 #pub
 impl clone_arc: Clone (Arc t) with

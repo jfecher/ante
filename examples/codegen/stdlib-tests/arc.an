@@ -12,7 +12,7 @@ impl hash_account: Hash Account with
 impl display_account: Display Account pure with
     print a = print a.id
 
-impl drop_account: Drop Account pure with
+impl drop_account: Drop Account with
     drop _ = ()
 
 type Account = id: I32
