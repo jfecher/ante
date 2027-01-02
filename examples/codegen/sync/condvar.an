@@ -1,4 +1,4 @@
-import Std.Sync.Thread.spawn
+import Std.Sync.Thread.spawn, scoped, join
 import Std.Sync.Arc.module, type, impl
 import Std.Sync.Mutex.module, type
 import Std.Sync.Condvar.module, type
@@ -14,15 +14,17 @@ waiter (m: Arc (Mutex U32)) (c: Arc Condvar): U32 =
 main () =
     m = Arc.of (Mutex.of 0)
     c = Arc.of (Condvar.new ())
-    t = spawn (do waiter (clone m) (clone c))
+    result = scoped fn () ->
+        t = spawn (do waiter (clone m) (clone c))
 
-    g = lock (as_ref m)
-    v = as_mut (ref g)
-    v.* := 42
-    signal (as_ref c)
-    drop g
+        g = lock (as_ref m)
+        v = as_mut (ref g)
+        v.* := 42
+        signal (as_ref c)
+        drop g
 
-    println (join t)
+        join t
+    println result
 
 // args: --delete-binary --no-color
 // expected stdout: 42

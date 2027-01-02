@@ -1,5 +1,5 @@
 import Std.Sync.Thread.spawn, scoped
-import Std.Sync.Mutex.module, type, impl
+import Std.Sync.Mutex.module, type, lock, as_mut
 import Std.Sync.Condvar.module, type, impl
 
 // Two tasks take turns incrementing a count. Each waits on the Condvar until the count has its parity.
@@ -13,11 +13,12 @@ main () =
 
 take_turns (parity: U32) (count: ref Mutex U32) (changed: ref Condvar): Unit =
     for _ in 0..500 do
-        with_lock count fn turn ->
-            while turn % 2 != parity do
-                wait changed count
-            turn += 1
-            signal changed
+        g = lock count
+        while (as_mut (ref g)).* % 2 != parity do
+            wait changed (ref g)
+        u = as_mut (ref g)
+        u += 1
+        signal changed
 
 // args: --delete-binary --no-color
 // expected stdout: 1000
