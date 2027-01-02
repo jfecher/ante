@@ -1,5 +1,5 @@
-import Std.Sync.Mutex.module, impl
-import Std.Sync.Condvar.module, impl
+import Std.Sync.Mutex.module
+import Std.Sync.Condvar.module
 
 // `wait` requires the mutex to be held, so passing a bare Mutex is an error
 main () =

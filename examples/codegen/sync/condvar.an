@@ -1,7 +1,7 @@
 import Std.Sync.Thread.spawn
 import Std.Sync.Arc.module, type, impl
-import Std.Sync.Mutex.module, type, impl
-import Std.Sync.Condvar.module, type, impl
+import Std.Sync.Mutex.module, type
+import Std.Sync.Condvar.module, type
 
 // Wait on the condvar through a MutexGuard until the guarded value is nonzero.
 // The waiter blocks until the main thread sets the value and signals.

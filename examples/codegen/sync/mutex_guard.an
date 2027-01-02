@@ -1,4 +1,4 @@
-import Std.Sync.Mutex.module, type, impl
+import Std.Sync.Mutex.module, type
 
 // MutexGuard releases the lock when it is dropped, including when the scope is
 // left through an effect. try_lock acquires the lock without blocking.
