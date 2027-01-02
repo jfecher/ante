@@ -647,7 +647,7 @@ impl<'contents> Lexer<'contents> {
             },
 
             // Ignore emitting indentation level changes for comments.
-            ('/', '/') if !self.peek_next_next('/') => self.lex_singleline_comment(),
+            ('/', '/') if !self.peek_doc_comment() => self.lex_singleline_comment(),
             ('/', '*') => self.lex_multiline_comment(),
 
             // Only validate indentation on significant lines
@@ -685,10 +685,11 @@ impl<'contents> Lexer<'contents> {
         Some(LexerError::InconsistentIndentation { found, expected: self.indent_char })
     }
 
-    /// True if the character after next is `expected`
-    fn peek_next_next(&self, expected: char) -> bool {
+    /// True when positioned at `//` (`current`/`next`) followed by exactly one
+    /// more `/` (a doc comment, not `////`).
+    fn peek_doc_comment(&self) -> bool {
         let mut chars = self.chars.clone();
-        chars.next() == Some(expected)
+        chars.next() == Some('/') && chars.next() != Some('/')
     }
 
     /// True when positioned at `.[` (`current`/`next`) and the following three
