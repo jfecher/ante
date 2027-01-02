@@ -1,0 +1,45 @@
+import Std.Math.f64_nan, f64_infinity, f64_neg_infinity
+import Std.Math.f32_nan, f32_infinity, f32_neg_infinity
+
+main () =
+    println (cast 1.0625 : String)
+    println (cast 3.0625 : String)
+    println (cast 2.0078125 : String)
+    println (cast 0.5 : String)
+    println (cast -0.5 : String)
+    println (cast -1.0625 : String)
+    println (cast 7.0 : String)
+    println (cast f64_nan : String)
+    println (cast f64_infinity : String)
+    println (cast f64_neg_infinity : String)
+    println (cast (10000000000.0 * 10000000000.0) : String)
+
+    println (cast 0.5f : String)
+    println (cast -0.5f : String)
+    println (cast f32_nan : String)
+    println (cast f32_infinity : String)
+    println (cast f32_neg_infinity : String)
+
+    println 1.0625
+    println -0.5
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 1.0625
+// 3.0625
+// 2.0078
+// 0.5000
+// -0.5000
+// -1.0625
+// 7.0
+// NaN
+// Infinity
+// -Infinity
+// 1.0e20
+// 0.5000
+// -0.5000
+// NaN
+// Infinity
+// -Infinity
+// 1.0625
+// -0.5000
