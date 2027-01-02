@@ -1,0 +1,20 @@
+import Std.Sync.Mutex.module
+import Std.Sync.Condvar.module
+
+// `wait` requires the mutex to be held, so passing a bare Mutex is an error
+main () =
+    var m = Mutex.of 0u32
+    c = Condvar.new ()
+    wait (ref c) (ref m)
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/condvar_requires_mutex_guard.an:8:19
+//  7 |     c = Condvar.new ()
+//    |     // error: Argument 2 has type ref 'm (Mutex U32) but ref (MutexGuard _ _) was expected
+//  8 |     wait (ref c) (ref m)
+//    |                   ^^^^^
+// 
+// Found 1 error and 0 warnings
+

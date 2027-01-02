@@ -1,0 +1,30 @@
+import Std.Sync.Thread.spawn, scoped, join
+import Std.Sync.Arc.module, type, impl
+import Std.Sync.Mutex.module, type
+import Std.Sync.Condvar.module, type
+
+// Wait on the condvar through a MutexGuard until the guarded value is nonzero.
+// The waiter blocks until the main thread sets the value and signals.
+waiter (m: Arc (Mutex U32)) (c: Arc Condvar): U32 =
+    g = lock (as_ref m)
+    while (as_ref (ref g)).* == 0 do
+        wait (as_ref c) (ref g)
+    (as_ref (ref g)).*
+
+main () =
+    m = Arc.of (Mutex.of 0)
+    c = Arc.of (Condvar.new ())
+    result = scoped fn () ->
+        t = spawn (do waiter (clone m) (clone c))
+
+        g = lock (as_ref m)
+        v = as_mut (ref g)
+        v.* := 42
+        signal (as_ref c)
+        drop g
+
+        join t
+    println result
+
+// args: --delete-binary --no-color
+// expected stdout: 42
