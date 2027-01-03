@@ -440,9 +440,24 @@ impl TypeDefinition {
     pub fn impl_generic_index(&self) -> Option<usize> {
         self.kind.is_trait().then(|| self.generics.len() - 1)
     }
+
+    /// If this is a desugared shared mutable type, return the index of its implicit place generic.
+    pub fn implicit_place_index(&self) -> Option<usize> {
+        (self.shared && self.mutable).then(|| self.generics.len() - 1)
+    }
+
+    /// If this is a desugared shared mutable type, return its implicit place generic.
+    pub fn implicit_place(&self) -> Option<NameId> {
+        self.implicit_place_index().map(|index| self.generics[index].name)
+    }
+
+    /// Whether this type is mutable if `name` is this shared type, rather than one of its variants.
+    pub fn shared_mutability(&self, name: NameId) -> Option<bool> {
+        (self.shared && self.name == name).then_some(self.mutable)
+    }
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum TypeDefinitionBody {
     Error,
     Struct(Vec<(NameId, Type)>),
@@ -1088,11 +1103,13 @@ pub struct GenericParam {
     pub kind: Option<KindAnnotation>,
     /// The type used when this parameter's argument is omitted, e.g. `I32` for `(b = I32)`
     pub default: Option<Type>,
+    /// True for a place parameter declared `(mut 'p)`, whose argument is always mutable
+    pub mutable: bool,
 }
 
 impl GenericParam {
     pub fn new(name: NameId) -> Self {
-        Self { name, kind: None, default: None }
+        Self { name, kind: None, default: None, mutable: false }
     }
 
     pub fn is_effect(&self) -> bool {

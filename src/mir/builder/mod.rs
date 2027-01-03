@@ -173,7 +173,7 @@ fn function_returns_never<'a>(mut typ: &'a TCType, bindings: &'a type_inference:
     }
 }
 
-/// A value being matched on, or a pointer to it when matching through a reference
+/// A value being matched on, or a pointer to it when matching through a reference or a shared value
 #[derive(Clone)]
 struct Matched {
     value: Value,
@@ -432,14 +432,6 @@ where
     fn expr_type(&self, expr: ExprId) -> Type {
         let typ = &self.types.result.maps.expr_types[&expr];
         self.convert_type(typ, None)
-    }
-
-    /// If `typ` is a `shared` user-defined type, dereference `value`, otherwise return it unchanged.
-    fn deref_if_shared(&mut self, value: Value, typ: &TCType) -> Value {
-        match self.shared_inner_layout_of(typ) {
-            Some(inner_layout) => self.push(Prim::Unary(UnaryOp::Deref, value), inner_layout),
-            None => value,
-        }
     }
 
     fn field_access_target(&mut self, element: &TCType, ptr: Value) -> (Value, Type) {
@@ -797,8 +789,7 @@ where
             let (struct_ptr, struct_type) = self.field_access_target(&element, struct_ptr);
             self.field_pointer(struct_ptr, &struct_type, index)
         } else {
-            let value = self.expression(object_expr);
-            let tuple = self.deref_if_shared(value, object_type);
+            let tuple = self.expression(object_expr);
             let element_type = self.tuple_field_type(&self.type_of_value(&tuple), index as usize);
             self.push(Prim::IndexTuple { tuple, index }, element_type)
         }
@@ -2248,14 +2239,14 @@ where
         self.block_parameter(end)
     }
 
-    /// `value` of type `typ` to match on, or a pointer to it if `typ` is a reference
+    /// `value` of type `typ` to match on, or a pointer to it if `typ` is a reference or a shared type
     fn matched(&mut self, value: Value, typ: &TCType) -> Matched {
         match typ.reference_element(&self.types.bindings) {
             Some((_, element)) => {
                 let (value, layout) = self.field_access_target(&element, value);
                 Matched { value, pointee: Some(layout) }
             },
-            None => Matched { value: self.deref_if_shared(value, typ), pointee: None },
+            None => Matched { value, pointee: self.shared_inner_layout_of(typ) },
         }
     }
 
@@ -2500,9 +2491,7 @@ where
     /// The pointer an assignment to `lhs` stores into
     fn lhs_as_pointer(&mut self, lhs: ExprId) -> Value {
         let lhs_type = self.types.result.maps.expr_types[&lhs].follow(&self.types.bindings);
-        let already_pointer = self.shared_mut_inner_layout_of(lhs_type).is_some()
-            || lhs_type.reference_or_pointer_element(&self.types.bindings).is_some();
-        if already_pointer {
+        if lhs_type.reference_or_pointer_element(&self.types.bindings).is_some() {
             return self.expression(lhs);
         }
         self.address_of(lhs)
@@ -2535,10 +2524,7 @@ where
                 let index = self.context().member_access_index(field_expr).unwrap_or(u32::MAX);
 
                 let struct_type = self.types.result.maps.expr_types[&object_expr].follow(&self.types.bindings);
-                let (struct_ptr, struct_type) = match self.shared_mut_inner_layout_of(struct_type) {
-                    Some(inner) => (struct_ptr, inner),
-                    None => self.field_access_target(struct_type, struct_ptr),
-                };
+                let (struct_ptr, struct_type) = self.field_access_target(struct_type, struct_ptr);
                 self.field_pointer(struct_ptr, &struct_type, index)
             },
             LhsKind::Other => todo!("unhandled assignment LHS"),
@@ -2557,14 +2543,7 @@ where
             let callee = self.callee(op_expr);
             self.emit_callee_call(op_expr, callee, vec![current, rhs], value_type, Some(expr))
         } else {
-            let rhs = self.expression(assignment.rhs);
-
-            // Overwriting a whole `shared mut` cell: copy the RHS's contents into the LHS rather than rebinding the pointer.
-            let lhs_type = self.types.result.maps.expr_types[&assignment.lhs].follow(&self.types.bindings);
-            match self.shared_mut_inner_layout_of(lhs_type) {
-                Some(inner_layout) => self.push(Prim::Unary(UnaryOp::Deref, rhs), inner_layout),
-                None => rhs,
-            }
+            self.expression(assignment.rhs)
         };
 
         // Drop the old value only after evaluating the new one since the new value may read it

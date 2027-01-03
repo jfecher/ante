@@ -249,6 +249,10 @@ pub enum Diagnostic {
     ParserMutDefinition {
         location: Location,
     },
+    /// A `(mut 'p)` parameter on a trait or effect
+    ParserMutPlaceOutsideType {
+        location: Location,
+    },
     TypeMustBeKnownMemberAccess {
         location: Location,
     },
@@ -407,6 +411,11 @@ pub enum Diagnostic {
         location: Location,
     },
     DefaultHoleCantBeUsed {
+        typ: String,
+        param: String,
+        location: Location,
+    },
+    ImmPlaceForMutParameter {
         typ: String,
         param: String,
         location: Location,
@@ -690,6 +699,9 @@ impl Diagnostic {
             Diagnostic::ParserMutDefinition { location: _ } => {
                 let (var, mutable) = (color_keyword("var"), color_keyword("mut"));
                 format!("Mutable variables are declared with {var}, not {mutable}")
+            },
+            Diagnostic::ParserMutPlaceOutsideType { location: _ } => {
+                format!("Only a type can declare a {} place parameter", color_keyword("mut"))
             },
             Diagnostic::ExpectedPathForImport { .. } => {
                 "Imports paths should have at least 2 components (e.g. `Foo.Bar`), otherwise nothing gets imported"
@@ -1031,9 +1043,17 @@ impl Diagnostic {
             },
             Diagnostic::HoleCantBeUsed { location: _ } => "A type hole can't be used in this position".to_string(),
             Diagnostic::DefaultHoleCantBeUsed { typ, param, location: _ } => {
-                let suffix = if typ.ends_with("s") { "'" } else { "'s" };
+                let suffix = possessive(typ);
                 format!(
                     "{}{suffix} omitted parameter {} defaults to `_`, which can't be used in this position",
+                    color_type(typ),
+                    color_type(param)
+                )
+            },
+            Diagnostic::ImmPlaceForMutParameter { typ, param, location: _ } => {
+                let suffix = possessive(typ);
+                format!(
+                    "{}{suffix} parameter {} is always `mut`, so it can't be given an `imm` place",
                     color_type(typ),
                     color_type(param)
                 )
@@ -1045,7 +1065,7 @@ impl Diagnostic {
                 "A reference in this position requires an explicit `'a` place".to_string()
             },
             Diagnostic::ImplicitOmitsHoleTypeArgument { typ, missing, location: _ } => {
-                let suffix = if typ.ends_with("s") { "'" } else { "'s" };
+                let suffix = possessive(typ);
                 let names = mapvec(missing, |name| color_type(name).to_string()).join(", ");
                 let parameter = if missing.len() == 1 { "parameter" } else { "parameters" };
                 let needs = if missing.len() == 1 { "needs" } else { "need" };
@@ -1174,6 +1194,7 @@ impl Diagnostic {
             | Diagnostic::ParserOnceOutsideEffect { location, .. }
             | Diagnostic::ParserKeywordAsName { location, .. }
             | Diagnostic::ParserMutDefinition { location }
+            | Diagnostic::ParserMutPlaceOutsideType { location }
             | Diagnostic::ExpectedPathForImport { location }
             | Diagnostic::NameAlreadyInScope { second_location: location, .. }
             | Diagnostic::ImportedNameAlreadyInScope { second_location: location, .. }
@@ -1246,6 +1267,7 @@ impl Diagnostic {
             | Diagnostic::AbilityTypeCantBeUsed { location, .. }
             | Diagnostic::HoleCantBeUsed { location, .. }
             | Diagnostic::DefaultHoleCantBeUsed { location, .. }
+            | Diagnostic::ImmPlaceForMutParameter { location, .. }
             | Diagnostic::RequiredTypeParameterAfterDefault { location, .. }
             | Diagnostic::MissingExplicitPlace { location, .. }
             | Diagnostic::ImplicitOmitsHoleTypeArgument { location, .. }
@@ -1439,6 +1461,11 @@ impl Diagnostic {
         }
         Ok(())
     }
+}
+
+/// The suffix making `name` possessive
+fn possessive(name: &str) -> &'static str {
+    if name.ends_with("s") { "'" } else { "'s" }
 }
 
 fn color_type(s: &str) -> ColoredString {

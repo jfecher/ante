@@ -15,7 +15,7 @@ use crate::{
     parser::{
         cst::{self, KindAnnotation, PlaceSegment},
         desugar_context::DesugarContext,
-        get_item::{IMPL_GENERIC_DISPLAY_NAME, TraitDefinition},
+        get_item::{IMPL_GENERIC_DISPLAY_NAME, IMPLICIT_PLACE_DISPLAY_NAME, TraitDefinition},
         ids::{NameId, NameStore, TopLevelName},
     },
     shared_arc::Shared,
@@ -24,7 +24,7 @@ use crate::{
         generics::Generic,
         get_type,
         kinds::Kind,
-        places::{Place, PlaceAccess, PlaceMode},
+        places::{Place, PlaceAccess, PlaceMode, entry_mode},
         row::{
             Row, RowKind, canonicalize_row, construct_row, effects_before_row_variables, flatten_row_into, follow_row,
             is_open, sort_and_dedup_row,
@@ -745,13 +745,13 @@ impl Type {
         let mut local_kinds = LocalKinds::default();
         let mut converter = TypeConverter::new(resolve, db, next_id, &mut local_kinds, true, true, &mut visited)
             .with_local_place(local_place);
-        let (typ, kind) = converter.convert(typ, None);
+        let (converted, kind) = converter.convert(typ, None);
         let arity = kind.required_argument_count();
         if arity == 0 {
-            return typ;
+            return converted;
         }
         let args = mapvec(0..arity, |_| converter.next_type_variable());
-        converter.apply_type_constructor(typ, &kind, args).0
+        converter.apply_type_constructor(converted, &kind, args, &typ.location).0
     }
 
     /// Convert a definition's function type; a top-level `signature`'s elided parts convert as `omissions` says
@@ -804,13 +804,24 @@ impl Type {
     }
 }
 
-/// The name error messages use for the generic `generic` of `definition`. A trait's unspellable
-/// impl generic is given a spellable name instead.
+/// Make each of `args` given for a mutable place parameter of `definition` mutable
+pub(crate) fn apply_parameter_modes(definition: &cst::TypeDefinition, args: &mut [Type]) {
+    let none = TypeBindings::default();
+    for (param, arg) in definition.generics.iter().zip(args) {
+        if param.mutable {
+            *arg = Type::apply_place_mode(arg, PlaceMode::Mut, &none, &none);
+        }
+    }
+}
+
+/// The name error messages use for the generic `generic` of `definition`, which is spellable even if the generic isn't
 pub(crate) fn generic_display_name(
     definition: &cst::TypeDefinition, generic: usize, context: &DesugarContext,
 ) -> String {
     if Some(generic) == definition.impl_generic_index() {
         IMPL_GENERIC_DISPLAY_NAME.to_string()
+    } else if Some(generic) == definition.implicit_place_index() {
+        IMPLICIT_PLACE_DISPLAY_NAME.to_string()
     } else {
         context[definition.generics[generic].name].to_string()
     }
@@ -825,6 +836,15 @@ pub(crate) enum Omissions {
     Rigid,
     /// Omitting a type argument is an error
     Error,
+    /// Omitting a type argument is an error, except for an implicit place which is this place
+    ImplicitPlace(NameId),
+}
+
+impl Omissions {
+    /// How omitted type arguments convert within the body of `definition`
+    pub(crate) fn within(definition: &cst::TypeDefinition) -> Self {
+        definition.implicit_place().map_or(Omissions::Error, Omissions::ImplicitPlace)
+    }
 }
 
 /// Gives the place of a local variable named by a `'x` in a type, see
@@ -965,24 +985,22 @@ impl<'a, 'b> TypeConverter<'a, 'b> {
                 let (typ, kind) =
                     Type::convert_origin_to_type(origin, self.db, location, self.local_kinds, Type::UserDefined);
 
-                if let Type::UserDefined(Origin::TopLevelDefinition(name)) = typ {
+                if let Type::UserDefined(Origin::TopLevelDefinition(name)) = typ
+                    && let (item, ctx) = GetItem(name.top_level_item).get(self.db)
+                    && let Some(definition) = item.type_definition()
+                {
                     // A bare type with all-default parameters gets them, unless it is an application head or constructor
                     if expected.is_some()
                         && kind.required_argument_count() != 0
-                        && self.required_parameter_count(name) == Some(0)
+                        && definition.required_generic_count() == 0
                     {
                         return self.convert_application(typ, kind, &[], location);
                     }
 
-                    // Expand a type or effect alias if necessary
-                    if kind == Kind::Type
-                        && let Some(expanded) = self.expand_type_alias(name, &[])
+                    if matches!(kind, Kind::Type | Kind::Effect)
+                        && let Some(expanded) = self.expand_if_alias(name, &ctx, definition, &[])
                     {
-                        return (expanded, Kind::Type);
-                    } else if kind == Kind::Effect
-                        && let Some(expanded) = self.expand_effect_alias(name, &[])
-                    {
-                        return (expanded, Kind::Effect);
+                        return expanded;
                     }
                 }
                 (typ, kind)
@@ -1047,7 +1065,7 @@ impl<'a, 'b> TypeConverter<'a, 'b> {
             crate::parser::cst::TypeKind::Hole | crate::parser::cst::TypeKind::RigidHole
                 if self.insert_implicit_type_vars =>
             {
-                (self.next_omitted(), Kind::Type)
+                (self.next_omitted(), expected.cloned().unwrap_or(Kind::Type))
             },
             crate::parser::cst::TypeKind::Hole | crate::parser::cst::TypeKind::RigidHole => {
                 self.db.accumulate(Diagnostic::HoleCantBeUsed { location: typ.location.clone() });
@@ -1140,22 +1158,44 @@ impl<'a, 'b> TypeConverter<'a, 'b> {
         }
 
         assert!(!converted_args.is_empty());
-        self.apply_type_constructor(f, &f_kind, converted_args)
+        self.apply_type_constructor(f, &f_kind, converted_args, location)
     }
 
     /// Apply `constructor` to `args`, expanding any type or effect alias.
-    fn apply_type_constructor(&mut self, constructor: Type, kind: &Kind, args: Vec<Type>) -> (Type, Kind) {
-        // Expand a generic type or effect alias if necessary
-        if let Type::UserDefined(Origin::TopLevelDefinition(name)) = &constructor {
-            if let Some(expanded) = self.expand_type_alias(*name, &args) {
-                return (expanded, Kind::Type);
-            } else if let Some(expanded) = self.expand_effect_alias(*name, &args) {
-                return (expanded, Kind::Effect);
+    fn apply_type_constructor(
+        &mut self, constructor: Type, kind: &Kind, mut args: Vec<Type>, location: &Location,
+    ) -> (Type, Kind) {
+        if let Type::UserDefined(Origin::TopLevelDefinition(name)) = &constructor
+            && let (item, ctx) = GetItem(name.top_level_item).get(self.db)
+            && let Some(definition) = item.type_definition()
+        {
+            self.check_parameter_modes(definition, &ctx, &args, location);
+            apply_parameter_modes(definition, &mut args);
+            if let Some(expanded) = self.expand_if_alias(*name, &ctx, definition, &args) {
+                return expanded;
             }
         }
 
         let typ = Type::Application(Shared::new(constructor), Shared::new(args));
         (typ, kind.result_kind())
+    }
+
+    /// Report each of `args` given as `imm` for a mutable place parameter of `definition`
+    fn check_parameter_modes(
+        &self, definition: &cst::TypeDefinition, ctx: &DesugarContext, args: &[Type], location: &Location,
+    ) {
+        let none = TypeBindings::default();
+        for (i, (param, arg)) in definition.generics.iter().zip(args).enumerate() {
+            if !param.mutable {
+                continue;
+            }
+            let entries = Type::canonicalize_places(std::slice::from_ref(arg), &none, &none);
+            if entries.iter().any(|entry| entry_mode(entry) == Some(PlaceMode::Imm)) {
+                let typ = ctx[definition.name].to_string();
+                let param = generic_display_name(definition, i, ctx);
+                self.db.accumulate(Diagnostic::ImmPlaceForMutParameter { typ, param, location: location.clone() });
+            }
+        }
     }
 
     /// The minimum number of arguments `name` accepts. Returns `None` if it is not a type definition
@@ -1177,18 +1217,25 @@ impl<'a, 'b> TypeConverter<'a, 'b> {
         for (i, param) in definition.generics.iter().enumerate().skip(args.len()) {
             let default = param.default.as_ref().expect("omitted parameters should all have defaults");
 
-            let cant_infer = !self.insert_implicit_type_vars || self.omissions == Omissions::Error;
-            let typ = if cant_infer && default.contains_hole() {
-                let typ = ctx[definition.name].to_string();
-                let param = generic_display_name(definition, i, &ctx);
-                self.db.accumulate(Diagnostic::DefaultHoleCantBeUsed { typ, param, location: location.clone() });
-                Type::ERROR
-            } else {
-                let implicit = self.insert_implicit_type_vars;
-                let kind = kind.get_nth_parameter_kind(i);
-                self.expand_alias(name, &ctx, definition, args, implicit, |converter| {
-                    converter.convert_with_kind(default, kind)
-                })
+            let cant_infer = !self.insert_implicit_type_vars
+                || matches!(self.omissions, Omissions::Error | Omissions::ImplicitPlace(_));
+            let typ = match self.omissions {
+                Omissions::ImplicitPlace(place) if definition.implicit_place_index() == Some(i) => {
+                    Type::Generic(Generic::Named(Origin::Local(place)))
+                },
+                _ if cant_infer && default.contains_hole() => {
+                    let typ = ctx[definition.name].to_string();
+                    let param = generic_display_name(definition, i, &ctx);
+                    self.db.accumulate(Diagnostic::DefaultHoleCantBeUsed { typ, param, location: location.clone() });
+                    Type::ERROR
+                },
+                _ => {
+                    let implicit = self.insert_implicit_type_vars;
+                    let kind = kind.get_nth_parameter_kind(i);
+                    self.expand_alias(name, &ctx, definition, args, implicit, |converter| {
+                        converter.convert_with_kind(default, kind)
+                    })
+                },
             };
             args.push(typ);
         }
@@ -1325,7 +1372,7 @@ impl<'a, 'b> TypeConverter<'a, 'b> {
     fn next_omitted(&mut self) -> Type {
         match self.omissions {
             Omissions::Rigid => self.next_elided_generic(),
-            Omissions::Fresh | Omissions::Error => self.next_type_variable(),
+            Omissions::Fresh | Omissions::Error | Omissions::ImplicitPlace(_) => self.next_type_variable(),
         }
     }
 
@@ -1333,38 +1380,23 @@ impl<'a, 'b> TypeConverter<'a, 'b> {
         Type::Generic(Generic::Elided(self.next_type_variable_id()))
     }
 
-    /// If `name` refers to a type alias, return its body type with `args` substituted
-    /// for the alias's generic parameters. Returns `None` if `name` is not a type alias.
+    /// If `definition` is a type or effect alias, return its expansion with `args` as its generic parameters.
     ///
-    /// Emits [Diagnostic::RecursiveTypeAlias] if the type alias is infinitely recursive.
-    fn expand_type_alias(&mut self, name: TopLevelName, args: &[Type]) -> Option<Type> {
-        let (item, ctx) = GetItem(name.top_level_item).get(self.db);
-        let cst::TopLevelItemKind::TypeDefinition(definition) = &item.kind else {
-            return None;
-        };
-        let cst::TypeDefinitionBody::Alias(body) = &definition.body else {
-            return None;
-        };
-        Some(self.expand_alias(name, &ctx, definition, args, false, |converter| {
-            converter.convert(body, Some(&Kind::Type)).0
-        }))
-    }
-
-    /// If `name` refers to an effect alias, return its expansion with `args` substituted
-    /// for the alias's generic parameters. Returns `None` if `name` is not an effect alias.
-    ///
-    /// Emits [Diagnostic::RecursiveTypeAlias] if the effect alias is infinitely recursive.
-    fn expand_effect_alias(&mut self, name: TopLevelName, args: &[Type]) -> Option<Type> {
-        let (item, ctx) = GetItem(name.top_level_item).get(self.db);
-        let cst::TopLevelItemKind::TypeDefinition(definition) = &item.kind else {
-            return None;
-        };
-        let cst::TypeDefinitionBody::EffectAlias(effects) = &definition.body else {
-            return None;
-        };
-        Some(self.expand_alias(name, &ctx, definition, args, false, |converter| {
-            converter.convert_effects_clause(Some(effects), None)
-        }))
+    /// Emits [Diagnostic::RecursiveTypeAlias] if the alias is infinitely recursive.
+    fn expand_if_alias(
+        &mut self, name: TopLevelName, ctx: &DesugarContext, definition: &cst::TypeDefinition, args: &[Type],
+    ) -> Option<(Type, Kind)> {
+        match &definition.body {
+            cst::TypeDefinitionBody::Alias(body) => {
+                let convert = |converter: &mut TypeConverter| converter.convert(body, Some(&Kind::Type)).0;
+                Some((self.expand_alias(name, ctx, definition, args, false, convert), Kind::Type))
+            },
+            cst::TypeDefinitionBody::EffectAlias(effects) => {
+                let convert = |converter: &mut TypeConverter| converter.convert_effects_clause(Some(effects), None);
+                Some((self.expand_alias(name, ctx, definition, args, false, convert), Kind::Effect))
+            },
+            _ => None,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1436,7 +1468,8 @@ pub(crate) fn expand_effect_alias(db: &DbHandle, name: TopLevelName, next_id: &m
     let resolve = Resolve(name.top_level_item).get(db);
     let mut local_kinds = LocalKinds::default();
     let mut converter = TypeConverter::new(&resolve, db, next_id, &mut local_kinds, false, false, &mut visited);
-    converter.expand_effect_alias(name, &[])
+    let (item, ctx) = GetItem(name.top_level_item).get(db);
+    Some(converter.expand_if_alias(name, &ctx, item.type_definition()?, &[])?.0)
 }
 
 impl Type {

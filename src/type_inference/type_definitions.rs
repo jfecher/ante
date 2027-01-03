@@ -29,7 +29,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 // Convert the body even though the result is unused to issue kind or recursion errors
                 Self::reject_implicit_places(body, self.compiler);
                 let mut local_kinds = Self::local_kinds_from_generics(&definition.generics);
-                let _ = self.from_cst_type_in_type_definition(body, false, &mut local_kinds);
+                let _ = self.from_cst_type_in_type_definition(body, definition, false, &mut local_kinds);
                 return;
             },
             cst::TypeDefinitionBody::EffectAlias(effects) => {
@@ -124,14 +124,15 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let mut data_type = Type::UserDefined(Origin::TopLevelDefinition(type_name));
 
         if !item.generics.is_empty() {
-            if instantiate {
+            let mut args = if instantiate {
                 let fresh_vars = self.fresh_arguments(&data_type, 0..item.generics.len());
                 substitutions = Self::datatype_generic_substitutions(item, &fresh_vars);
-                data_type = Type::Application(Shared::new(data_type), Shared::new(fresh_vars));
+                fresh_vars
             } else {
-                let generics = mapvec(&item.generics, |p| Type::Generic(Generic::Named(Origin::Local(p.name))));
-                data_type = Type::Application(Shared::new(data_type), Shared::new(generics));
-            }
+                mapvec(&item.generics, |p| Type::Generic(Generic::Named(Origin::Local(p.name))))
+            };
+            types::apply_parameter_modes(item, &mut args);
+            data_type = Type::Application(Shared::new(data_type), Shared::new(args));
         }
 
         (data_type, substitutions)
@@ -157,7 +158,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
         // Effects are closed by default here which stops `can` clauses from being polymorphic by default.
         mapvec(variant_args, |(_, arg)| {
-            let param = self.from_cst_type_in_type_definition(arg, insert_implicit_type_vars, local_kinds);
+            let param = self.from_cst_type_in_type_definition(arg, item, insert_implicit_type_vars, local_kinds);
             if item.kind.is_trait() { self.without_method_environment(arg, param) } else { param }
         })
     }
@@ -268,7 +269,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             let mut local_kinds = Self::local_kinds_from_generics(&definition.generics);
 
             // Omitting a type argument defaulting to `_` is an error, as it would be for a type's fields
-            let mut operation_type = self.from_cst_type_in_type_definition(cst_operation_type, true, &mut local_kinds);
+            let mut operation_type =
+                self.from_cst_type_in_type_definition(cst_operation_type, definition, true, &mut local_kinds);
 
             match &cst_operation_type.kind {
                 cst::TypeKind::Function(function) => {

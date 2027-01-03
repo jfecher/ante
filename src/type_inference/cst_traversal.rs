@@ -308,16 +308,13 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         }
     }
 
-    fn check_refutable_pattern(&mut self, id: PatternId, expected: &Type) {
-        self.check_pattern_rec(id, expected, false);
-    }
-
     /// Errors if a constructor is used in this pattern from a type with multiple variants
     fn check_irrefutable_pattern(&mut self, id: PatternId, expected: &Type) {
-        self.check_pattern_rec(id, expected, true);
+        self.check_pattern_rec(id, expected, expected, true);
     }
 
-    fn check_pattern_rec(&mut self, id: PatternId, expected: &Type, irrefutable: bool) {
+    /// A name for the whole value has the type `whole`, which differs from `expected` for a borrowed shared value
+    fn check_pattern_rec(&mut self, id: PatternId, expected: &Type, whole: &Type, irrefutable: bool) {
         self.pattern_types.insert(id, expected.clone());
 
         let pattern = self.pattern_of(id);
@@ -325,16 +322,17 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         match pattern.as_ref() {
             Pattern::Error => (),
             Pattern::Variable(name) => {
-                self.check_name(*name, expected);
+                self.pattern_types.insert(id, whole.clone());
+                self.check_name(*name, whole);
             },
             Pattern::Literal(literal) => {
                 let actual = self.infer_literal(literal, id);
-                let (matched, _) = self.match_through_reference(expected);
+                let matched = self.matched_type(expected);
                 self.unify(&actual, &matched, TypeErrorKind::Pattern, id);
             },
             Pattern::Constructor(path, args) => {
                 self.request_value_impls(Owned::new(OwnedRoot::Pattern(id)), false);
-                let (matched, reference) = self.match_through_reference(expected);
+                let matched = self.matched_type(expected);
                 let parameters = mapvec(args, |_| types::ParameterType::explicit(self.next_type_variable()));
 
                 let expected_function_type = if args.is_empty() {
@@ -352,6 +350,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
                 let actual = self.infer_path(*path, &expected_function_type);
                 self.unify(&actual, &expected_function_type, TypeErrorKind::Pattern, *path);
+                let reference = self.matched_reference(expected);
 
                 if irrefutable {
                     let location = self.current_context().path_location(*path).clone();
@@ -361,12 +360,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 let parameters = mapvec(parameters, |parameter| parameter.typ);
                 let parameters = self.fields_through_reference(&matched, reference.as_ref(), parameters);
                 for (expected_arg_type, arg) in parameters.into_iter().zip(args) {
-                    self.check_pattern_rec(*arg, &expected_arg_type, irrefutable);
+                    self.check_pattern_rec(*arg, &expected_arg_type, &expected_arg_type, irrefutable);
                 }
             },
             Pattern::ConstructorRest(path, args, name) => {
                 self.request_value_impls(Owned::new(OwnedRoot::Pattern(id)), false);
-                let (matched, reference) = self.match_through_reference(expected);
+                let matched = self.matched_type(expected);
                 let actual = self.infer_path(*path, &matched);
                 let (parameters, return_type) = match actual.follow(&self.bindings) {
                     Type::Function(f) => {
@@ -375,6 +374,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                     other => (Vec::new(), other.clone()),
                 };
                 self.unify(&return_type, &matched, TypeErrorKind::Pattern, *path);
+                let reference = self.matched_reference(expected);
 
                 if irrefutable {
                     let location = self.current_context().path_location(*path).clone();
@@ -383,7 +383,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
                 let parameters = self.fields_through_reference(&matched, reference.as_ref(), parameters);
                 for (parameter, arg) in parameters.iter().zip(args) {
-                    self.check_pattern_rec(*arg, parameter, irrefutable);
+                    self.check_pattern_rec(*arg, parameter, parameter, irrefutable);
                 }
 
                 if let Some(name) = name {
@@ -410,17 +410,17 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             },
             Pattern::TypeAnnotation(inner_pattern, typ) => {
                 let annotated = self.from_cst_type(typ, true);
-                self.unify(expected, &annotated, TypeErrorKind::TypeAnnotationMismatch, id);
-                self.check_pattern_rec(*inner_pattern, expected, irrefutable);
+                self.unify(whole, &annotated, TypeErrorKind::TypeAnnotationMismatch, id);
+                self.check_pattern_rec(*inner_pattern, expected, whole, irrefutable);
             },
             Pattern::Or(alts) => {
                 for alt in alts {
-                    self.check_pattern_rec(*alt, expected, irrefutable);
+                    self.check_pattern_rec(*alt, expected, whole, irrefutable);
                 }
             },
             Pattern::Alias(name, inner_pattern) => {
-                self.check_name(*name, expected);
-                self.check_pattern_rec(*inner_pattern, expected, irrefutable);
+                self.check_name(*name, whole);
+                self.check_pattern_rec(*inner_pattern, expected, whole, irrefutable);
                 // Runs after `check_pattern` so `pattern_types` is populated for the whole subtree.
                 let root = Place::variable(*name);
                 self.assign_binding_places(*inner_pattern, root);
@@ -472,9 +472,11 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         }
     }
 
-    /// True if the pattern `id` was checked against a reference
+    /// True if the pattern `id` was checked against a reference or a shared value
     fn pattern_matches_through_reference(&self, id: PatternId) -> bool {
-        self.pattern_types.get(&id).is_some_and(|typ| typ.reference_element(&self.bindings).is_some())
+        self.pattern_types
+            .get(&id)
+            .is_some_and(|typ| typ.reference_element(&self.bindings).is_some() || self.is_shared_user_defined(typ))
     }
 
     /// Assigns each argument in `args` its Place as a field of `place`
@@ -1225,6 +1227,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let hint = self.next_type_variable();
         let object_position = if position == ExprPosition::Referenced { position } else { ExprPosition::Value };
         let struct_type = self.infer_expr_at(member_access.object, &hint, object_position);
+        let struct_type = self.borrow_shared_operand(member_access.object, &struct_type).unwrap_or(struct_type);
         self.request_temporary_impls(member_access.object, false);
         self.poke_type_with_implicits(&struct_type);
         let member = member_access.member;
@@ -1408,13 +1411,15 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         // to an `I32` before the decision tree checks occur. This lets us compile `match 1 | ...`
         // without errors that the type of `1` is not yet known.
         self.push_implicits_scope();
-        let expr_type = self.infer_expr(match_.expression, &scrutinee_hint);
+        let scrutinee_type = self.infer_expr(match_.expression, &scrutinee_hint);
+        let borrowed = self.borrow_shared_operand(match_.expression, &scrutinee_type);
+        let expr_type = borrowed.unwrap_or_else(|| scrutinee_type.clone());
         self.request_temporary_impls(match_.expression, false);
 
         let mut result_type = Type::NEVER;
 
         for (pattern, branch) in match_.cases.iter() {
-            self.check_refutable_pattern(*pattern, &expr_type);
+            self.check_pattern_rec(*pattern, &expr_type, &scrutinee_type, false);
             self.push_implicits_scope();
             let undecided = self.diverges(&result_type);
             let branch_expected = self.branch_hint(if undecided { expected } else { &result_type });
@@ -1799,13 +1804,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let lhs_is_call = matches!(self.current_extended_context()[assignment.lhs], Expr::Call(_));
 
         if lhs_is_var || (!lhs_has_reference && !lhs_is_call) {
-            let new_expr = self.auto_ref_coercion(assignment.lhs, ReferenceKind::Mut, lhs_type.clone());
-            let Expr::Reference(reference) = &new_expr else { unreachable!() };
-            let place = self.infer_place(reference.rhs);
-            let new_type = self.reference_type(ReferenceKind::Mut, place, lhs_type);
-            self.current_extended_context_mut().insert_expr(assignment.lhs, new_expr);
-            self.expr_types.insert(assignment.lhs, new_type.clone());
-            lhs_type = new_type;
+            lhs_type = self.borrow_in_place(assignment.lhs, ReferenceKind::Mut, lhs_type);
         }
         // Assigning drops the previous value
         self.request_value_impls(Owned::new(OwnedRoot::Referent(assignment.lhs)), false);
@@ -1950,10 +1949,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                         if self.current_extended_context().is_mutable_name(name) {
                             return Ok(());
                         }
-                        if let Some(typ) = self.name_types.get(&name)
-                            && self.is_mutable_indirection(typ)
-                        {
-                            return Ok(());
+                        if let Some(result) = self.check_assign_through(lhs) {
+                            return result;
                         }
                         let name = self.current_extended_context()[name].clone();
                         Err(Diagnostic::AssignToImmutable { name: Some(name), location: path_id.locate(self) })
@@ -1978,7 +1975,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                     return Err(Diagnostic::AssignThroughPointer { typ, location });
                 }
                 if let Some(typ) = self.expr_types.get(&object)
-                    && self.is_mutable_indirection(typ)
+                    && self.is_mutable_reference(typ)
                 {
                     return Ok(());
                 }
@@ -1988,7 +1985,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             Expr::Call(call) if top && self.is_dereference(lhs) => {
                 let operand = self.dereferenced_operand(call.arguments[0].expr);
                 match self.expr_types.get(&operand) {
-                    Some(typ) if !self.is_mutable_indirection(typ) => {
+                    Some(typ) if !self.is_mutable_reference(typ) => {
                         let typ = self.type_to_string(typ);
                         let location = self.current_extended_context().expr_location(operand);
                         Err(Diagnostic::AssignThroughImmutableReference { typ, location })
@@ -2022,18 +2019,13 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// `None` if `lhs` is not a reference, otherwise whether it may be assigned through
     fn check_assign_through(&self, lhs: ExprId) -> Option<Result<(), Diagnostic>> {
         let typ = self.expr_types.get(&lhs)?;
-        if self.is_mutable_indirection(typ) {
+        if self.is_mutable_reference(typ) {
             return Some(Ok(()));
         }
         typ.reference_element(&self.bindings)?;
         let typ = self.type_to_string(typ);
         let location = self.current_extended_context().expr_location(lhs);
         Some(Err(Diagnostic::AssignThroughImmutableReference { typ, location }))
-    }
-
-    /// A mutable reference or a `shared mut` type
-    fn is_mutable_indirection(&self, typ: &Type) -> bool {
-        self.is_mutable_reference(typ) || self.is_shared_mut_user_defined(typ)
     }
 
     fn is_mutable_reference(&self, typ: &Type) -> bool {

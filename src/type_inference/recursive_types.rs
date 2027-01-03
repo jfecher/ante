@@ -22,7 +22,8 @@ use crate::{
     type_inference::{
         TypeChecker,
         generics::Generic,
-        types::{PrimitiveType, Type},
+        kinds::Kind,
+        types::{Omissions, PrimitiveType, Type},
     },
 };
 
@@ -84,8 +85,20 @@ impl<'local, 'inner> InlineWalk<'local, 'inner> {
         let resolve = Resolve(name.top_level_item).get(self.db);
         let mut local_kinds = TypeChecker::local_kinds_from_generics(&definition.generics);
         let mut next_id = 0;
+        let omissions = Omissions::within(definition);
         mapvec(fields, |field| {
-            Type::from_cst_type(field, &resolve, self.db, &mut next_id, &mut local_kinds, false, false)
+            Type::from_cst_type_with_kind(
+                field,
+                Kind::Type,
+                &resolve,
+                self.db,
+                &mut next_id,
+                &mut local_kinds,
+                false,
+                false,
+                omissions,
+                None,
+            )
         })
     }
 
@@ -136,7 +149,7 @@ impl<'local, 'inner> InlineWalk<'local, 'inner> {
 
         // Shared types are always behind a pointer, and an effect's capability only holds
         // functions. A trait's dictionary holds each of its members and its impl's data inline.
-        let is_shared = definition.shared && name.local_name_id == definition.name;
+        let is_shared = definition.shared_mutability(name.local_name_id).is_some();
         if is_shared || definition.kind.is_effect() {
             return;
         }

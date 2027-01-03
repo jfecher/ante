@@ -1729,6 +1729,22 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         cst::Expr::Reference(cst::Reference { kind, rhs, implicit: false })
     }
 
+    /// Replace `expr` of type `typ` with a reference to it, returning the reference's type
+    fn borrow_in_place(&mut self, expr: ExprId, kind: ReferenceKind, typ: Type) -> Type {
+        let new_expr = self.auto_ref_coercion(expr, kind, typ.clone());
+        let cst::Expr::Reference(reference) = &new_expr else { unreachable!() };
+        let place = self.infer_place(reference.rhs);
+        let new_type = self.reference_type(kind, place, typ);
+        self.current_extended_context_mut().insert_expr(expr, new_expr);
+        self.expr_types.insert(expr, new_type.clone());
+        new_type
+    }
+
+    /// Borrow `expr` if it is a shared value, returning the reference type it then has
+    fn borrow_shared_operand(&mut self, expr: ExprId, typ: &Type) -> Option<Type> {
+        self.is_shared_user_defined(typ).then(|| self.borrow_in_place(expr, ReferenceKind::Ref, typ.clone()))
+    }
+
     /// Copy everything recorded about the expression `from` onto `to`, which it was moved to
     fn copy_expr_metadata(&mut self, from: ExprId, to: ExprId) {
         self.current_extended_context_mut().copy_expr_metadata(from, to);
@@ -2159,8 +2175,10 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// omitting a type argument defaulting to `_` is an error since there is nothing to infer it
     /// from. Effects are closed by default.
     fn from_cst_type_in_type_definition(
-        &mut self, typ: &cst::Type, allow_implicit_type_vars: bool, local_kinds: &mut LocalKinds,
+        &mut self, typ: &cst::Type, definition: &cst::TypeDefinition, allow_implicit_type_vars: bool,
+        local_kinds: &mut LocalKinds,
     ) -> Type {
+        let omissions = Omissions::within(definition);
         let converted = self.with_next_id(|next_id| {
             Type::from_cst_type_with_kind(
                 typ,
@@ -2171,7 +2189,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 local_kinds,
                 allow_implicit_type_vars,
                 false,
-                Omissions::Error,
+                omissions,
                 None,
             )
         });
@@ -2221,7 +2239,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 let is_pointer = matches!(self.follow_type(&constructor), Type::Primitive(PrimitiveType::Pointer));
                 if is_reference || is_pointer {
                     let (lifetime, inner) = if is_reference {
-                        (Some(arguments[0].clone()), arguments[1].clone())
+                        let contents = self.shared_contents_places(&arguments[1], Some(&arguments[0]));
+                        (Some(contents.unwrap_or_else(|| arguments[0].clone())), arguments[1].clone())
                     } else {
                         (None, arguments[0].clone())
                     };

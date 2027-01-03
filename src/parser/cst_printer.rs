@@ -418,22 +418,25 @@ impl<'a> CstDisplay<'a> {
         &self, param: &cst::GenericParam, context: &impl IdStore, f: &mut Formatter,
     ) -> std::fmt::Result {
         match (param.kind, &param.default) {
-            (Some(cst::KindAnnotation::Place), _) => {
+            (Some(cst::KindAnnotation::Place), None) if !param.mutable => {
                 write!(f, "'")?;
                 self.fmt_type_name(param.name, context, f)
             },
             (None, None) => self.fmt_type_name(param.name, context, f),
             (kind, default) => {
                 write!(f, "(")?;
+                if param.mutable {
+                    write!(f, "mut ")?;
+                }
+                if kind == Some(cst::KindAnnotation::Place) {
+                    write!(f, "'")?;
+                }
                 self.fmt_type_name(param.name, context, f)?;
-                if let Some(kind) = kind {
-                    let kind_str = match kind {
-                        cst::KindAnnotation::Type => "type",
-                        cst::KindAnnotation::U32 => "U32",
-                        cst::KindAnnotation::Effect => "effect",
-                        cst::KindAnnotation::Place => unreachable!(),
-                    };
-                    write!(f, ": {kind_str}")?;
+                match kind {
+                    Some(cst::KindAnnotation::Type) => write!(f, ": type")?,
+                    Some(cst::KindAnnotation::U32) => write!(f, ": U32")?,
+                    Some(cst::KindAnnotation::Effect) => write!(f, ": effect")?,
+                    Some(cst::KindAnnotation::Place) | None => (),
                 }
                 if let Some(default) = default {
                     write!(f, " = ")?;

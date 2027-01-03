@@ -855,6 +855,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
         let mut mentioned = None;
         let mut kept = Vec::new();
+        let mut mutated = Vec::new();
         for entry in Type::canonicalize_effects(&deferred, &self.bindings, &none) {
             match (self.mutated_places(&entry), entry) {
                 (Some(places), _) => {
@@ -873,7 +874,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                             mentioned.iter().any(|m| place.overlaps(m)) && !(closed && unnameable)
                         })
                     });
-                    self.push_mutate(&mut kept, self.unmutated_places(places, &function.effects));
+                    mutated.extend(self.unmutated_places(places, &function.effects));
                 },
                 // An unbound open end in a closed row performs no effects. We wait until the item
                 // is borrow checked to close it though, since a drop within the body or a branch
@@ -891,6 +892,21 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         if is_loop_part {
             kept.push(self.next_variable(Kind::Effect));
         }
+        // A Mutate joins an open row as a new entry, since unifying it with another would bind its unbound places
+        if !mutated.is_empty() {
+            let mutate = self.mutate_effect(Type::places(&mutated, &self.bindings, &none));
+            let mut new_bindings = TypeBindings::default();
+            let joined = row.iter().find(|entry| is_open(entry)).is_some_and(|end| {
+                let entries = [mutate.clone(), self.next_variable(Kind::Effect)];
+                self.bind_row_end(RowKind::Effects, end, &entries, &mut new_bindings).is_ok()
+            });
+            if joined {
+                self.bindings.extend(new_bindings);
+            } else {
+                kept.push(mutate);
+            }
+        }
+
         effects_before_row_variables(&mut kept);
         let kept = Type::effects(&kept, &self.bindings, &none);
         self.unify(&kept, &function.effects, TypeErrorKind::Effects, lambda);
@@ -1030,12 +1046,32 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         self.expr_types.get(&expr).is_some_and(|typ| typ.reference_or_pointer_element(&self.bindings).is_some())
     }
 
-    /// Split `typ` into the type a pattern matches and the reference it matches through, if any
-    pub(super) fn match_through_reference(&self, typ: &Type) -> (Type, Option<MatchedReference>) {
-        if let Some((places, element)) = typ.reference_element(&self.bindings) {
-            return (element, Some(MatchedReference { places }));
+    /// The type a pattern on a value of type `typ` matches, looking through a reference
+    pub(super) fn matched_type(&self, typ: &Type) -> Type {
+        typ.reference_element(&self.bindings).map_or_else(|| typ.clone(), |(_, element)| element)
+    }
+
+    /// The reference or shared value a pattern on a value of type `typ` matches through, if any
+    pub(super) fn matched_reference(&self, typ: &Type) -> Option<MatchedReference> {
+        let places = match typ.reference_element(&self.bindings) {
+            Some((places, element)) => self.shared_contents_places(&element, Some(&places)).unwrap_or(places),
+            None => self.shared_contents_places(typ, None)?,
+        };
+        Some(MatchedReference { places })
+    }
+
+    /// The places of the underlying value of a shared `typ`, given the place `outer` of the shared value if known
+    pub(super) fn shared_contents_places(&self, typ: &Type, outer: Option<&Type>) -> Option<Type> {
+        let mutable = self.shared_mutability(typ)?;
+        let none = TypeBindings::default();
+        let outer = outer.map(|outer| Type::project_place(outer, &[PlaceSegment::Unstable], &self.bindings, &none));
+        if !mutable {
+            let outer = outer.unwrap_or_else(|| self.next_variable(Kind::Place));
+            return Some(Type::apply_place_mode(&outer, PlaceMode::Imm, &self.bindings, &none));
         }
-        (typ.clone(), None)
+        let implicit_place = typ.definition_head(&self.bindings).and_then(|(_, args)| args?.last().cloned());
+        let entries: Vec<_> = outer.into_iter().chain(implicit_place).collect();
+        Some(Type::places(&entries, &self.bindings, &none))
     }
 
     /// The type of `field` reached through `reference`, which is unstable inside a union's payload

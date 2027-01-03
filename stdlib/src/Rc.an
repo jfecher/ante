@@ -3,7 +3,7 @@ import Std.Mem.Type, transmute, forget
 
 /// A non-threadsafe reference-counted pointer.
 #pub
-type Rc t 'p =
+type Rc t (mut 'p) =
     ptr: Ptr (U32, t)
 
 #pub
@@ -14,7 +14,7 @@ of (value: t): Rc t p =
     Rc ptr
 
 #pub
-as_ref (rc: ref Rc t p): ref! t =
+as_ref (rc: ref 'rc Rc t 'p): ref '(rc!, p) t =
     rc = ptr_to_ref rc.ptr ~> trust_me
     rc.second
 

@@ -56,13 +56,7 @@ where
 
     /// If `typ` resolves to a `shared` user-defined type, returns its inner layout behind the pointer.
     pub(super) fn shared_inner_layout_of(&self, typ: &TCType) -> Option<Type> {
-        self.convert_context().shared_inner_layout_of(typ, None).map(|(layout, _)| layout)
-    }
-
-    /// The layout of what a shared mut type points to, or None for any other type. This is used to
-    /// decide whether `:=` mutates in place.
-    pub(super) fn shared_mut_inner_layout_of(&self, typ: &TCType) -> Option<Type> {
-        self.convert_context().shared_inner_layout_of(typ, None).and_then(|(layout, mutable)| mutable.then_some(layout))
+        self.convert_context().shared_inner_layout_of(typ, None)
     }
 
     /// The structure of the type, which is the body of a named type applied to its arguments
@@ -474,7 +468,7 @@ where
                 let (item, _) = GetItem(id.top_level_item).get(self.compiler);
                 if let Some(definition) = item.type_definition() {
                     // Shared types are always represented as a pointer in Mir.
-                    if definition.shared && id.local_name_id == definition.name {
+                    if definition.shared_mutability(id.local_name_id).is_some() {
                         return Type::POINTER;
                     }
                     // An effect used as a type is the evidence of the row holding just that effect
@@ -545,9 +539,8 @@ where
     }
 
     /// Look through `Type::Application` and `Type::UserDefined` to find a top-level type
-    /// definition. If it is `shared`, return the inner layout the pointer wraps along with
-    /// whether the type is `shared mut`.
-    fn shared_inner_layout_of(&self, typ: &TCType, args: Option<&[TCType]>) -> Option<(Type, bool)> {
+    /// definition. If it is shared, return the inner layout the pointer wraps.
+    fn shared_inner_layout_of(&self, typ: &TCType, args: Option<&[TCType]>) -> Option<Type> {
         match typ.follow(self.type_bindings) {
             TCType::Application(constructor, new_args) => {
                 assert!(args.is_none());
@@ -557,8 +550,7 @@ where
             TCType::UserDefined(Origin::TopLevelDefinition(id)) => {
                 let (item, _) = GetItem(id.top_level_item).get(self.compiler);
                 let definition = item.type_definition()?;
-                (definition.shared && id.local_name_id == definition.name)
-                    .then(|| (self.named_type(*id, args), definition.mutable))
+                definition.shared_mutability(id.local_name_id).map(|_| self.named_type(*id, args))
             },
             _ => None,
         }

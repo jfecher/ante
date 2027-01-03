@@ -1,4 +1,18 @@
-import Std.Rc.module, impl
+import Std.Rc.module, type, impl
+
+type List t 'p =
+    | Nil
+    | Cons t (Rc (List t p) p)
+
+// A cyclic list is never freed
+impl drop_list: Drop (List t p) pure with
+    drop list = Std.Mem.forget list
+
+walk (list: ref Rc (List Bool p) p) (count: U32): Unit can Print =
+    if count == 0 then return ()
+    if as_ref list is Cons elem tail then
+        println elem
+        walk tail (count - 1)
 
 main () =
     abort_on_fail do
@@ -33,4 +47,18 @@ main () =
     _rc4_clone = clone rc4
     assert <| unwrap_or_clone rc4 == "world"
 
+    // Each clone of an Rc shares its place, so a list can be tied into a cycle
+    var f = Rc.of (Cons false (Rc.of Nil))
+    var t = Rc.of (Cons true (clone f))
+    if as_ref f is Cons _ tail then
+        tail := clone t
+    walk t 5
+
 // args: --delete-binary --no-color
+// expected stdout:
+// true
+// false
+// true
+// false
+// true
+

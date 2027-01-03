@@ -1,0 +1,98 @@
+import Std.Rc.module, type, impl
+
+aliased () =
+    var a = Rc.of (Vec.of [1, 2, 3])
+    var b = clone a
+    elem = get (as_ref a) 0
+    clear (as_ref b)
+    println elem
+
+// Replacing the underlying value leaves a reference to it valid
+stable () =
+    var a = Rc.of (Vec.of [1, 2, 3])
+    var b = clone a
+    va = as_ref a
+    vb = as_ref b
+    vb := Vec.of [4]
+    println (len va)
+
+replaced () =
+    var a = Rc.of (Vec.of [1, 2, 3])
+    var b = clone a
+    elem = get (as_ref a) 0
+    vb = as_ref b
+    vb := Vec.of [4]
+    println elem
+
+immutable_rc () =
+    a = Rc.of (Vec.of [1, 2, 3])
+    clear (as_ref a)
+
+// The place of an Rc is always mutable, so naming it is enough to mutate through it
+named_place (b: mut Rc (Vec I32) q): Unit can Mutate '(b!, q) =
+    clear (as_ref b)
+
+unmentioned (b: mut Rc (Vec I32) q): Unit can Mutate 'b =
+    clear (as_ref b)
+
+immutable_place (b: mut Rc (Vec I32) (imm 'q)): Unit can Mutate '(b!, q) =
+    clear (as_ref b)
+
+two (a: ref Rc (Vec I32) p) (b: mut Rc (Vec I32) q): Unit can Print, Fail, Mutate '(b!, q) =
+    elem = get (as_ref a) 0
+    clear (as_ref b)
+    println elem
+
+distinct () =
+    var a = Rc.of (Vec.of [1, 2, 3])
+    var b = Rc.of (Vec.of [4])
+    two a b
+
+same () =
+    var a = Rc.of (Vec.of [1, 2, 3])
+    var b = clone a
+    two a b
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/rc_places.an:8:13
+//  6 |     elem = get (as_ref a) 0
+//  7 |     clear (as_ref b)	// note: elem may be invalidated by this mutation
+//    |     ---------------
+//  8 |     println elem	// error: elem may have been invalidated by an earlier mutation
+//    |             ^^^^
+// 
+// examples/typechecking/rc_places.an:25:13
+// 23 |     vb = as_ref b
+// 24 |     vb := Vec.of [4]	// note: elem may be invalidated by this mutation
+//    |     ----------------
+// 25 |     println elem	// error: elem may have been invalidated by an earlier mutation
+//    |             ^^^^
+// 
+// examples/typechecking/rc_places.an:29:12
+// 28 |     a = Rc.of (Vec.of [1, 2, 3])
+//    |     // error: Argument 1 has type ref 'a! (Vec I32) but mut (Vec _) was expected
+// 29 |     clear (as_ref a)
+//    |            ^^^^^^^^
+// 
+// examples/typechecking/rc_places.an:36:5
+// 35 | unmentioned (b: mut Rc (Vec I32) q): Unit can Mutate 'b =
+//    |     // error: This can perform Mutate 'q but only Mutate 'b is allowed here
+// 36 |     clear (as_ref b)
+//    |     ^^^^^
+// 
+// examples/typechecking/rc_places.an:38:25
+//    | // error: Rc's parameter p is always `mut`, so it can't be given an `imm` place
+// 38 | immutable_place (b: mut Rc (Vec I32) (imm 'q)): Unit can Mutate '(b!, q) =
+//    |                         ^^^^^^^^^^^^^^^^^^^^^
+// 39 |     clear (as_ref b)
+// 
+// examples/typechecking/rc_places.an:54:5
+// 53 |     var b = clone a
+//    |     // error: 'p cannot alias 'q in this use of two, but both may refer to the same place
+// 54 |     two a b
+//    |     ^^^
+// 
+// Found 6 errors and 0 warnings
+

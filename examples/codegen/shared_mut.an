@@ -1,0 +1,81 @@
+shared mut type MutExpr =
+    | Int I32
+    | Var String
+    | Plus MutExpr MutExpr
+
+shared mut type List t =
+    | Nil
+    | Cons t (List t)
+
+shared mut type Cell = v: Vec I32, n: I32
+
+eval (e: MutExpr): I32 =
+    match e
+    | Int x -> x.*
+    | Var _ -> 0
+    | Plus lhs rhs -> eval lhs + eval rhs
+
+double (e: MutExpr): I32 =
+    match e
+    | whole @ Plus _ _ -> 2 * eval whole
+    | other -> eval other
+
+walk (list: List Bool) (count: U32): Unit can Print =
+    if count != 0 then
+        if list is Cons elem tail then
+            println elem
+            walk tail (count - 1)
+
+main () =
+    var my_expr = MutExpr.Plus (Int 3) (Var "foo")
+    var alias1 = my_expr
+    println (eval my_expr)
+
+    if alias1 is Plus lhs _ then lhs := Int 7
+    if my_expr is Plus _ rhs then rhs := Int 10
+    println (eval my_expr)
+    println (eval alias1)
+
+    alias1 := Int 0
+    println (eval alias1)
+    println (eval my_expr)
+
+    r = mut alias1
+    r.* := Int 1
+    println (eval alias1)
+    println (eval my_expr)
+
+    var f = List.Cons false Nil
+    t = List.Cons true f
+    if f is Cons _ tail then tail := t
+    walk t 5
+
+    var c = Cell (Vec.of [1, 2, 3]) 0
+    var d = c
+    d.n := 4
+    push d.v 9
+    println c.n
+    println (len c.v)
+
+    println (double my_expr)
+    println (double alias1)
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 3
+// 17
+// 17
+// 0
+// 17
+// 1
+// 17
+// true
+// false
+// true
+// false
+// true
+// 4
+// 4
+// 34
+// 1
+

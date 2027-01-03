@@ -516,27 +516,15 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         }
     }
 
-    /// Returns the `(shared, mutable)` flags if `typ` resolves to a user-defined type definition.
-    fn shared_type_flags(&self, typ: &Type) -> Option<(bool, bool)> {
-        match typ.follow(&self.bindings) {
-            Type::Application(constructor, _) => self.shared_type_flags(constructor),
-            Type::UserDefined(Origin::TopLevelDefinition(name)) => {
-                let RawItem(item, _) = GetItemRaw(name.top_level_item).get(self.compiler);
-                match &item.kind {
-                    TopLevelItemKind::TypeDefinition(td) => Some((td.shared, td.mutable)),
-                    _ => None,
-                }
-            },
-            _ => None,
-        }
+    /// Whether `typ` is mutable if it is a shared type. A variant of one is stored inline, so it is not shared.
+    pub(super) fn shared_mutability(&self, typ: &Type) -> Option<bool> {
+        let (name, _) = typ.definition_head(&self.bindings)?;
+        let RawItem(item, _) = GetItemRaw(name.top_level_item).get(self.compiler);
+        item.type_definition()?.shared_mutability(name.local_name_id)
     }
 
-    fn is_shared_user_defined(&self, typ: &Type) -> bool {
-        matches!(self.shared_type_flags(typ), Some((true, _)))
-    }
-
-    pub(super) fn is_shared_mut_user_defined(&self, typ: &Type) -> bool {
-        matches!(self.shared_type_flags(typ), Some((true, true)))
+    pub(super) fn is_shared_user_defined(&self, typ: &Type) -> bool {
+        self.shared_mutability(typ).is_some()
     }
 
     /// The place a binding denotes: a recorded sub-place, or its own variable by default.
@@ -571,16 +559,17 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         }
     }
 
-    /// True if the place `expr` accesses a field through a reference, pointer, or `shared mut`
-    /// type. In this case the place's root doesn't own the value being read.
+    /// True if the place `expr` accesses a field through a reference or pointer. In this case the
+    /// place's root doesn't own the value being read.
     /// See [Self::classify_place].
     pub(super) fn place_is_indirect(&self, expr: ExprId) -> bool {
         match self.resolved_expr(expr).as_ref() {
             Expr::TypeAnnotation(annotation) => self.place_is_indirect(annotation.lhs),
             Expr::MemberAccess(access) => {
-                self.expr_types.get(&access.object).is_some_and(|typ| {
-                    typ.reference_or_pointer_element(&self.bindings).is_some() || self.is_shared_mut_user_defined(typ)
-                }) || self.place_is_indirect(access.object)
+                self.expr_types
+                    .get(&access.object)
+                    .is_some_and(|typ| typ.reference_or_pointer_element(&self.bindings).is_some())
+                    || self.place_is_indirect(access.object)
             },
             _ => false,
         }

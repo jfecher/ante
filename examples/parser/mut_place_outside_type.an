@@ -1,0 +1,21 @@
+trait Peek t (mut 'p) =
+    peek: fn t -> I32
+
+effect Poke (mut 'p) =
+    poke: fn I32 -> Unit
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/parser/mut_place_outside_type.an:1:20
+// 1 | trait Peek t (mut 'p) =	// error: Only a type can declare a mut place parameter
+//   |                    ^
+// 2 |     peek: fn t -> I32
+// 
+// examples/parser/mut_place_outside_type.an:4:19
+// 4 | effect Poke (mut 'p) =	// error: Only a type can declare a mut place parameter
+//   |                   ^
+// 5 |     poke: fn I32 -> Unit
+// 
+// Found 2 errors and 0 warnings
+

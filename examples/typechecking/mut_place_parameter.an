@@ -1,0 +1,52 @@
+type Holder t (mut 'p) = ptr: Ptr t
+
+get (h: ref 'h Holder t 'p): ref '(h!, p) t = trust_me do transmute h.ptr
+
+named (h: mut Holder (Vec I32) q): Unit can Mutate '(h!, q) =
+    clear (get h)
+
+redundant (h: mut Holder (Vec I32) (mut 'q)): Unit can Mutate '(h!, q) =
+    clear (get h)
+
+elided (h: ref Holder (Vec I32) _): Usz =
+    len (get h)
+
+immutable (h: ref Holder (Vec I32) (imm 'q)): Usz =
+    len (get h)
+
+impl drop_holder: Drop (Holder t p) pure with
+    drop x = Std.Mem.forget x
+
+// args: --no-color -e ast-t
+// expected exit status: 1
+// expected stdout:
+// type Holder t (mut 'p) =
+//     ptr: Ptr t
+// 
+// (get: fn (ref 'h (Holder t (mut 'p))) -> ref '(p, h!) t is pure) (h: ref 'h (Holder t (mut 'p))): ref '(h!, p) t = (trust_me: fn (once fn Unit [ref 'h (Holder t (mut 'p))] -> ref '(p, h!) t can Unsafe) -> ref '(p, h!) t is pure) (fn (_: Unit) [(h: ref 'h (Holder t (mut 'p)))] -> (transmute: fn (Ptr t) -> ref '(p, h!) t can Unsafe) ((copy_ptr: Copy (Ptr t) (copy_ptr t))..* (h: ref 'h (Holder t (mut 'p))).ptr))
+// 
+// (named: fn (mut 'h (Holder (Vec I32) (mut 'q))) -> Unit can Mutate '(q, h!)) (h: mut 'h (Holder (Vec I32) (mut 'q))): Unit can Mutate '(h!, q) =
+//     (clear: fn (mut '(h!, q) (Vec I32)) {Drop I32 pure drop_i32} -> Unit can Mutate '(h!, q)) ((get: fn (mut 'h (Holder (Vec I32) (mut 'q))) -> mut '(h!, q) (Vec I32) is pure) (h: mut 'h (Holder (Vec I32) (mut 'q)))) {(drop_i32: Drop I32 pure drop_i32)}
+// 
+// (redundant: fn (mut 'h (Holder (Vec I32) (mut 'q))) -> Unit can Mutate '(q, h!)) (h: mut 'h (Holder (Vec I32) (mut 'q))): Unit can Mutate '(h!, q) =
+//     (clear: fn (mut '(h!, q) (Vec I32)) {Drop I32 pure drop_i32} -> Unit can Mutate '(h!, q)) ((get: fn (mut 'h (Holder (Vec I32) (mut 'q))) -> mut '(h!, q) (Vec I32) is pure) (h: mut 'h (Holder (Vec I32) (mut 'q)))) {(drop_i32: Drop I32 pure drop_i32)}
+// 
+// (elided: fn (ref 'h (Holder (Vec I32) (mut _))) -> Usz is pure) (h: ref 'h (Holder (Vec I32) (mut _))): Usz =
+//     (len: fn (ref 'h! (Vec I32)) -> Usz is pure) ((get: fn (ref 'h (Holder (Vec I32) (mut _))) -> ref 'h! (Vec I32) is pure) (h: ref 'h (Holder (Vec I32) (mut _))))
+// 
+// (immutable: fn (ref 'h (Holder (Vec I32) (mut 'q))) -> Usz is pure) (h: ref 'h (Holder (Vec I32) (mut 'q))): Usz =
+//     (len: fn (ref '(h!, mut q) (Vec I32)) -> Usz is pure) ((get: fn (ref 'h (Holder (Vec I32) (mut 'q))) -> ref '(h!, mut q) (Vec I32) is pure) (h: ref 'h (Holder (Vec I32) (mut 'q))))
+// 
+// implicit (drop_holder: Drop (Holder t (mut 'p)) pure (drop_holder t p)) = Drop (Holder t p) pure with
+//     (drop: fn (Holder t (mut 'p)) -> Unit is pure) = fn (x: Holder t (mut 'p)) -> (Std.Mem.forget: fn (Holder t (mut 'p)) -> Unit is pure) (x: Holder t (mut 'p))
+
+
+// expected stderr:
+// examples/typechecking/mut_place_parameter.an:14:19
+//    | // error: Holder's parameter p is always `mut`, so it can't be given an `imm` place
+// 14 | immutable (h: ref Holder (Vec I32) (imm 'q)): Usz =
+//    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^
+// 15 |     len (get h)
+// 
+// Found 1 error and 0 warnings
+

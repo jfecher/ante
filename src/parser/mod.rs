@@ -1087,18 +1087,35 @@ impl<'tokens> Parser<'tokens> {
         self.many0(|this| this.parse_generic_param(allow_defaults))
     }
 
+    /// Report each `(mut 'p)` parameter in `generics`, which only a type can declare
+    fn reject_mut_places(&mut self, generics: &[GenericParam]) {
+        for param in generics.iter().filter(|param| param.mutable) {
+            let location = self.current_context.name_locations[param.name].clone();
+            self.diagnostics.push(Diagnostic::ParserMutPlaceOutsideType { location });
+        }
+    }
+
     /// generic_param: '(' ident (':' kind)? ('=' type)? ')'
+    ///              | '(' 'mut' ''' ident ')'
     ///              | ident
     fn parse_generic_param(&mut self, allow_defaults: bool) -> Result<GenericParam> {
         match self.current_token() {
             Token::Identifier(_) => {
                 let name = self.parse_ident_id()?;
-                Ok(GenericParam { name, kind: None, default: None })
+                Ok(GenericParam::new(name))
             },
             Token::Apostrophe if matches!(self.try_peek_next_token(), Some(Token::Identifier(_))) => {
                 self.advance();
                 let name = self.parse_ident_id()?;
-                Ok(GenericParam { name, kind: Some(KindAnnotation::Place), default: None })
+                Ok(GenericParam { name, kind: Some(KindAnnotation::Place), default: None, mutable: false })
+            },
+            Token::ParenthesisLeft if allow_defaults && *self.peek_next_token() == Token::Mut => {
+                self.advance();
+                self.advance();
+                self.expect(Token::Apostrophe, "a `'` to start the place parameter")?;
+                let name = self.parse_ident_id()?;
+                self.expect(Token::ParenthesisRight, "a closing `)` after the generic parameter")?;
+                Ok(GenericParam { name, kind: Some(KindAnnotation::Place), default: None, mutable: true })
             },
             Token::ParenthesisLeft
                 if self.at_parenthesized_name_colon()
@@ -1109,7 +1126,7 @@ impl<'tokens> Parser<'tokens> {
                 let kind = if self.accept(Token::Colon) { Some(self.parse_kind_annotation()?) } else { None };
                 let default = if allow_defaults && self.accept(Token::Equal) { Some(self.parse_type()?) } else { None };
                 self.expect(Token::ParenthesisRight, "a closing `)` after the generic parameter")?;
-                Ok(GenericParam { name, kind, default })
+                Ok(GenericParam { name, kind, default, mutable: false })
             },
             _ => self.expected("a generic parameter"),
         }
@@ -3427,6 +3444,7 @@ impl<'tokens> Parser<'tokens> {
         self.expect(Token::Trait, "`trait` to start this trait definition")?;
         let name = self.parse_type_name_id()?;
         let generics = self.parse_generics(true);
+        self.reject_mut_places(&generics);
         let equal = self.expect(Token::Equal, "`=` to separate this trait's signature from its body");
         let mut body = self
             .try_parse_or_recover_to_newline(|this| {
@@ -3469,6 +3487,7 @@ impl<'tokens> Parser<'tokens> {
         self.expect(Token::Effect, "`effect` to start this effect definition")?;
         let name = self.parse_type_name_id()?;
         let generics = self.parse_generics(true);
+        self.reject_mut_places(&generics);
         let equal = self.expect(Token::Equal, "`=` to separate this effect's signature from its body");
         let body = match equal {
             Err(error) => {

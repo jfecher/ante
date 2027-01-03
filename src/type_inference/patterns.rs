@@ -345,7 +345,18 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     fn let_binding_with_path(&mut self, variable: NameId, rhs: PathId, body: ExprId) -> ExprId {
         let location = self.current_extended_context().path_location(rhs);
         let rhs_type = self.path_types[&rhs].clone();
-        let rhs = self.push_expr(cst::Expr::Variable(rhs), rhs_type, location.clone());
+        let rhs = self.push_expr(cst::Expr::Variable(rhs), rhs_type.clone(), location.clone());
+
+        // A name for the whole of a borrowed shared value binds a clone of it
+        if let Some(variable_type) = self.name_types.get(&variable)
+            && variable_type.reference_element(&self.bindings).is_none()
+            && let Some((_, shared)) = rhs_type.reference_element(&self.bindings)
+            && self.is_shared_user_defined(&shared)
+        {
+            let dereferenced = self.auto_deref_coercion(rhs, shared.clone(), false);
+            self.current_extended_context_mut().insert_expr(rhs, dereferenced);
+            self.infer_expr(rhs, &shared);
+        }
         self.let_binding_and_body(variable, rhs, body)
     }
 
@@ -470,8 +481,7 @@ impl<'tc, 'local, 'db> MatchCompiler<'tc, 'local, 'db> {
         let branch_var = self.branch_variable(&rows);
         let location = self.checker.current_extended_context().path_location(branch_var);
 
-        let (definition_type, _) = self.checker.match_through_reference(&self.checker.path_types[&branch_var]);
-        let definition_type = &definition_type;
+        let definition_type = &self.checker.matched_type(&self.checker.path_types[&branch_var]);
         match self.checker.follow_type(definition_type) {
             Type::Primitive(PrimitiveType::Int(_) | PrimitiveType::Char) => {
                 let (cases, fallback) = self.compile_int_cases(rows, branch_var)?;
@@ -533,7 +543,7 @@ impl<'tc, 'local, 'db> MatchCompiler<'tc, 'local, 'db> {
         &mut self, rows: Vec<Row>, branch_var: PathId, typ: &Type, origin: Origin, generics: &[Type],
         location: Location,
     ) -> Result<DecisionTree, Diagnostic> {
-        let (_, reference) = self.checker.match_through_reference(&self.checker.path_types[&branch_var]);
+        let reference = self.checker.matched_reference(&self.checker.path_types[&branch_var]);
         let reference = reference.as_ref();
 
         // Which variant indices have a `Circle ..c`-style row
@@ -889,7 +899,7 @@ impl<'tc, 'local, 'db> MatchCompiler<'tc, 'local, 'db> {
                 }
 
                 if let Some(else_case) = else_case {
-                    let (typ, _) = self.checker.match_through_reference(&self.checker.path_types[variable]);
+                    let typ = self.checker.matched_type(&self.checker.path_types[variable]);
 
                     for case in self.missing_cases(cases, &typ, location) {
                         env.insert(*variable, case);
@@ -1057,8 +1067,7 @@ impl<'tc, 'local, 'db> MatchCompiler<'tc, 'local, 'db> {
     }
 
     fn classify_type(&mut self, typ: &Type) -> Option<UserDefinedTypeKind> {
-        let (typ, _) = self.checker.match_through_reference(typ);
-        let typ = &typ;
+        let typ = &self.checker.matched_type(typ);
         match self.checker.follow_type(typ) {
             Type::Application(constructor, arguments) => match self.checker.follow_type(constructor) {
                 Type::UserDefined(origin) => {

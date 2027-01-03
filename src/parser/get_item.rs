@@ -26,6 +26,12 @@ const IMPL_GENERIC_NAME: &str = "$impl";
 /// The name error messages use for the impl generic, since [IMPL_GENERIC_NAME] can't be written
 pub const IMPL_GENERIC_DISPLAY_NAME: &str = "i";
 
+/// Unspellable name for a shared mutable type's implicit place generic
+const IMPLICIT_PLACE_NAME: &str = "$place";
+
+/// The name error messages use for the implicit place generic, since [IMPLICIT_PLACE_NAME] can't be written
+pub const IMPLICIT_PLACE_DISPLAY_NAME: &str = "p";
+
 pub fn get_item_impl(context: &GetItem, db: &DbHandle) -> (Shared<TopLevelItem>, Shared<DesugarContext>) {
     incremental::enter_query();
     incremental::println(format_args!("Desugaring {:?}", context.0));
@@ -37,13 +43,7 @@ pub fn get_item_impl(context: &GetItem, db: &DbHandle) -> (Shared<TopLevelItem>,
             let is_effect = matches!(&item.kind, TopLevelItemKind::EffectDefinition(_));
             let mut new_context = DesugarContext::new(context);
             let new_kind = desugar_trait_or_effect(def, is_effect, &mut new_context);
-            let new_item = Shared::new(TopLevelItem {
-                attributes: item.attributes.clone(),
-                comments: item.comments.clone(),
-                kind: new_kind,
-                id: item.id,
-            });
-            (new_item, Shared::new(new_context))
+            (with_kind(&item, new_kind), Shared::new(new_context))
         },
         TopLevelItemKind::TraitImpl(trait_impl) => {
             let mut new_context = DesugarContext::new(context);
@@ -51,13 +51,12 @@ pub fn get_item_impl(context: &GetItem, db: &DbHandle) -> (Shared<TopLevelItem>,
             let new_definition = desugar_trait_impl(trait_impl, impl_name, &mut new_context);
             desugar_expression(new_definition.rhs, &mut new_context);
             let kind = TopLevelItemKind::Definition(new_definition);
-            let new_item = Shared::new(TopLevelItem {
-                attributes: item.attributes.clone(),
-                comments: item.comments.clone(),
-                kind,
-                id: item.id,
-            });
-            (new_item, Shared::new(new_context))
+            (with_kind(&item, kind), Shared::new(new_context))
+        },
+        TopLevelItemKind::TypeDefinition(definition) if definition.shared && definition.mutable => {
+            let mut new_context = DesugarContext::new(context);
+            let kind = TopLevelItemKind::TypeDefinition(add_implicit_place(definition, &mut new_context));
+            (with_kind(&item, kind), Shared::new(new_context))
         },
         TopLevelItemKind::Definition(definition) => {
             let mut new_context = DesugarContext::new(context);
@@ -72,6 +71,16 @@ pub fn get_item_impl(context: &GetItem, db: &DbHandle) -> (Shared<TopLevelItem>,
 
     incremental::exit_query();
     result
+}
+
+/// A copy of `item` with `kind` as its contents
+fn with_kind(item: &TopLevelItem, kind: TopLevelItemKind) -> Shared<TopLevelItem> {
+    Shared::new(TopLevelItem {
+        attributes: item.attributes.clone(),
+        comments: item.comments.clone(),
+        kind,
+        id: item.id,
+    })
 }
 
 /// Desugars
@@ -147,7 +156,7 @@ fn desugar_trait_or_effect(
         let location = context.name_location(ability.name).clone();
         let impl_generic = context.push_name(Arc::new(IMPL_GENERIC_NAME.to_string()), location.clone());
         let default = Some(Type::new(TypeKind::Hole, location));
-        generics.push(GenericParam { name: impl_generic, kind: None, default });
+        generics.push(GenericParam { name: impl_generic, kind: None, default, mutable: false });
         cst::TypeDefinitionKind::Trait
     };
 
@@ -159,6 +168,17 @@ fn desugar_trait_or_effect(
         generics,
         body: TypeDefinitionBody::Struct(fields),
     })
+}
+
+/// Desugars `shared mut type Foo args = ...` into `shared mut type Foo args (mut 'p = _) = ...`
+fn add_implicit_place(definition: &cst::TypeDefinition, context: &mut DesugarContext) -> cst::TypeDefinition {
+    let location = context.name_location(definition.name).clone();
+    let name = context.push_name(Arc::new(IMPLICIT_PLACE_NAME.to_string()), location.clone());
+    let default = Some(Type::new(TypeKind::Hole, location));
+
+    let mut generics = definition.generics.clone();
+    generics.push(GenericParam { name, kind: Some(cst::KindAnnotation::Place), default, mutable: true });
+    cst::TypeDefinition { generics, body: definition.body.clone(), ..*definition }
 }
 
 /// The desugared type definition of a trait, see [desugar_trait_or_effect]. Whether each of its

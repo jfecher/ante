@@ -1,6 +1,6 @@
 // Regression test for a bug where field access/assignment through a reference to a
 // shared type panicked in codegen.
-shared type Point = x: I32, y: I32
+shared mut type Point = x: I32, y: I32
 
 struct_field_assign () =
     var p = Point 1 2
@@ -34,7 +34,7 @@ set_value (n: mut I32) (val: I32) =
 
 field_ref_mutate () =
     var p = Point 3 4
-    set_value (mut p.x) 77
+    set_value p.x 77
     println p.x
     println p.y
 

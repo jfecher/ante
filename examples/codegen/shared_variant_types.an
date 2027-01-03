@@ -6,7 +6,7 @@ shared type Expr =
 // This used to panic
 describe (e: Expr): String =
     match e
-    | Var ..c -> c.s
+    | Var ..c -> clone c.s
     | Bin .._ -> "bin"
 
 shared type Tagged =
@@ -16,10 +16,11 @@ shared type Tagged =
 
 tag_of (e: Tagged): I32 = e.tag
 
+// TODO: `..c` is unimplemented for references and shared types since it doesn't have a consistent offset
 rest_tag (e: Tagged): I32 =
     match e
-    | Var ..c -> c.tag
-    | Bin ..c -> c.tag
+    | Var _ tag -> tag.*
+    | Bin _ _ tag -> tag.*
 
 main () =
     println (describe (Var "leaf"))

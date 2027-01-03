@@ -6,7 +6,7 @@ shared type RbTree t =
     | Empty
     | Tree Color (RbTree t) t (RbTree t)
 
-balance (tree: RbTree t): RbTree t =
+balance (tree: RbTree t) {Copy t}: RbTree t =
     match tree
     | Tree B (Tree R (Tree R a x b) y c) z d
     | Tree B (Tree R a x (Tree R b y c)) z d
@@ -24,7 +24,7 @@ count (tree: RbTree t): U32 =
     | Empty -> 0
     | Tree _ l _ r -> 1 + count l + count r
 
-make_black (tree: RbTree t): RbTree t =
+make_black (tree: RbTree t) {Copy t}: RbTree t =
     match tree
     | Empty -> Empty
     | Tree _ l x r -> Tree B l x r

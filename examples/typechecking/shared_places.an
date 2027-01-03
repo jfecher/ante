@@ -1,0 +1,180 @@
+shared mut type MutExpr =
+    | Int I32
+    | Var String
+    | Plus MutExpr MutExpr
+
+shared mut type Cell = v: Vec I32, n: I32
+
+shared type Expr =
+    | Name String
+    | Sum Expr Expr
+
+shared type Point = x: I32, y: I32
+
+aliased () =
+    var c = Cell (Vec.of [1, 2, 3]) 0
+    var d = c
+    elem = Vec.get c.v 0
+    clear d.v
+    println elem
+
+stable () =
+    var c = Cell (Vec.of [1, 2, 3]) 0
+    var d = c
+    v = c.v
+    d.n := 4
+    println (len v)
+
+payload () =
+    var e = MutExpr.Plus (Var "a") (Int 1)
+    var alias = e
+    if e is Plus lhs _ and lhs is Var name then
+        if alias is Plus other _ then other := Int 2
+        println name
+
+// A shared value is only mutable through a mutable variable
+immutable_variable () =
+    c = Cell (Vec.of [1, 2, 3]) 0
+    c.n := 4
+
+immutable_place (var e: MutExpr (imm 'p)) =
+    if e is Plus lhs _ then lhs := Int 7
+
+// The signature can't declare a Mutate effect for a place it doesn't name
+elided_place (var c: Cell): Unit =
+    c.n := 4
+
+named_place (var c: Cell 'e): Unit can Mutate 'e =
+    c.n := 4
+
+rebind (e: MutExpr) =
+    e := Int 0
+
+// A type holding a shared mutable type must name its place
+type Unnamed = e: MutExpr
+
+type Named 'p = e: MutExpr p
+
+var_name (e: mut 'outer MutExpr 'inner): mut '(outer!!, inner!) String can Fail =
+    match e
+    | Var name -> name
+    | _ -> fail ()
+
+read_name (e: ref 'outer MutExpr 'inner): ref '(outer!!, inner!) String can Fail =
+    match e
+    | Var name -> name
+    | _ -> fail ()
+
+two (var a: MutExpr 'p) (b: MutExpr 'q): Unit can Mutate 'p, Print =
+    if b is Var name then
+        a := Int 0
+        if a is Plus lhs _ then lhs := Int 1
+        println name
+
+distinct () =
+    var a = MutExpr.Plus (Int 1) (Int 2)
+    b = MutExpr.Var "b"
+    two a b
+
+same () =
+    var a = MutExpr.Plus (Int 1) (Int 2)
+    two a a
+
+// The payload of a shared type is a reference, so it can't be moved out
+take_name (e: Expr): String =
+    match e
+    | Name s -> s
+    | Sum _ _ -> ""
+
+copy_name (e: Expr): String =
+    match e
+    | Name s -> clone s
+    | Sum _ _ -> ""
+
+assign_field () =
+    var p = Point 1 2
+    p.x := 10
+
+main () = ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/shared_places.an:19:13
+// 17 |     elem = Vec.get c.v 0
+// 18 |     clear d.v	// note: elem may be invalidated by this mutation
+//    |     ---------
+// 19 |     println elem	// error: elem may have been invalidated by an earlier mutation
+//    |             ^^^^
+// 
+// examples/typechecking/shared_places.an:33:17
+// 31 |     if e is Plus lhs _ and lhs is Var name then
+//    |         // note: name may be invalidated by this mutation
+// 32 |         if alias is Plus other _ then other := Int 2
+//    |                                       --------------
+// 33 |         println name	// error: name may have been invalidated by an earlier mutation
+//    |                 ^^^^
+// 
+// examples/typechecking/shared_places.an:38:6
+// 37 |     c = Cell (Vec.of [1, 2, 3]) 0
+//    |     // error: Cannot assign through a value of type ref 'c!.n I32, a mut reference is required
+// 38 |     c.n := 4
+//    |      ^^
+// 
+// examples/typechecking/shared_places.an:40:25
+//    | // error: MutExpr's parameter p is always `mut`, so it can't be given an `imm` place
+// 40 | immutable_place (var e: MutExpr (imm 'p)) =
+//    |                         ^^^^^^^^^^^^^^^^
+// 41 |     if e is Plus lhs _ then lhs := Int 7
+// 
+// examples/typechecking/shared_places.an:45:6
+// 44 | elided_place (var c: Cell): Unit =
+// 45 |     c.n := 4	// error: This can perform Mutate '_.n but no effects are allowed here
+//    |      ^^
+// 
+// examples/typechecking/shared_places.an:51:5
+// 50 | rebind (e: MutExpr) =
+// 51 |     e := Int 0	// error: Cannot assign to e, declare it with var to make it mutable
+//    |     ^
+// 
+// examples/typechecking/shared_places.an:54:19
+// 53 | // A type holding a shared mutable type must name its place
+//    | // error: MutExpr's omitted parameter p defaults to `_`, which can't be used in this position
+// 54 | type Unnamed = e: MutExpr
+//    |                   ^^^^^^^
+// 
+// examples/typechecking/shared_places.an:81:5
+// 80 |     var a = MutExpr.Plus (Int 1) (Int 2)
+//    |     // error: 'p cannot alias 'q in this use of two, but both may refer to the same place
+// 81 |     two a a
+//    |     ^^^
+// 
+// examples/typechecking/shared_places.an:85:5
+// 84 | take_name (e: Expr): String =
+//    |     // error: The body of this function has type imm 'e!! String but it is expected to return String
+// 85 |     match e
+//    |     ^^^^^^^
+// 86 |     | Name s -> s
+// 
+// examples/typechecking/shared_places.an:85:5
+// 83 | // The payload of a shared type is a reference, so it can't be moved out
+// 84 | take_name (e: Expr): String =	// note: e!! is only valid until the end of this scope
+//    |            -
+// 85 |     match e	// error: This reference to e!! outlives its scope
+//    |     ^^^^^^^
+// 86 |     | Name s -> s
+// 
+// examples/typechecking/shared_places.an:87:18
+// 86 |     | Name s -> s
+//    |     // error: This match branch has type String which does not match the first branch's type of imm 'e!! String
+// 87 |     | Sum _ _ -> ""
+//    |                  ^^
+// 
+// examples/typechecking/shared_places.an:96:6
+// 95 |     var p = Point 1 2
+//    |     // error: Cannot assign through a value of type imm 'p!.x I32, a mut reference is required
+// 96 |     p.x := 10
+//    |      ^^
+// 
+// Found 12 errors and 0 warnings
+
