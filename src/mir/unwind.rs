@@ -39,7 +39,7 @@ struct Reaching {
 /// False if no value of the type can hold a pointer
 fn may_hold_pointer(typ: Type) -> bool {
     match typ.kind() {
-        TypeKind::Primitive(primitive) => *primitive == PrimitiveType::Pointer,
+        TypeKind::Primitive(primitive) => matches!(primitive, PrimitiveType::Pointer | PrimitiveType::ResumeEnv),
         TypeKind::Tuple(fields) | TypeKind::Union(fields) => fields.iter().any(|field| may_hold_pointer(*field)),
         TypeKind::Array { element, .. } => may_hold_pointer(*element),
         TypeKind::U32(_) => false,

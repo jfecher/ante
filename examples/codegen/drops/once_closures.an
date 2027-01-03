@@ -3,20 +3,20 @@
 // captured when it goes out of scope itself.
 type R = x: I32
 
-impl drop_r: Drop R Print with
-    drop (r: R) = println "drop ${r.x}"
+impl drop_r: Drop R with
+    drop (r: R) = dbg "drop ${r.x}"
 
-show (r: ref R) = println "show ${r.x}"
+show (r: ref R) = dbg "show ${r.x}"
 
-take (r: R) = println "take ${r.x}"
+take (r: R) = dbg "take ${r.x}"
 
 call_once (f: once fn Unit => Unit can e): Unit can e = f ()
 
-call_twice (f: fn Unit [env] -> Unit can e) {Drop env e}: Unit can e =
+call_twice (f: fn Unit [env] -> Unit can e): Unit can e =
     f ()
     f ()
 
-call_if (run: Bool) (f: once fn Unit [env] -> Unit can e) {Drop env e}: Unit can e =
+call_if (run: Bool) (f: once fn Unit [env] -> Unit can e): Unit can e =
     if run then f ()
 
 // A capture moved before a `return` makes the closure a `once fn` as well
@@ -28,7 +28,7 @@ returns_early (r: R) (s: R) (early: Bool): Unit can Print =
         show s
     f ()
 
-make (r: R) = move fn () -> println "show ${r.x}"
+make (r: R) = move fn () -> dbg "show ${r.x}"
 
 // A `once fn` which unwinds drops whatever it captured and did not move
 unwinds (a: R) (b: R): Unit can Print =
@@ -37,7 +37,7 @@ unwinds (a: R) (b: R): Unit can Print =
         fail ()
         take b
     handle call_once f
-    | fail () -> println "failed"
+    | fail () -> dbg "failed"
 
 pass_or_fail (r: R) (bad: Bool): R can Fail, Print =
     if bad then fail ()
@@ -49,9 +49,9 @@ reassigns (n: I32) (bad: Bool): Unit can Print =
     var r = R n
     f = move fn () ->
         r := pass_or_fail r bad
-        println "passed"
+        dbg "passed"
     handle f ()
-    | fail () -> println "failed"
+    | fail () -> dbg "failed"
 
 main () =
     a = R 1
@@ -70,15 +70,15 @@ main () =
     // The body of a `once fn` drops whatever it captured and did not move
     d = R 4
     call_once (move fn () -> show d)
-    println "called once"
+    dbg "called once"
 
     e = R 5
     call_twice (move fn () -> show e)
-    println "called twice"
+    dbg "called twice"
 
     f = R 6
     call_if false (move fn () -> take f)
-    println "not called"
+    dbg "not called"
 
     // A `fn` is given where a `once fn` is expected by wrapping it in one which drops it
     g = R 7
@@ -103,10 +103,10 @@ main () =
     unwinds (R 15) (R 16)
     reassigns 17 true
     reassigns 18 false
-    println "end"
+    dbg "end"
 
 // args: --delete-binary --no-color
-// expected stdout:
+// expected stderr:
 // take 1
 // drop 1
 // show 3

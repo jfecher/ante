@@ -14,7 +14,7 @@ apply_same (f: fn t t -> r) a b = f a b
 
 apply_scale (f: once fn t I32 {Scale t i} => t) (x: t) {Scale t i}: t = f x 3
 
-double_unit (_x: t) {Scale t} {Drop t pure}: t =
+double_unit (_x: t) {Scale t}: t =
     Scale.scale Scale.unit 2
 
 call_with (f: once fn a => Unit) (x: a) = f x

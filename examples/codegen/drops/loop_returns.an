@@ -2,10 +2,10 @@
 // `return`, even what the loop never mentions.
 type S = x: I32
 
-impl drop_s: Drop S Print with
-    drop s = println "drop ${s.x}"
+impl drop_s: Drop S with
+    drop s = dbg "drop ${s.x}"
 
-take (s: S) = println "take ${s.x}"
+take (s: S) = dbg "take ${s.x}"
 
 moves_before_return (s: S) (n: I32): I32 can Print =
     for i in 0 .. 3 do
@@ -71,8 +71,8 @@ closure_captures (s: S) (t: S) (n: I32): I32 can Print =
         t.x
     f ()
 
-// The `Drop` impl of `_x` is a parameter, which the loop must capture to drop `_x`
-generic (_x: t) {Drop t e} (n: I32): I32 can e =
+// `_x` is dropped by its type when the `return` unwinds
+generic (_x: t) (n: I32): I32 =
     for i in 0 .. 3 do
         if i == n then return 1
     0
@@ -113,30 +113,30 @@ in_iterable (n: I32): I32 can Print =
     0
 
 main () =
-    println "${moves_before_return (S 1) 0}"
-    println "${moves_before_return (S 2) 5}"
-    println "${while_return (S 10) (S 11) 1}"
-    println "${while_return (S 12) (S 13) 7}"
-    println "${return_in_condition (S 0)}"
-    println "${return_in_condition (S 7)}"
-    println "${nested (S 20) (S 21) 1}"
-    println "${nested (S 22) (S 23) 7}"
-    println "${condition_drops_unmentioned (S 30)}"
-    println "${temporary_outside 1}"
-    println "${temporary_outside 5}"
-    println "${closure_captures (S 40) (S 41) 1}"
-    println "${closure_captures (S 42) (S 43) 5}"
-    println "${generic (S 50) 1}"
-    println "${generic (S 51) 5}"
-    println "${reassigned 1}"
-    println "${temporary_iterable 1}"
-    println "${temporary_iterable 7}"
-    println "${implicit_closure_captures (S 80) 1}"
-    println "${implicit_closure_captures (S 81) 7}"
-    println "${in_iterable 1}"
+    dbg "${moves_before_return (S 1) 0}"
+    dbg "${moves_before_return (S 2) 5}"
+    dbg "${while_return (S 10) (S 11) 1}"
+    dbg "${while_return (S 12) (S 13) 7}"
+    dbg "${return_in_condition (S 0)}"
+    dbg "${return_in_condition (S 7)}"
+    dbg "${nested (S 20) (S 21) 1}"
+    dbg "${nested (S 22) (S 23) 7}"
+    dbg "${condition_drops_unmentioned (S 30)}"
+    dbg "${temporary_outside 1}"
+    dbg "${temporary_outside 5}"
+    dbg "${closure_captures (S 40) (S 41) 1}"
+    dbg "${closure_captures (S 42) (S 43) 5}"
+    dbg "${generic (S 50) 1}"
+    dbg "${generic (S 51) 5}"
+    dbg "${reassigned 1}"
+    dbg "${temporary_iterable 1}"
+    dbg "${temporary_iterable 7}"
+    dbg "${implicit_closure_captures (S 80) 1}"
+    dbg "${implicit_closure_captures (S 81) 7}"
+    dbg "${in_iterable 1}"
 
 // args: --delete-binary --no-color
-// expected stdout:
+// expected stderr:
 // take 1
 // drop 1
 // 1

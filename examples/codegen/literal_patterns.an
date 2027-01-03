@@ -12,6 +12,8 @@ i8 (x: I8): I32 = match x | -128 -> 1 | -1 -> 2 | _ -> 0
 i16 (x: I16): I32 = match x | -32768 -> 1 | -1 -> 2 | _ -> 0
 i32 (x: I32): I32 = match x | -2147483648 -> 1 | -1 -> 2 | _ -> 0
 i64 (x: I64): I32 = match x | -9223372036854775808 -> 1 | -1 -> 2 | _ -> 0
+bool (x: Bool): I32 = match x | true -> 1 | false -> 2
+only_true (x: Bool): I32 = match x | true -> 1 | _ -> 0
 
 main () =
     chars "#. \nx" |> map classify |> iter println
@@ -33,6 +35,7 @@ main () =
     println (i16 (-32768), i16 (-1), i16 128)
     println (i32 (-2147483648), i32 (-1), i32 32768)
     println (i64 (-9223372036854775808), i64 (-1), i64 2147483648)
+    println (bool true, bool false, only_true true, only_true false)
 
 // args: --delete-binary --no-color
 // expected stdout:
@@ -48,3 +51,4 @@ main () =
 // 1, 2, 0
 // 1, 2, 0
 // 1, 2, 0
+// 1, 2, 1, 0

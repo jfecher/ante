@@ -10,7 +10,7 @@ outer (x: a) (y: a) = wrap (x, y)
 
 compose f g = move fn x -> f (g x)
 
-twice (f: fn a [env] -> a) (x: a) {Drop env pure}: a = f (f x)
+twice (f: fn a [env] -> a) (x: a): a = f (f x)
 
 id (x: a): a = x
 

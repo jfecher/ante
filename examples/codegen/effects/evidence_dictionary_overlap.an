@@ -19,7 +19,7 @@ main () =
         println x
         resume ()
 
-impl drop_pair: Drop Pair pure with
+impl drop_pair: Drop Pair with
     drop _ = ()
 
 // args: --delete-binary --no-color

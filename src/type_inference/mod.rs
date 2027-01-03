@@ -55,8 +55,9 @@ pub mod fresh_expr;
 pub mod generics;
 pub mod get_type;
 mod implicits;
+mod inferred_implicits;
 pub mod kinds;
-mod moved_captures;
+mod ownership;
 pub mod patterns;
 mod places;
 mod recursive_types;
@@ -65,7 +66,6 @@ mod search;
 pub(crate) mod type_body;
 mod type_definitions;
 pub mod types;
-mod value_impls;
 
 /// The Prelude's private dereference, which the compiler calls where it knows a read is safe
 const TRUSTED_DEREF: &str = "trusted_deref";
@@ -104,23 +104,36 @@ pub fn type_check_impl(context: &TypeCheckSCC, compiler: &DbHandle) -> Arc<TypeC
 
         // Need to resolve any remaining implicits before the borrowing pass runs
         checker.pop_implicits_scope();
+        checker.discharge_pending_effects();
         (depth, checker.suspend_item())
     });
 
-    checker.default_unknown_types(inferred.iter().map(|(_, (_, maps))| maps));
-    let items = mapvec(context.0.iter().zip(inferred), |(item_id, (depth, suspended))| {
-        checker.resume_item(*item_id, suspended);
-        checker.resolve_value_impls();
+    let mut items: Vec<_> =
+        context.0.iter().zip(inferred).map(|(id, (depth, item))| (*id, depth, Some(item))).collect();
+    // A type which only an implicit of a signature decides is a generic of it, so it has no default
+    while checker.in_any_item(&mut items, |checker| checker.assume_parked_implicits()) {}
+    checker.default_unknown_types(items.iter().filter_map(|(_, _, item)| item.as_ref()).map(|(_, maps)| maps));
+    checker.add_parameters(&mut items, |checker| checker.assume_parked_implicits());
+    checker.in_each_item(&mut items, |checker, depth| {
+        checker.report_parked_implicits();
         checker.check_impl_parameters_are_copy();
-        let item = &checker.item_contexts[item_id].0;
-        if let TopLevelItemKind::Definition(definition) = &item.kind {
-            checker.check_borrows(definition, depth);
-        }
-        checker.create_entry_point(*item_id);
-        (*item_id, checker.finish_item())
+        checker.check_ownership(depth);
+    });
+    // Every item agrees on what is `Copy` before any of them decides what to drop
+    checker.add_parameters(&mut items, |checker| checker.assume_copies());
+    checker.in_each_item(&mut items, |checker, _| checker.settle_ownership());
+    // What a lambda captures includes what its drops refer to, so its environment is decided last
+    checker.in_each_item(&mut items, |checker, _| checker.decide_environments());
+    let items = mapvec(items, |(item_id, depth, suspended)| {
+        checker.resume_item(item_id, suspended.expect("each item is suspended between steps"));
+        checker.resolve_foreign_dependents();
+        checker.check_references(depth);
+        checker.create_entry_point(item_id);
+        checker.decide_environments();
+        checker.settle_parked_implicits();
+        (item_id, checker.finish_item())
     });
 
-    // Drops in a later item of the SCC may add effects to an earlier item's rows
     checker.default_deferred_effects_to_pure();
     checker.check_handled_effects_are_performed();
     checker.default_once_variables();
@@ -131,6 +144,9 @@ pub fn type_check_impl(context: &TypeCheckSCC, compiler: &DbHandle) -> Arc<TypeC
     incremental::exit_query();
     Arc::new(checker.finish(items))
 }
+
+/// An item of the SCC being checked, which is `None` only while it is the current item
+type SuspendedItem = (TopLevelId, places::ScopeDepth, Option<(ItemState, TypeMaps)>);
 
 /// The result of [TypeChecker::once_coercion] coercing a function to a `once fn`
 enum OnceCoercion {
@@ -219,12 +235,8 @@ struct TypeChecker<'local, 'inner> {
     /// while type checking, this should always be non-empty.
     current_item: Option<TopLevelId>,
 
-    /// The function a return at the point being checked returns from
-    current_function: Option<CurrentFunction>,
-
-    /// The innermost loop condition or body being checked, unless the function a return returns
-    /// from is within it
-    loop_part: Option<ExprId>,
+    /// The type a return at the point being checked returns, if it is within a function
+    current_return_type: Option<Type>,
 
     /// The effect row of the function whose body is currently being checked.
     current_effect_row: Type,
@@ -276,34 +288,39 @@ struct TypeChecker<'local, 'inner> {
     /// The Prelude's pair type, resolved the first time a closure captures more than one value
     pair_type: OnceCell<TopLevelName>,
 
-    /// Open effect rows. These are only defaulted to pure once every item in the SCC is borrow
-    /// checked since a drop may still add effects to them.
-    deferred_effect_defaults: Vec<TypeVariableId>,
+    /// Open effect rows, which are defaulted to pure once every item in the SCC is checked
+    deferred_effect_defaults: FxHashSet<TypeVariableId>,
 
     /// The effect row of each `handle` body in the SCC, the effect the handle handles, and its
     /// item and first case. A body that cannot perform the effect is warned about once these rows
     /// can no longer grow.
     handled_effects: Vec<(Type, Type, TopLevelId, PathId)>,
 
-    /// Each loop condition and body has its effect row left open so that it can include the effects
-    /// of its drops. These are the row variables used for that. See [Self::discharge_effects].
-    loop_row_ends: FxHashSet<TypeVariableId>,
+    /// Each implicit the searches in progress would make a parameter, if they may add any
+    assumptions: Option<Vec<inferred_implicits::Assumption>>,
+
+    /// Each reference to an item of the SCC, along with the item it is in
+    sibling_references: Vec<(TopLevelId, PathId, TopLevelName)>,
+
+    /// Each unknown type the searches in progress may not bind, as if it were a generic
+    fixed_variables: Vec<TypeVariableId>,
+
+    /// How many implicit parameters each function of the SCC has been given beyond those written
+    inferred_parameters: FxHashMap<TopLevelName, usize>,
 
     /// The effect row of each handle whose body or branches are being inferred. Its resume
     /// performs this row, which is only known once they are all inferred.
     open_handle_rows: Vec<Type>,
 
-    /// Environment variables for the body and each branch of every `handle`. These are only decided
-    /// once the `handle` is borrow checked.
-    handle_environments: FxHashSet<TypeVariableId>,
+    /// The environment of each lambda in the SCC which hasn't decided it yet
+    undecided_environments: FxHashSet<TypeVariableId>,
+
+    /// The unification which bound each undecided environment before its lambda could decide it
+    environment_binding_sites: FxHashMap<TypeVariableId, EnvironmentBindingSite>,
 
     /// Variables for each function type's [FunctionType::once]. Any the borrow checker leaves
     /// unbound are functions that may be called any number of times.
     once_variables: Vec<TypeVariableId>,
-
-    /// False while the borrow walk type checks the drops it inserts. These are never copied or
-    /// dropped themselves so we don't need to search for their impls. See [value_impls].
-    requests_value_impls: bool,
 
     /// The kind of each type variable that isn't a plain type. A variable gets its kind either when
     /// it is created (see [Self::next_variable]) or when the type it was converted with enters the
@@ -313,11 +330,6 @@ struct TypeChecker<'local, 'inner> {
     /// Cache of whether the first parameter of each trait searched for is a type. See
     /// [Self::subject_is_rigid_type]
     type_subject_traits: FxHashMap<TopLevelName, bool>,
-
-    /// Maps each open effect row that reached the boundary of a function with a closed row to that
-    /// closed row. Anything the open row is later bound to must fit within the closed row, which we
-    /// check when binding it. See [Self::check_effect_bound].
-    effect_bounds: FxHashMap<TypeVariableId, Type>,
 
     /// The top-level main function, its effects, and its pattern, if the SCC defines a valid one
     main: Option<(TopLevelName, Type, PatternId)>,
@@ -351,18 +363,55 @@ struct TypeChecker<'local, 'inner> {
 /// once each item in the SCC is checked, is kept in the [TypeChecker] keyed by item instead.
 #[derive(Default)]
 struct ItemState {
-    /// Tracks ExprIds for which `check_lambda` was called due to an implicit parameter coercion
-    /// wrapper. For these, `check_for_closure` is deferred until after `pop_implicits_scope` of
-    /// the enclosing lambda resolves the delayed implicits that fill in the wrapper's free vars.
-    coercion_wrapper_exprs: FxHashSet<ExprId>,
-
     /// Keep track of which variable pattern aliases alias to catch double or partial
     /// moves when both an alias and the original name are moved.
     binding_places: FxHashMap<NameId, places::Place>,
 
-    /// For each value the borrow walk may copy or drop, the implicits we search with and the impl
-    /// we found. See [value_impls].
-    value_impls: value_impls::ValueImplTable,
+    /// The place of a binding, with a place another alternative binds the same name to
+    binding_alternates: Vec<(places::Place, places::Place)>,
+
+    /// The local implicits visible at the end of each scope, by [implicits::ScopeId]
+    scopes: Vec<Rc<[NameId]>>,
+    last_scope: Option<Rc<[NameId]>>,
+
+    /// The scope the borrow walk is in while it walks each of these expressions
+    expr_scopes: FxHashMap<ExprId, implicits::ScopeId>,
+
+    /// What the ownership walk left to be settled
+    decisions: Option<ownership::Decisions>,
+
+    /// Each implicit parameter added to the function beyond those written
+    inferred_implicits: Vec<NameId>,
+
+    /// Each implicit that was not found, to retry as a parameter of the function
+    parked_implicits: Vec<implicits::Dependent>,
+
+    /// Each call to a function of the SCC whose signature is inferred
+    sibling_calls: Vec<inferred_implicits::SiblingCall>,
+
+    /// Each `once fn` called through a reference, to report unless its type turns out to be `Copy`
+    once_reference_calls: Vec<(Type, Vec<NameId>, Location)>,
+
+    /// Each expression named for its drop, should it turn out to need one, and the reverse
+    possible_temporaries: FxHashMap<ExprId, NameId>,
+    possible_temporary_names: FxHashSet<NameId>,
+
+    /// The drops inserted into each lambda, which captures what they refer to
+    lambda_drops: FxHashMap<ExprId, Vec<ExprId>>,
+
+    /// Dictionaries waiting on the environment of a lambda in another item of the SCC
+    foreign_dependents: Vec<(implicits::DelayedImplicit, Vec<NameId>)>,
+
+    /// Each lambda in the item in the order checked, undecided from `environments_decided` on
+    pending_closures: Vec<implicits::PendingClosure>,
+    environments_decided: usize,
+
+    /// The index in `pending_closures` of each lambda, and of each environment that was unbound
+    pending_closure_indices: FxHashMap<ExprId, usize>,
+    pending_environments: FxHashMap<TypeVariableId, usize>,
+
+    /// Each undecided closure we're currently checking is `Copy`
+    copy_queries_in_progress: FxHashSet<ExprId>,
 
     /// Failed implicit searches by destination
     failed_implicit_searches: FxHashMap<ExprId, implicits::ImplicitError>,
@@ -390,10 +439,6 @@ struct ItemState {
     /// The body and each branch of every `handle` in the item
     handle_lambdas: FxHashSet<ExprId>,
 
-    /// The locals each loop condition or body containing a return captures so that the return can
-    /// drop them
-    loop_return_captures: FxHashMap<ExprId, Vec<NameId>>,
-
     /// Maps the body of each handle in the item to the variable for the places its resumes may not
     /// outlive, and to the effects the handle expression itself performs. The borrow checker binds
     /// the variable.
@@ -402,22 +447,23 @@ struct ItemState {
     /// Maps the body of each handle in the item whose resume is a value to its branches
     resume_value_handles: FxHashMap<ExprId, Vec<ExprId>>,
 
+    /// Maps each wildcard a `match` binds to the last binding of each case binding it
+    wildcard_bindings: FxHashMap<NameId, Vec<ExprId>>,
+
     /// What each generic of the item is instantiated to at each use of the item within its own
     /// body. Only the places differ from the item's own generics, so the borrow checker reads
     /// these while Mir treats such a use as sharing the item's generics.
     place_instantiations: FxHashMap<PathId, Vec<Type>>,
 }
 
-/// The function a return returns from
-#[derive(Clone)]
-struct CurrentFunction {
-    /// Used to type check return statements
-    return_type: Type,
-
-    lambda: ExprId,
-
-    /// The name the function is defined with if it may refer to itself
-    self_name: Option<NameId>,
+/// A unification of `actual` with `expected` which bound a lambda's undecided environment
+struct EnvironmentBindingSite {
+    actual: Type,
+    expected: Type,
+    kind: TypeErrorKind,
+    location: Location,
+    /// True if these are functions whose effects differ, an error unless their environments do too
+    effects_differ: bool,
 }
 
 /// An impl of a trait whose constructor is being checked. Each of the impl's methods takes a
@@ -427,9 +473,11 @@ struct ImplState {
     /// The lambda of each of the impl's methods, see [TypeChecker::check_impl_method]
     methods: FxHashSet<ExprId>,
 
-    /// The `Copy` impl requested for each of the impl's parameters which aren't trivially `Copy`.
-    /// See [TypeChecker::check_impl_parameters_are_copy].
+    /// The impl's parameters to check with [TypeChecker::check_impl_parameters_are_copy]
     copy_parameters: Vec<PatternId>,
+
+    /// The scope whose implicits may copy them
+    copy_scope: Option<implicits::ScopeId>,
 }
 
 impl TraitDefinition {
@@ -477,14 +525,17 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             item_types: Default::default(),
             declared_types: Default::default(),
             current_item: None,
-            current_function: None,
-            loop_part: None,
+            current_return_type: None,
             current_effect_row: Type::pure(),
             deferred_effects: Vec::new(),
             item_contexts,
             id_contexts,
             implicits: Vec::new(),
             scope_depth: 0,
+            assumptions: None,
+            inferred_parameters: Default::default(),
+            fixed_variables: Vec::new(),
+            sibling_references: Vec::new(),
             item: ItemState::default(),
             current_impl: None,
             pending_dictionary_coercions: Default::default(),
@@ -493,17 +544,15 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             copy_trait: None,
             drop_trait: None,
             pair_type: Default::default(),
-            deferred_effect_defaults: Vec::new(),
+            deferred_effect_defaults: FxHashSet::default(),
             handled_effects: Vec::new(),
             once_variables: Vec::new(),
-            handle_environments: Default::default(),
-            loop_row_ends: Default::default(),
+            undecided_environments: Default::default(),
+            environment_binding_sites: Default::default(),
             open_handle_rows: Vec::new(),
-            effect_bounds: Default::default(),
             main: None,
             variable_kinds: Default::default(),
             type_subject_traits: Default::default(),
-            requests_value_impls: true,
             mutate_name: prelude_type_name(compiler, "Mutate"),
             extract_name: prelude_type_name(compiler, "Extract"),
             insert_name: prelude_type_name(compiler, "Insert"),
@@ -587,12 +636,23 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     }
 
     /// The parameters of the current item if it is an `impl`, see [cst::Definition::impl_parameters]
-    fn current_impl_parameters(&self) -> &'local [cst::Parameter] {
-        let item = self.current_item.expect("TypeChecker: Expected current_item to be set");
-        let (item, context, _) = &self.item_contexts[&item];
-        match &item.kind {
-            TopLevelItemKind::Definition(definition) => definition.impl_parameters(context.as_ref()),
-            _ => &[],
+    fn current_impl_parameters(&self) -> &[cst::Parameter] {
+        match self.current_definition() {
+            Some(definition) => definition.impl_parameters(self.current_extended_context()),
+            None => &[],
+        }
+    }
+
+    /// The constructor of the current item if it is an `impl`
+    fn current_impl_constructor(&self) -> Option<ExprId> {
+        self.current_definition().map(|definition| definition.impl_constructor(self.current_extended_context()))
+    }
+
+    /// The current item if it is a definition
+    fn current_definition(&self) -> Option<&'local cst::Definition> {
+        match &self.item_contexts[&self.current_item?].0.kind {
+            TopLevelItemKind::Definition(definition) => Some(definition),
+            _ => None,
         }
     }
 
@@ -707,7 +767,9 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     }
 
     fn finish(mut self, items: Vec<(TopLevelId, TypeMaps)>) -> TypeCheckSCCResult {
+        self.name_inferred_generics();
         let mut generalized = self.generalize_all();
+        self.instantiate_sibling_references(&generalized);
         let items = items
             .into_iter()
             .map(|(id, maps)| {
@@ -720,6 +782,30 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             .collect();
 
         TypeCheckSCCResult { items, bindings: Shared::new(self.bindings) }
+    }
+
+    /// The first top-level name an item defines
+    fn own_name(&self, item: TopLevelId) -> Option<TopLevelName> {
+        let name = *self.item_contexts[&item].2.top_level_names.first()?;
+        Some(TopLevelName::new(item, name))
+    }
+
+    /// Name the generics of each item of the SCC referred to where they aren't the referrer's own
+    fn instantiate_sibling_references(&mut self, generalized: &FxHashMap<TopLevelId, FxHashMap<NameId, Type>>) {
+        let generics = |name: &TopLevelName| match generalized.get(&name.top_level_item)?.get(&name.local_name_id)? {
+            Type::Forall(generics, _) => Some(generics.iter().copied().collect::<Vec<_>>()),
+            _ => None,
+        };
+        for (item, path, target) in std::mem::take(&mut self.sibling_references) {
+            let own = self.own_name(item);
+            let Some(target_generics) = generics(&target).filter(|_| !self.declared_types.contains_key(&target)) else {
+                continue;
+            };
+            if own.and_then(|own| generics(&own)).as_ref() != Some(&target_generics) {
+                let bindings = mapvec(&target_generics, |generic| generic.as_type());
+                self.id_contexts.get_mut(&item).unwrap().insert_instantiation(path, bindings);
+            }
+        }
     }
 
     /// Check if the integer fits in the given kind, error if not
@@ -785,24 +871,31 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 }
             });
         }
-        let mut generalized = FxHashSet::default();
-        for typ in self.item_types.values() {
-            generalized.extend(typ.free_unification_vars(&self.bindings));
-        }
+        let generalized = self.generalized_variables();
 
         // Similarly, if a function type's environment is still unknown then no closure of that type
         // was ever made, so any value of it is a plain function
         for id in environments {
-            if !generalized.contains(&id) && !self.handle_environments.contains(&id) {
+            if !generalized.contains(&id) && !self.undecided_environments.contains(&id) {
                 self.bindings.insert(id, Type::NO_CLOSURE_ENV);
             }
         }
 
         for id in held {
-            if !generalized.contains(&id) && self.has_kind(id, &kinds::Kind::Type) {
+            let undecided = self.undecided_environments.contains(&id);
+            if !generalized.contains(&id) && !undecided && self.has_kind(id, &kinds::Kind::Type) {
                 self.bindings.insert(id, Type::UNIT);
             }
         }
+    }
+
+    /// Each variable the signatures of the SCC leave unbound
+    fn generalized_variables(&self) -> FxHashSet<TypeVariableId> {
+        let mut generalized = FxHashSet::default();
+        for typ in self.item_types.values() {
+            generalized.extend(typ.free_unification_vars(&self.bindings));
+        }
+        generalized
     }
 
     /// Make `item_id` the current item
@@ -821,6 +914,27 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     fn suspend_item(&mut self) -> (ItemState, TypeMaps) {
         self.current_item = None;
         (std::mem::take(&mut self.item), self.take_type_maps())
+    }
+
+    /// Run `f` with each item of the SCC resumed in turn
+    fn in_each_item(&mut self, items: &mut [SuspendedItem], mut f: impl FnMut(&mut Self, places::ScopeDepth)) {
+        for (item_id, depth, suspended) in items {
+            self.resume_item(*item_id, suspended.take().expect("each item is suspended between steps"));
+            f(self, *depth);
+            *suspended = Some(self.suspend_item());
+        }
+    }
+
+    /// Run `add` in each item until none gains a parameter, passing each one added at every call to its item
+    fn add_parameters(&mut self, items: &mut [SuspendedItem], mut add: impl FnMut(&mut Self) -> bool) {
+        while self.in_any_item(items, |checker| add(checker) | checker.pass_inferred_implicits()) {}
+    }
+
+    /// Run `f` with each item of the SCC resumed in turn. True if it was for any of them.
+    fn in_any_item(&mut self, items: &mut [SuspendedItem], mut f: impl FnMut(&mut Self) -> bool) -> bool {
+        let mut any = false;
+        self.in_each_item(items, |this, _| any |= f(this));
+        any
     }
 
     /// Continue an item paused by [Self::suspend_item]
@@ -858,13 +972,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
     fn next_type_variable(&self) -> Type {
         Type::Variable(self.next_type_variable_id())
-    }
-
-    /// Create a fresh environment variable for the body or a branch of a `handle`
-    fn next_handle_environment(&mut self) -> Type {
-        let id = self.next_type_variable_id();
-        self.handle_environments.insert(id);
-        Type::Variable(id)
     }
 
     /// Create a fresh [FunctionType::once] variable for the borrow checker to decide later
@@ -1001,11 +1108,47 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// TODO: Rename. This is actually a subtyping relation of `actual <: expected`
     fn unify(&mut self, actual: &Type, expected: &Type, kind: TypeErrorKind, locator: impl Locateable) -> bool {
         if let Ok(new_bindings) = self.try_unify(actual, expected) {
+            if !self.undecided_environments.is_empty() {
+                self.record_environment_bindings(&new_bindings, actual, expected, &kind, &locator);
+            }
             self.bindings.extend(new_bindings);
             true
         } else {
             self.report_type_error(actual, expected, kind, locator);
             false
+        }
+    }
+
+    /// Remember this unification as the one to report if it binds an environment wrongly
+    fn record_environment_bindings(
+        &mut self, new_bindings: &TypeBindings, actual: &Type, expected: &Type, kind: &TypeErrorKind,
+        locator: &impl Locateable,
+    ) {
+        for id in new_bindings.keys() {
+            if self.is_undecided_environment(*id) && !self.environment_binding_sites.contains_key(id) {
+                let (actual, expected, kind) = (actual.clone(), expected.clone(), kind.clone());
+                let location = locator.locate(self);
+                let site = EnvironmentBindingSite { actual, expected, kind, location, effects_differ: false };
+                self.environment_binding_sites.insert(*id, site);
+            }
+        }
+    }
+
+    /// True if `id` is the environment of a lambda which hasn't decided it yet
+    pub(super) fn is_undecided_environment(&self, id: TypeVariableId) -> bool {
+        self.undecided_environments.contains(&id)
+    }
+
+    /// True if these bindings would decide the environment of a lambda which hasn't decided it yet
+    pub(super) fn binds_undecided_environment(&self, bindings: &TypeBindings) -> bool {
+        !self.undecided_environments.is_empty() && bindings.keys().any(|id| self.is_undecided_environment(*id))
+    }
+
+    /// The undecided environment of a lambda that `typ` is, if it is one
+    fn undecided_environment(&self, typ: &Type) -> Option<TypeVariableId> {
+        match self.follow_type(typ) {
+            Type::Variable(id) if self.is_undecided_environment(*id) => Some(*id),
+            _ => None,
         }
     }
 
@@ -1054,11 +1197,27 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         self.compiler.accumulate(Diagnostic::FunctionTypeError { part, actual, expected, kind, location });
     }
 
-    /// Unifies the environment a function captures with the one expected of it
-    fn unify_environment(&mut self, actual: &Type, expected: &Type, function: ExprId) {
-        match self.try_unify(actual, expected) {
-            Ok(bindings) => self.bindings.extend(bindings),
-            Err(()) => {
+    /// Unifies a function's environment with the one expected, reporting a mismatch at `site`
+    fn unify_environment(
+        &mut self, actual: &Type, expected: &Type, function: ExprId,
+        site: Option<(TypeVariableId, EnvironmentBindingSite)>,
+    ) {
+        match (self.try_unify(actual, expected), site) {
+            (Ok(bindings), site) => {
+                self.bindings.extend(bindings);
+                if let Some((_, site)) = site.filter(|(_, site)| site.effects_differ)
+                    && let Some((actual, expected)) = self.function_row_candidates(&site.actual, &site.expected)
+                {
+                    let (actual, expected) = (actual.effects.clone(), expected.effects.clone());
+                    self.report_function_part(FunctionPart::Effects, &actual, &expected, site.kind, site.location);
+                }
+            },
+            (Err(()), Some((id, site))) => {
+                // Show the function with the environment it has rather than the one expected of it
+                self.bindings.insert(id, actual.clone());
+                self.report_type_error(&site.actual, &site.expected, site.kind, site.location);
+            },
+            (Err(()), None) => {
                 let kind = TypeErrorKind::General;
                 self.report_function_part(FunctionPart::Environment, actual, expected, kind, function);
             },
@@ -1087,14 +1246,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             }
         }
         for target in targets {
-            // Nor does copying or dropping a function depend on which effects calling it performs
-            let function = self.copied_or_dropped_function(&target);
-            let kept = function.map_or(Vec::new(), |function| self.unbound_effect_variables(&function));
-            for id in self.unbound_effect_variables(&target) {
-                if !kept.contains(&id) && !open_rows.contains(&id) && !self.loop_row_ends.contains(&id) {
-                    self.try_default_effect_to_pure(id, location.clone());
-                }
-            }
+            self.close_implicit_rows(&target, &open_rows, location.clone());
         }
 
         // The same goes for implicits given explicitly, although only the rows left open by matching
@@ -1111,10 +1263,16 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         self.propagate_effects(effects_var, locator);
     }
 
-    /// If `target` is `Copy f` or `Drop f e` for a function type `f`, return `f`
-    fn copied_or_dropped_function(&mut self, target: &Type) -> Option<Type> {
-        let (_, subject) = self.copy_or_drop_subject(target)?;
-        matches!(self.follow_type(&subject), Type::Function(_)).then_some(subject)
+    /// Close each effect row the impl found for `target` left open, besides those in `open_rows`
+    fn close_implicit_rows(&mut self, target: &Type, open_rows: &[TypeVariableId], location: Location) {
+        // Copying or dropping a value doesn't depend on which effects the functions in it perform
+        let subject = self.copy_or_drop_subject(target).map(|(_, subject)| subject);
+        let kept = subject.map_or(Vec::new(), |subject| self.unbound_effect_variables(&subject));
+        for id in self.unbound_effect_variables(target) {
+            if !kept.contains(&id) && !open_rows.contains(&id) {
+                self.try_default_effect_to_pure(id, location.clone());
+            }
+        }
     }
 
     /// Adds `effects` to the ambient row, deferring what only the function's boundary can decide
@@ -1145,13 +1303,14 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// omitted is left out unless the two types would otherwise print the same, in which case
     /// rigid elided generics are numbered to tell them apart.
     fn type_pair_to_error_strings(&self, actual: &Type, expected: &Type) -> (String, String) {
+        let (actual, expected) = (&self.with_apparent_environments(actual), &self.with_apparent_environments(expected));
         let to_string = |typ: &Type, omit: bool| {
             let printer = typ
                 .display_with_literal_vars(
                     &self.bindings,
                     &self.integer_literal_vars,
                     &self.float_literal_vars,
-                    self.current_context(),
+                    self.current_extended_context(),
                     self.compiler,
                 )
                 .hiding_environments();
@@ -1221,9 +1380,7 @@ fn strip_environments(typ: &Type) -> Type {
     match typ {
         Type::Function(function) => Type::Function(Shared::new(FunctionType {
             once: function.once.clone(),
-            parameters: mapvec(&function.parameters, |param| {
-                ParameterType::new(strip_environments(&param.typ), param.is_implicit)
-            }),
+            parameters: mapvec(&function.parameters, |param| param.with_type(strip_environments(&param.typ))),
             environment: Type::NO_CLOSURE_ENV,
             return_type: strip_environments(&function.return_type),
             effects: function.effects.clone(),
@@ -1292,9 +1449,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 match self.implicit_parameter_coercion(actual_fn.clone(), expected_fn.clone(), expr, call_expr) {
                     Some(implicits::CoercionKind::Wrapper(new_expr)) => {
                         self.current_extended_context_mut().insert_expr(expr, new_expr);
-                        if call_expr.is_none() {
-                            self.item.coercion_wrapper_exprs.insert(expr);
-                        }
                         CoercionOutcome::ReplacedExpr
                     },
                     Some(implicits::CoercionKind::DirectCallInsertion) => CoercionOutcome::InPlaceCall,
@@ -1444,7 +1598,11 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let actual_fn = actual_fn.clone();
 
         let location = expr.locate(self);
-        if self.type_is_copy(actual, location.clone()) {
+        // A closure of this item only knows if it is a `once fn` or `Copy` once it is borrow checked
+        let undecided = self.pending_closure_of(&actual_fn.environment).is_some_and(|closure| {
+            closure.captures_undecided() || matches!(self.follow_type(&actual_fn.once), Type::Variable(_))
+        });
+        if !undecided && self.type_is_copy(actual, location.clone()) {
             let retyped = FunctionType { once: Type::ONCE, ..(*actual_fn).clone() };
             return OnceCoercion::Retyped(Type::Function(Shared::new(retyped)));
         }
@@ -1470,6 +1628,15 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         OnceCoercion::Wrapped
     }
 
+    /// Report each `once fn` called through a reference whose type didn't turn out to be `Copy`
+    pub(super) fn settle_once_fns(&mut self) {
+        for (function, implicits_in_scope, location) in std::mem::take(&mut self.item.once_reference_calls) {
+            if !self.type_is_copy_in(&function, location.clone(), &implicits_in_scope) {
+                self.report_unowned_once_call(crate::diagnostics::UnownedHolder::Reference, location);
+            }
+        }
+    }
+
     /// Coerce a function value to a wider effect row, recording it for the Mir builder to wrap in a
     /// closure of the expected type. That closure captures the value, so the expected environment
     /// is bound to `actual` itself. Returns false if no coercion applies and the caller should unify.
@@ -1486,13 +1653,18 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
         // Without an environment to infer (e.g. a bare `fn` annotation) we can't introduce a
         // closure, so the rows need to match slot for slot. See [Self::row_unify].
-        if !already_coerced && !matches!(self.follow_type(&expected_fn.environment), Type::Variable(_)) {
+        let inferable = matches!(self.follow_type(&expected_fn.environment), Type::Variable(_))
+            && self.pending_closure_of(&expected_fn.environment).is_none();
+        if !already_coerced && !inferable {
             let mut bindings = TypeBindings::default();
             if self.row_unify(&actual_fn.effects, &expected_fn.effects, &mut bindings).is_ok() {
                 self.bindings.extend(bindings);
                 return false;
             }
-            if !self.unify(actual, expected, kind, expr) {
+            let environments = [&actual_fn.environment, &expected_fn.environment];
+            let undecided = environments.into_iter().filter_map(|environment| self.undecided_environment(environment));
+            let undecided = undecided.collect::<Vec<_>>();
+            if !self.unify(actual, expected, kind.clone(), expr) {
                 return true;
             }
             // `unify` found actual within expected, the reverse too means the same effects in other slots
@@ -1504,6 +1676,11 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 // resolves to
                 self.bindings.extend(bindings);
                 self.current_extended_context_mut().insert_function_coercion(expr, expected.clone());
+            } else if let Some(id) = undecided.into_iter().find(|id| self.bindings.contains_key(id))
+                && let Some(site) = self.environment_binding_sites.get_mut(&id)
+            {
+                // If the environments turn out to differ as well, that is the error to report
+                site.effects_differ = true;
             } else {
                 self.report_function_part(FunctionPart::Effects, &actual_fn.effects, &expected_fn.effects, kind, expr);
             }
@@ -1629,6 +1806,11 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             return true;
         }
         let location = callee.locate(self);
+        if self.holds_undecided_captures(function) {
+            let implicits_in_scope = self.collect_implicits_in_scope();
+            self.item.once_reference_calls.push((function.clone(), implicits_in_scope, location));
+            return false;
+        }
         if self.type_is_copy(function, location.clone()) {
             return false;
         }
@@ -1643,8 +1825,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         *self.follow_type(&function.once) == Type::ONCE
     }
 
-    /// Report an error for calling a non-`Copy` `once fn` held by `holder` since it cannot be moved
-    /// out of it
+    /// Report a call of a non-`Copy` `once fn` held by `holder`, which it can't be moved out of
     pub(super) fn report_unowned_once_call(
         &mut self, holder: crate::diagnostics::UnownedHolder, location: crate::diagnostics::Location,
     ) {
@@ -1725,7 +1906,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let original_expr = self.current_extended_context()[expr].clone();
         let rhs = self.push_expr(original_expr, element_type, location);
         self.copy_expr_metadata(expr, rhs);
-        self.request_temporary_impls(rhs, false);
         cst::Expr::Reference(cst::Reference { kind, rhs, implicit: false })
     }
 
@@ -1748,16 +1928,34 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// Copy everything recorded about the expression `from` onto `to`, which it was moved to
     fn copy_expr_metadata(&mut self, from: ExprId, to: ExprId) {
         self.current_extended_context_mut().copy_expr_metadata(from, to);
-        self.copy_value_impls(value_impls::OwnedRoot::Value(from), value_impls::OwnedRoot::Value(to));
         let item = self.current_item.expect("expressions are within an item");
         if let Some(pending) = self.pending_dictionary_coercions.get(&(item, from)).cloned() {
             self.pending_dictionary_coercions.insert((item, to), pending);
         }
     }
 
+    /// Returns `typ` with each undecided lambda that captures nothing so far as a plain function
+    fn with_apparent_environments(&self, typ: &Type) -> Type {
+        if self.item.environments_decided == self.item.pending_closures.len() {
+            return typ.clone();
+        }
+        let mut apparent = TypeBindings::default();
+        typ.for_each_subterm(&self.bindings, &mut |typ, bindings| {
+            if let Type::Function(function) = typ
+                && let Type::Variable(id) = function.environment.follow(bindings)
+                && let Some(closure) = self.pending_closure_of(&function.environment)
+                && self.lambda_free_vars(closure.lambda, closure.self_name).free_vars.is_empty()
+            {
+                apparent.insert(*id, Type::NO_CLOSURE_ENV);
+            }
+        });
+        if apparent.is_empty() { typ.clone() } else { typ.follow_all_two(&self.bindings, &apparent) }
+    }
+
     /// Convert a type to a string for an error message, omitting any optional arguments which are unknown
     pub(crate) fn type_to_string(&self, typ: &Type) -> String {
-        typ.display(&self.bindings, self.current_context(), self.compiler)
+        let typ = &self.with_apparent_environments(typ);
+        typ.display(&self.bindings, self.current_extended_context(), self.compiler)
             .hiding_environments()
             .omitting_unknown_args()
             .hiding_unknown_effects()
@@ -2019,6 +2217,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         if binding == Type::Variable(id) {
             // Already equal, don't recursively bind self to self
             Ok(())
+        } else if let Some(result) = self.try_bind_around_fixed(id, &binding, new_bindings) {
+            result
         } else if self.occurs(&binding, id, new_bindings) {
             // Recursive type error
             Err(())
@@ -2028,10 +2228,38 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             self.try_bind_integer_or_float_type_variable(false, id, binding, new_bindings)
         } else if self.value_type_vars.contains(&id) {
             self.try_bind_value_type_variable(id, binding, new_bindings)
+        } else if let Type::Variable(other) = &binding
+            && self.is_undecided_environment(id)
+            && !self.is_undecided_environment(*other)
+        {
+            // Bind the other variable to the undecided environment so the environment stays unbound
+            new_bindings.insert(*other, Type::Variable(id));
+            Ok(())
         } else {
             new_bindings.insert(id, binding);
             Ok(())
         }
+    }
+
+    /// Bind `id` to `binding` if either is a fixed variable, which only an unknown type can be bound to
+    fn try_bind_around_fixed(
+        &self, id: TypeVariableId, binding: &Type, new_bindings: &mut TypeBindings,
+    ) -> Option<Result<(), ()>> {
+        if self.fixed_variables.is_empty() {
+            return None;
+        }
+        let is_literal = |id| self.is_integer_type_variable(id) || self.is_float_type_variable(id);
+        let (variable, fixed) = match binding {
+            Type::Variable(other) if self.is_fixed(id) && !self.is_fixed(*other) => (*other, id),
+            _ if self.is_fixed(id) => return Some(Err(())),
+            Type::Variable(other) if self.is_fixed(*other) => (id, *other),
+            _ => return None,
+        };
+        if is_literal(variable) {
+            return Some(Err(()));
+        }
+        new_bindings.insert(variable, Type::Variable(fixed));
+        Some(Ok(()))
     }
 
     /// Bind a variable that was auto-ref'd as a value. Binding to a reference type is
@@ -2389,15 +2617,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         // than on main after the inferred type is closed.
         let is_function = self.unify(typ, &expected, TypeErrorKind::MainFn, pattern);
 
-        // A drop may still add an effect of IO to the row of main once it is borrow checked, so
-        // each open end of the row is bounded by IO rather than closed here
         let io = self.get_io_effects();
         let effects_allowed = self.try_unify(&main_effects, &io).is_ok();
         if effects_allowed {
             for end in self.collect_effects(&main_effects, &TypeBindings::default()) {
                 if let Type::Variable(end) = end {
-                    self.effect_bounds.insert(end, io.clone());
-                    self.deferred_effect_defaults.push(end);
+                    self.deferred_effect_defaults.insert(end);
                 }
             }
         } else {
@@ -2415,7 +2640,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// entry point which calls main via this expression.
     ///
     /// This is done once main is borrow checked since passing it to run_main needs to know each
-    /// effect it has, including those of its drops.
+    /// effect it has.
     fn create_entry_point(&mut self, item: TopLevelId) {
         let Some((main, effects, pattern)) = self.main.take_if(|(main, ..)| main.top_level_item == item) else {
             return;
@@ -2423,8 +2648,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         for end in self.collect_effects(&effects, &TypeBindings::default()) {
             self.bind_if_unbound(&end, Type::pure());
         }
-        // Nothing borrow checks the call, so it has no use for impls to copy or drop values with
-        let requests_value_impls = std::mem::replace(&mut self.requests_value_impls, false);
         self.push_implicits_scope();
 
         let location = self.current_extended_context().pattern_location(pattern);
@@ -2442,7 +2665,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         self.deferred_effects = old_deferred_effects;
 
         self.pop_implicits_scope();
-        self.requests_value_impls = requests_value_impls;
         self.current_extended_context_mut().set_entry_point(call);
     }
 }

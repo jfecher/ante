@@ -50,7 +50,7 @@ owned_field (holder: Holder env): Unit =
 
 run_once (f: once fn Unit => Unit): Unit = f ()
 
-twice (f: fn Unit [env] -> Unit can e) {Drop env pure}: Unit can e =
+twice (f: fn Unit [env] -> Unit can e): Unit can e =
     f ()
     f ()
 
@@ -80,12 +80,6 @@ main () = ()
 //    |                                                ^
 // 15 |     f ()
 // 
-// examples/typechecking/drops/once_closures.an:17:16
-//    | // error: f goes out of scope without being moved, but its type fn Unit => Unit does not implement Drop
-//    | // note: A function is dropped by dropping what it captured. Name its environment and add a `Drop` constraint for it as in `(f: fn a [env] -> b) {Drop env e}`, or make it a `once fn` if it is called exactly once
-// 17 | never_dropped (f: fn Unit => Unit): Unit = f ()
-//    |                ^
-// 
 // examples/typechecking/drops/once_closures.an:21:5
 // 19 | once_twice (f: once fn Unit => Unit): Unit =
 // 20 |     f ()	// note: f was previously moved here
@@ -110,5 +104,5 @@ main () = ()
 // 45 |         s := fallible s
 //    |                       ^
 // 
-// Found 7 errors and 0 warnings
+// Found 6 errors and 0 warnings
 

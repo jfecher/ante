@@ -1,6 +1,7 @@
 use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
 use crate::{
+    definition_collection::visible_implicits::{TypeKey, coherent_impl, module_of_type_key},
     diagnostics::{Diagnostic, NameKind, UnimplementedItem},
     incremental::{ExportedDefinitions, GetItem, GetItemRaw, GetType, RawItem, Resolve},
     iterator_extensions::mapvec,
@@ -18,14 +19,13 @@ use crate::{
     },
     shared_arc::Shared,
     type_inference::{
-        CurrentFunction, ImplState, Locateable, TypeChecker, Variance,
+        ImplState, Locateable, TypeChecker, Variance,
         errors::TypeErrorKind,
         free_variables::BranchResume,
         get_type::{get_partial_type, implicit_result_omitted_type_args, try_get_generalized_type},
         kinds::Kind,
         places::{Mutability, Place},
         types::{self, FunctionType, GenericSubstitutions, ParameterType, PrimitiveType, Type, TypeBindings},
-        value_impls::{Owned, OwnedRoot},
     },
 };
 
@@ -66,7 +66,18 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 self.infer_lambda(&lambda, &expected_type, rhs, self_name);
             },
             _ => {
-                self.check_expr(rhs, &expected_type, TypeErrorKind::TypeAnnotationMismatch);
+                let actual = self.infer_expr(rhs, &expected_type);
+                let kind = TypeErrorKind::TypeAnnotationMismatch;
+                // A function taking more implicits than its annotation is called by one which finds them
+                let parameters = |typ: &Type| match self.follow_type(typ) {
+                    Type::Function(function) => Some(function.parameters.len()),
+                    _ => None,
+                };
+                if parameters(&actual) > parameters(&expected_type) && parameters(&expected_type).is_some() {
+                    self.coerce(&actual, &expected_type, rhs, None, kind);
+                } else {
+                    self.check_inferred(&actual, &expected_type, rhs, kind);
+                }
             },
         }
 
@@ -140,11 +151,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// If this definition has a single name, return it. Returns None for definitions with no name
     /// or multiple names like `a, b = 1, 2.
     pub(super) fn definition_name(&self, pattern: PatternId) -> Option<NameId> {
-        match &self.current_extended_context()[pattern] {
-            Pattern::Variable(name) => Some(*name),
-            Pattern::TypeAnnotation(inner, _) => self.definition_name(*inner),
-            _ => None,
-        }
+        pattern.variable_name(self.current_extended_context())
     }
 
     /// Infer an expression's type and return it.
@@ -163,20 +170,20 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let expr = self.resolved_expr(id);
 
         let typ = match expr.as_ref() {
-            Expr::Literal(literal) => self.infer_literal(literal, id),
+            Expr::Literal(literal) if !self.is_builtin_dictionary(id) => self.infer_literal(literal, id),
+            Expr::Variable(_) if position == ExprPosition::Value && self.expand_inferred_sibling(id) => {
+                return self.infer_expr_at(id, expected, position);
+            },
             Expr::Variable(path) => self.infer_variable(*path, expected, id),
             Expr::Call(call) => self.infer_call(call, expected, id, position),
             Expr::Lambda(lambda) => self.infer_lambda(lambda, expected, id, None),
             Expr::Sequence(items) => {
-                self.push_implicits_scope();
+                self.push_implicits_scope_for(id);
                 let mut result = Type::UNIT;
                 for (i, item) in items.iter().enumerate() {
                     let last = i == items.len() - 1;
                     let expected_type = if last { expected } else { &self.next_type_variable() };
                     result = self.infer_expr(item.expr, expected_type);
-                    if !last {
-                        self.request_temporary_impls(item.expr, false);
-                    }
                 }
                 self.pop_implicits_scope();
                 result
@@ -213,15 +220,13 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 self.check_return(return_.expression, id);
                 if return_.non_local {
                     self.perform_non_local_return(id);
-                    if let Some(loop_part) = self.loop_part {
-                        self.capture_for_loop_return(loop_part);
-                    }
                 }
                 Type::NEVER
             },
             Expr::ReturnPoint(point) => self.infer_return_point(point, expected, id),
             Expr::Assignment(assignment) => self.infer_assignment(assignment),
-            Expr::Error => match previous_type {
+            // A dictionary the compiler provides keeps the type it was given
+            Expr::Literal(_) | Expr::Error => match previous_type {
                 Some(typ) => {
                     self.unify(&typ, expected, TypeErrorKind::General, id);
                     typ
@@ -295,7 +300,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             self.unify(actual, &existing.clone(), TypeErrorKind::NameAlreadyBound, name);
         } else {
             self.name_types.insert(name, actual.clone());
-            self.request_value_impls(Owned::new(OwnedRoot::Name(name)), false);
         }
     }
 
@@ -310,7 +314,36 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
     /// Errors if a constructor is used in this pattern from a type with multiple variants
     fn check_irrefutable_pattern(&mut self, id: PatternId, expected: &Type) {
+        self.alias_unbound_patterns(id);
         self.check_pattern_rec(id, expected, expected, true);
+    }
+
+    /// Alias each constructor pattern binding nothing with a wildcard, which owns what it matches
+    fn alias_unbound_patterns(&mut self, id: PatternId) {
+        let pattern = self.pattern_of(id).into_owned();
+        match &pattern {
+            Pattern::Constructor(_, args) | Pattern::ConstructorRest(_, args, _) if self.pattern_binds_name(id) => {
+                for arg in args {
+                    self.alias_unbound_patterns(*arg);
+                }
+            },
+            Pattern::Constructor(..) | Pattern::ConstructorRest(..) => {
+                let location = id.locate(self);
+                let wildcard =
+                    self.push_name(Arc::new(super::patterns::WILDCARD_PATTERN.to_string()), location.clone());
+                let context = self.current_extended_context_mut();
+                context.insert_name_origin(wildcard, Origin::Local(wildcard));
+                let inner = context.push_pattern(pattern, location);
+                context.insert_pattern(id, Pattern::Alias(wildcard, inner));
+            },
+            Pattern::TypeAnnotation(inner, _) => self.alias_unbound_patterns(*inner),
+            Pattern::Or(alts) => {
+                for alt in alts {
+                    self.alias_unbound_patterns(*alt);
+                }
+            },
+            Pattern::Alias(..) | Pattern::Variable(_) | Pattern::Literal(_) | Pattern::Error => (),
+        }
     }
 
     /// A name for the whole value has the type `whole`, which differs from `expected` for a borrowed shared value
@@ -331,7 +364,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 self.unify(&actual, &matched, TypeErrorKind::Pattern, id);
             },
             Pattern::Constructor(path, args) => {
-                self.request_value_impls(Owned::new(OwnedRoot::Pattern(id)), false);
                 let matched = self.matched_type(expected);
                 let parameters = mapvec(args, |_| types::ParameterType::explicit(self.next_type_variable()));
 
@@ -364,7 +396,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 }
             },
             Pattern::ConstructorRest(path, args, name) => {
-                self.request_value_impls(Owned::new(OwnedRoot::Pattern(id)), false);
                 let matched = self.matched_type(expected);
                 let actual = self.infer_path(*path, &matched);
                 let (parameters, return_type) = match actual.follow(&self.bindings) {
@@ -435,12 +466,9 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     fn assign_binding_places(&mut self, id: PatternId, place: Place) {
         let pattern = self.pattern_of(id);
         match pattern.as_ref() {
-            Pattern::Variable(name) => {
-                self.request_value_impls(Owned::new(OwnedRoot::Name(*name)), true);
-                self.item.binding_places.insert(*name, place);
-            },
+            Pattern::Variable(name) => self.assign_binding_place(*name, place),
             Pattern::Alias(name, inner) => {
-                self.item.binding_places.insert(*name, place.clone());
+                self.assign_binding_place(*name, place.clone());
                 self.assign_binding_places(*inner, place);
             },
             Pattern::TypeAnnotation(inner, _) => self.assign_binding_places(*inner, place),
@@ -450,14 +478,11 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 }
             },
             Pattern::Constructor(..) | Pattern::ConstructorRest(..) if self.pattern_matches_through_reference(id) => {},
-            Pattern::Constructor(_, args) => {
-                // Prefer real struct field names; enum payloads and tuples fall back to indices.
-                self.request_place_parts_impls(&place);
-                self.assign_binding_places_for_args(id, &place, args);
+            Pattern::Constructor(constructor, args) => {
+                self.assign_binding_places_for_args(id, *constructor, &place, args);
             },
-            Pattern::ConstructorRest(_, args, name) => {
-                self.request_place_parts_impls(&place);
-                self.assign_binding_places_for_args(id, &place, args);
+            Pattern::ConstructorRest(constructor, args, name) => {
+                self.assign_binding_places_for_args(id, *constructor, &place, args);
                 if let Some(name) = name {
                     self.item.binding_places.insert(*name, place);
                 }
@@ -466,9 +491,21 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         }
     }
 
-    fn request_place_parts_impls(&mut self, place: &Place) {
-        if let Some(owned) = self.owned_place(place) {
-            self.request_value_impls(owned, true);
+    /// Bind `name` to `place`, which is another place of the name if an earlier alternative bound it
+    fn assign_binding_place(&mut self, name: NameId, place: Place) {
+        let first = self.first_binding(name);
+        let first = self.item.binding_places.get(&first).filter(|_| first != name);
+        if let Some(first) = first.filter(|first| **first != place) {
+            self.item.binding_alternates.push((first.clone(), place.clone()));
+        }
+        self.item.binding_places.insert(name, place);
+    }
+
+    /// The name the first alternative of an or-pattern gave the binding, which is `name` itself otherwise
+    pub(super) fn first_binding(&self, name: NameId) -> NameId {
+        match self.current_resolve().name_origins.get(&name) {
+            Some(Origin::Local(first)) => *first,
+            _ => name,
         }
     }
 
@@ -480,14 +517,32 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     }
 
     /// Assigns each argument in `args` its Place as a field of `place`
-    fn assign_binding_places_for_args(&mut self, id: PatternId, place: &Place, args: &[PatternId]) {
-        // Prefer real struct field names; enum payloads and tuples fall back to indices.
+    fn assign_binding_places_for_args(
+        &mut self, id: PatternId, constructor: PathId, place: &Place, args: &[PatternId],
+    ) {
+        // Prefer real struct field names. A variant's fields are named by the variant, a tuple's by index.
         let names_by_index = self.field_names_by_index(id);
+        let variant = self.pattern_variant(id, constructor);
         for (i, arg) in args.iter().enumerate() {
-            let field = names_by_index.get(&(i as u32)).cloned().unwrap_or_else(|| Arc::new(i.to_string()));
+            let field = names_by_index.get(&(i as u32)).cloned().unwrap_or_else(|| match &variant {
+                Some(variant) => super::places::variant_field(variant, i),
+                None => Arc::new(i.to_string()),
+            });
             let child = place.clone().field(field);
             self.assign_binding_places(*arg, child);
         }
+    }
+
+    /// The name of the variant the constructor pattern `id` matches, if it matches a union
+    fn pattern_variant(&mut self, id: PatternId, constructor: PathId) -> Option<cst::Name> {
+        let typ = self.pattern_types.get(&id)?.clone();
+        let (name, arguments) = typ.definition_head(&self.bindings)?;
+        let super::TypeBody::Sum(variants) = name.type_body(arguments, self.compiler) else { return None };
+        // A constructor resolved by the type it matches has its origin in the extended context
+        let origin = self.current_extended_context().path_origin(constructor).or(self.path_origin(constructor));
+        let Origin::TopLevelDefinition(constructor) = origin? else { return None };
+        let mut variants = variants.into_iter();
+        variants.find(|(variant, ..)| *variant == constructor.local_name_id).map(|(_, name, _)| name)
     }
 
     /// Map each field index of the constructor pattern `id` to its declared field name.
@@ -549,7 +604,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let Some((field_type, _)) = self.get_field_types(&dictionary_type, None).get(&member_name).cloned() else {
             return Type::ERROR;
         };
-        let dictionary = self.delay_find_implicit_value(&dictionary_type, 0, expr, None);
+        let dictionary =
+            self.delay_find_implicit_value(&types::ParameterType::implicit(dictionary_type), 0, expr, None);
         self.trait_member_access(expr, dictionary, path, member.index, field_type.clone());
         field_type
     }
@@ -603,6 +659,9 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     pub(super) fn type_of_top_level_name(&mut self, name: &TopLevelName, path: PathId) -> Type {
         if let Some(typ) = self.item_types.get(name) {
             let typ = typ.clone();
+            if let Some(item) = self.current_item.filter(|item| *item != name.top_level_item) {
+                self.sibling_references.push((item, path, *name));
+            }
             self.instantiate_places(name, typ, path)
         } else {
             let typ = GetType(*name).get(self.compiler);
@@ -657,7 +716,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             if let Type::Variable(id) = binding
                 && self.has_kind(*id, &Kind::Effect)
             {
-                self.deferred_effect_defaults.push(*id);
+                self.deferred_effect_defaults.insert(*id);
             }
         }
         (body, bindings)
@@ -782,7 +841,9 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             Some((method_type, _)) => method_type,
             None => {
                 let expected = Type::Function(expected_function_type.clone());
-                self.infer_expr_at(call.function, &expected, ExprPosition::Callee)
+                let actual = self.infer_expr_at(call.function, &expected, ExprPosition::Callee);
+                self.record_sibling_call(call_expr, call.function);
+                actual
             },
         };
 
@@ -793,7 +854,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         };
         Shared::make_mut(&mut expected_function_type).return_type = actual_return_type.clone();
 
-        let first_coerce_variable = self.next_type_variable_id.get();
         // Errors from inferring the arguments themselves are excluded since they don't decide the
         // types of this call's implicits
         let mut errors_before = self.type_errors_reported.get();
@@ -806,16 +866,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             Some(call_expr),
             TypeErrorKind::Callee,
         );
-        self.request_temporary_impls(call.function, false);
-        // Matching the callee against the expected function type leaves the call's row open
-        // through a fresh end only that row holds. Left open, each call would add an end to the
-        // row of the function it is in, which every drop there then unifies against.
-        let callee_effects = self.unbound_effect_variables(&actual_function_type);
-        for id in self.unbound_effect_variables(&effects_var) {
-            if id.0 >= first_coerce_variable && !callee_effects.contains(&id) {
-                self.try_default_effect_to_pure(id, call_expr.locate(self));
-            }
-        }
         coercion_errors += self.type_errors_reported.get() - errors_before;
 
         // FIXME: This is a hack. Type inference benefits if we can push down more expected types by
@@ -825,6 +875,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         if !matches!(self.follow_type(&actual_return_type), Type::Variable(_))
             && !self.needs_function_row_coercion(&actual_return_type, expected)
             && let Ok(bindings) = self.try_unify(&actual_return_type, expected)
+            && !self.binds_undecided_environment(&bindings)
         {
             self.bindings.extend(bindings);
         }
@@ -880,7 +931,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 explicit_implicits.push((expected_arg_type.typ, actual));
             }
         }
-        self.request_in_flight_impls(call.arguments.iter().map(|argument| argument.expr));
 
         // FIXME: Another related hack. Try to bind the return type now, this time if it has no unbound
         // type variables. Doing so results in some better results when resolving implicits early below.
@@ -888,6 +938,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             && expected.free_vars(&self.bindings).is_empty()
             && !self.needs_function_row_coercion(&actual_return_type, expected)
             && let Ok(bindings) = self.try_unify(&actual_return_type, expected)
+            && !self.binds_undecided_environment(&bindings)
         {
             self.bindings.extend(bindings);
         }
@@ -1100,21 +1151,15 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         };
 
         // Remember the return type so that it can be checked by `return` statements
-        let old_function = self.current_function.clone();
+        let old_return_type = self.current_return_type.clone();
         if !lambda.returns_from_enclosing_function() {
-            let return_type = function_type.return_type.clone();
-            self.current_function = Some(CurrentFunction { return_type, lambda: expr, self_name });
+            self.current_return_type = Some(function_type.return_type.clone());
         }
-        let loop_part = match lambda.kind {
-            cst::LambdaKind::Function => None,
-            cst::LambdaKind::Handle => self.loop_part,
-            cst::LambdaKind::ForBody | cst::LambdaKind::WhileCondition | cst::LambdaKind::WhileBody => Some(expr),
-        };
-        let old_loop_part = std::mem::replace(&mut self.loop_part, loop_part);
         let old_effect_row = std::mem::replace(&mut self.current_effect_row, function_type.effects.clone());
         let old_deferred_effects = std::mem::take(&mut self.deferred_effects);
+        let first_inner_lambda = self.pending_closure_count();
 
-        self.push_implicits_scope();
+        self.push_implicits_scope_for(expr);
         self.check_function_parameter_count(&function_type.parameters, lambda.parameters.len(), expr);
         let parameter_lengths_match = function_type.parameters.len() == lambda.parameters.len();
 
@@ -1135,15 +1180,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         // Required in case `function_type` has fewer parameters, to ensure we check all of `lambda.parameters`
         for parameter in lambda.parameters.iter().skip(function_type.parameters.len()) {
             self.check_irrefutable_pattern(parameter.pattern, &Type::ERROR);
-        }
-
-        // A `Drop` impl's `drop` drops any fields of its parameter that it doesn't move
-        if self.is_drop_impl_method(expr) {
-            for parameter in &lambda.parameters {
-                if let Some(name) = self.definition_name(parameter.pattern) {
-                    self.request_value_impls(Owned::new(OwnedRoot::Name(name)), true);
-                }
-            }
         }
 
         let return_type = if let Some(return_type) = lambda.return_type.as_ref() {
@@ -1173,35 +1209,21 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             self.check_expr(lambda.body, &return_type, kind);
         }
 
-        self.current_function = old_function;
-        self.loop_part = old_loop_part;
+        self.current_return_type = old_return_type;
         self.current_effect_row = old_effect_row;
         let deferred_effects = std::mem::replace(&mut self.deferred_effects, old_deferred_effects);
 
         let delayed = self.pop_implicits_scope();
+        // The lambdas within this one have their effects before it decides its own
+        if !delayed {
+            self.discharge_pending_effects_from(first_inner_lambda);
+        }
         let delayed_effects = self.discharge_effects(deferred_effects, &function_type, expr, delayed);
 
-        // pop_implicits_scope modifies the function by inserting implicit arguments, we need
-        // to check captures only after that step in case any of those arguments are captured.
-        // When `delayed` is true, the scope's implicits were deferred to the parent and haven't
-        // been resolved yet, so the closure check must also be deferred.
-        if self.item.coercion_wrapper_exprs.contains(&expr) || delayed {
-            let implicits_in_scope = self.collect_implicits_in_scope();
-            if let Some(scope) = self.implicits.last_mut() {
-                let environment = function_type.environment.clone();
-                let effects = (!delayed_effects.is_empty()).then(|| (delayed_effects, function_type.clone()));
-                scope.push_deferred_closure_check(
-                    expr,
-                    environment,
-                    self_name,
-                    lambda.is_move,
-                    implicits_in_scope,
-                    effects,
-                );
-            }
-        } else {
-            self.check_for_closure(expr, &function_type.environment, self_name, lambda.is_move, &[]);
-        }
+        // What the lambda captures is only known once every implicit argument within it is found
+        let environment = function_type.environment.clone();
+        let effects = (!delayed_effects.is_empty()).then(|| (delayed_effects, function_type.clone()));
+        self.push_pending_closure(expr, environment, self_name, lambda.is_move, effects);
 
         // A function where none is expected is itself an error so that no further errors are issued for it
         if function_expected { Type::Function(function_type) } else { Type::ERROR }
@@ -1228,7 +1250,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let object_position = if position == ExprPosition::Referenced { position } else { ExprPosition::Value };
         let struct_type = self.infer_expr_at(member_access.object, &hint, object_position);
         let struct_type = self.borrow_shared_operand(member_access.object, &struct_type).unwrap_or(struct_type);
-        self.request_temporary_impls(member_access.object, false);
         self.poke_type_with_implicits(&struct_type);
         let member = member_access.member;
         let member_name = self.member_name(member_access).clone();
@@ -1267,14 +1288,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                     ExprPosition::Callee => method,
                     _ => self.wrap_trait_method(expr, method, expected),
                 };
-            }
-
-            // Accessing a field through a reference or pointer never moves it
-            let indirect = struct_type.reference_or_pointer_element(&self.bindings).is_some();
-
-            // Moving a field out of its owner leaves the owner to drop the rest
-            if !indirect {
-                self.request_temporary_impls(member_access.object, true);
             }
 
             // Copy the field if the expected is not a reference and the field is Copy
@@ -1356,15 +1369,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         // With else, both branches must match. Without else, result is Unit and `then` may be any type.
         let then_expected = if if_.else_.is_some() { self.branch_hint(expected) } else { self.next_type_variable() };
 
-        self.push_implicits_scope();
+        self.push_implicits_scope_for(if_.then);
         let then_type = self.infer_expr(if_.then, &then_expected);
-        if if_.else_.is_none() {
-            self.request_temporary_impls(if_.then, false);
-        }
         self.pop_implicits_scope();
 
         if let Some(else_) = if_.else_ {
-            self.push_implicits_scope();
+            self.push_implicits_scope_for(else_);
             let else_expected = self.branch_hint(expected);
             let else_type = self.infer_expr(else_, &else_expected);
             self.pop_implicits_scope();
@@ -1382,7 +1392,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let body_expected = self.branch_hint(expected);
         let body_type = self.infer_expr(chain.body, &body_expected);
 
-        self.push_implicits_scope();
+        self.push_implicits_scope_for(chain.else_);
         let else_expected = self.branch_hint(expected);
         let else_type = self.infer_expr(chain.else_, &else_expected);
         self.pop_implicits_scope();
@@ -1410,17 +1420,21 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         // Push an implicits scope here so we can default any integers used in the match
         // to an `I32` before the decision tree checks occur. This lets us compile `match 1 | ...`
         // without errors that the type of `1` is not yet known.
-        self.push_implicits_scope();
+        self.push_implicits_scope_for(expr);
         let scrutinee_type = self.infer_expr(match_.expression, &scrutinee_hint);
         let borrowed = self.borrow_shared_operand(match_.expression, &scrutinee_type);
         let expr_type = borrowed.unwrap_or_else(|| scrutinee_type.clone());
-        self.request_temporary_impls(match_.expression, false);
 
         let mut result_type = Type::NEVER;
 
+        // Only a match which binds part of what it matches moves it
+        let binds = match_.cases.iter().any(|(pattern, _)| self.pattern_binds_name(*pattern));
         for (pattern, branch) in match_.cases.iter() {
+            if binds {
+                self.alias_unbound_patterns(*pattern);
+            }
             self.check_pattern_rec(*pattern, &expr_type, &scrutinee_type, false);
-            self.push_implicits_scope();
+            self.push_implicits_scope_for(*branch);
             let undecided = self.diverges(&result_type);
             let branch_expected = self.branch_hint(if undecided { expected } else { &result_type });
             let branch_type = self.infer_expr(*branch, &branch_expected);
@@ -1461,7 +1475,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         if reference.implicit && element.reference_element(&self.bindings).is_some() {
             return element;
         }
-        self.request_temporary_impls(reference.rhs, false);
         if reference.kind == ReferenceKind::Mut {
             self.check_mutable_borrow_of_place(reference.rhs);
         }
@@ -1475,7 +1488,9 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let typ = self.from_cst_constructor_type(&constructor.typ);
 
         // Eagerly unify with expected so fields below check against concrete types. The caller reports any errors later.
-        if let Ok(bindings) = self.try_unify(&typ, expected) {
+        if let Ok(bindings) = self.try_unify(&typ, expected)
+            && !self.binds_undecided_environment(&bindings)
+        {
             self.bindings.extend(bindings);
         }
 
@@ -1496,7 +1511,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let owner = self.field_owner(&typ);
         let methods = impl_.map_or_else(Default::default, |(_, trait_)| trait_.method_flags(self.compiler));
 
-        self.request_in_flight_impls(constructor.fields.iter().map(|(_, field)| *field));
         for (name, expr) in &constructor.fields {
             let name_string = &self.current_context()[*name];
             let field = field_types.get(name_string).cloned();
@@ -1521,7 +1535,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
     /// If the constructor `id` creates the value of an impl of a trait, return the impl and the trait
     fn trait_impl_constructed_by(&self, id: ExprId) -> Option<(&'local cst::ImplInfo, TraitDefinition)> {
-        self.current_impl.clone().filter(|(impl_info, _)| impl_info.constructor == id)
+        self.current_impl.clone().filter(|_| self.current_impl_constructor() == Some(id))
     }
 
     /// Start checking the constructor `id` of an impl of a trait. Its trait type ends in the impl's
@@ -1530,7 +1544,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let patterns = mapvec(self.current_impl_parameters(), |parameter| parameter.pattern);
         let parameter_types =
             mapvec(&patterns, |pattern| self.pattern_types.get(pattern).cloned().unwrap_or(Type::ERROR));
-        let copy_parameters = self.request_impl_parameter_copy_impls(&patterns, &parameter_types);
+        let copy_parameters = self.impl_parameters_to_copy(&patterns, &parameter_types);
         let impl_index = trait_.impl_generic_index();
         match self.declared_types.get(&impl_info.name) {
             // Compared where the declared type's generics are rigid, since checking replaces some
@@ -1552,7 +1566,67 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 }
             },
         }
-        self.item.impl_ = Some(ImplState { methods: Default::default(), copy_parameters });
+        let copy_scope = self.current_scope();
+        self.item.impl_ = Some(ImplState { methods: Default::default(), copy_parameters, copy_scope });
+        if trait_.is_coherent() {
+            self.check_coherent_impl(impl_info.name, trait_, typ, id);
+        }
+    }
+
+    /// Check that the impl `name` of a `#coherent` trait is the only impl its type can have
+    fn check_coherent_impl(&mut self, name: TopLevelName, trait_: &TraitDefinition, typ: &Type, id: ExprId) {
+        let trait_name = trait_.name().to_string();
+        let location = id.locate(self);
+        let subject = typ.trait_application(&self.bindings, self.compiler).and_then(|(_, args)| args?.first().cloned());
+        let Some(subject) = subject.map(|subject| subject.follow_all(&self.bindings)) else { return };
+        if subject.contains_error(&self.bindings) {
+            return;
+        }
+        let arguments = match &subject {
+            Type::Application(constructor, arguments) => {
+                // A mutable place parameter's argument is always `mut`, which is no less general
+                let item = constructor.defining_item(&self.bindings, self.compiler);
+                let definition = item.as_ref().and_then(|(item, _)| item.type_definition());
+                let is_mutable = |index: usize| {
+                    definition
+                        .is_some_and(|definition| definition.generics.get(index).is_some_and(|param| param.mutable))
+                };
+                mapvec(arguments.iter().enumerate(), |(index, argument)| match argument {
+                    Type::PlaceProjection(base, segments, _) if segments.is_empty() && is_mutable(index) => {
+                        base.as_ref().clone()
+                    },
+                    other => other.clone(),
+                })
+            },
+            Type::Tuple(elements) => elements.to_vec(),
+            _ => Vec::new(),
+        };
+        let distinct_generics = arguments
+            .iter()
+            .enumerate()
+            .all(|(index, argument)| matches!(argument, Type::Generic(_)) && !arguments[..index].contains(argument));
+        let key = TypeKey::from_type(&subject).filter(|key| !matches!(key, TypeKey::Function | TypeKey::Effects));
+        let Some(key) = key.filter(|_| distinct_generics) else {
+            self.compiler.accumulate(Diagnostic::CoherentImplNotGeneral { trait_name, location });
+            return;
+        };
+        let module = name.top_level_item.source_file;
+        if module != trait_.id().source_file && Some(module) != module_of_type_key(&key) {
+            self.compiler.accumulate(Diagnostic::CoherentImplMisplaced { trait_name, location });
+            return;
+        }
+        if let Some(first) = coherent_impl(trait_.id(), &key, self.compiler)
+            && first != name
+        {
+            let first_location = first.location(self.compiler);
+            self.compiler.accumulate(Diagnostic::DuplicateCoherentImpl { trait_name, first_location, location });
+            return;
+        }
+        // A value is dropped by its type alone, with nothing to pass its impl
+        let is_function = |typ| matches!(self.follow_type(typ), Type::Function(_));
+        if self.item_types.get(&name).is_some_and(is_function) && trait_.id() == self.drop_trait().0.top_level_item {
+            self.compiler.accumulate(Diagnostic::DropImplWithParameters { location });
+        }
     }
 
     /// The trait of a trait dictionary type, if it is one
@@ -1603,7 +1677,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let body_type = Type::Function(Shared::new(FunctionType {
             once: Type::MANY,
             parameters: vec![ParameterType::explicit(Type::UNIT)],
-            environment: self.next_handle_environment(),
+            environment: self.next_type_variable(),
             return_type: result_type.clone(),
             effects: body_row.clone(),
         }));
@@ -1672,7 +1746,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             let handler_type = Type::Function(Shared::new(FunctionType {
                 once: Type::MANY,
                 parameters: handler_params,
-                environment: self.next_handle_environment(),
+                environment: self.next_type_variable(),
                 return_type: result_type.clone(),
                 effects: branch_row.clone(),
             }));
@@ -1806,8 +1880,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         if lhs_is_var || (!lhs_has_reference && !lhs_is_call) {
             lhs_type = self.borrow_in_place(assignment.lhs, ReferenceKind::Mut, lhs_type);
         }
-        // Assigning drops the previous value
-        self.request_value_impls(Owned::new(OwnedRoot::Referent(assignment.lhs)), false);
 
         // If the LHS is a reference type (e.g. `p.x` where `p: mut Point` yields `mut I32`),
         // the RHS should match the inner (pointee) type rather than the reference wrapper.
@@ -2037,7 +2109,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
     /// Return can unify with any type locally so we don't need the expected type here
     fn check_return(&mut self, returned_expr: ExprId, id: ExprId) {
-        match self.current_function.as_ref().map(|function| function.return_type.clone()) {
+        match self.current_return_type.clone() {
             Some(expected_return) => {
                 self.check_expr(returned_expr, &expected_return, TypeErrorKind::Return);
             },
@@ -2056,7 +2128,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// itself. If the point is itself within a loop or handle, it returns to the point around it by
     /// performing the effect in turn.
     fn infer_return_point(&mut self, point: &cst::ReturnPoint, expected: &Type, id: ExprId) -> Type {
-        let return_type = self.current_function.as_ref().map_or(Type::ERROR, |function| function.return_type.clone());
+        let return_type = self.current_return_type.clone().unwrap_or(Type::ERROR);
         self.name_types.insert(point.returned, return_type);
 
         let body_row = self.fresh_effect_row();
@@ -2091,7 +2163,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         for element in elements {
             self.check_expr(*element, &element_type, TypeErrorKind::ArrayElement);
         }
-        self.request_in_flight_impls(elements.iter().copied());
         let array_args = Shared::new(vec![Type::U32(elements.len() as u32), element_type]);
         Type::Application(Shared::new(Type::ARRAY), array_args)
     }

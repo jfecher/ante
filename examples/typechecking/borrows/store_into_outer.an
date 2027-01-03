@@ -77,7 +77,7 @@ vec_write () =
 
 main () = ()
 
-impl drop_holder: Drop (Holder 'a) pure with
+impl drop_holder: Drop (Holder 'a) with
     drop _ = ()
 
 // args: --check --no-color

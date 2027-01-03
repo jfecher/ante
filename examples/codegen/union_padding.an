@@ -1,0 +1,73 @@
+// Each variant of a union keeps its fields where another variant may only have padding
+type Pair = a: I32, b: I32
+
+type Inner = | Both Pair I32 | One I32 | Neither
+
+// `Wrap` has padding after the tag of its `Inner`, where `Flat` keeps `a`
+type Outer = | Wrap Inner | Flat Pair
+
+// `Short` has padding after its `U8`, where `Long` keeps its first field
+type Sizes = | Short U8 I64 | Long I64 I64
+
+// The same, with the variant which has padding declared last
+type Reversed = | Wide I64 I64 | Narrow U8 I64
+
+// Each variant has padding where the other keeps data
+type Crossed = | Front U8 I64 | Back I64 U8
+
+type Boxed = | Text String U8 | Number U8 I64 I64
+
+main () =
+    outer (Flat (Pair 3 4))
+    outer (Wrap (Both (Pair 5 6) 7))
+    outer (Wrap (One 8))
+    outer (Wrap Neither)
+
+    sizes (Long 1099511627776 9)
+    sizes (Short 10 11)
+
+    reversed (Wide 1099511627777 12)
+    reversed (Narrow 13 14)
+
+    crossed (Front 15 1099511627778)
+    crossed (Back 1099511627779 16)
+
+    boxed (Text "seventeen" 18)
+    boxed (Number 19 1099511627780 20)
+
+outer (o: Outer): Unit can Print = match o
+    | Flat p -> println "flat ${p.a} ${p.b}"
+    | Wrap (Both p n) -> println "both ${p.a} ${p.b} ${n}"
+    | Wrap (One n) -> println "one ${n}"
+    | Wrap Neither -> println "neither"
+
+sizes (s: Sizes): Unit can Print = match s
+    | Short a b -> println "short ${a} ${b}"
+    | Long a b -> println "long ${a} ${b}"
+
+reversed (r: Reversed): Unit can Print = match r
+    | Wide a b -> println "wide ${a} ${b}"
+    | Narrow a b -> println "narrow ${a} ${b}"
+
+crossed (c: Crossed): Unit can Print = match c
+    | Front a b -> println "front ${a} ${b}"
+    | Back a b -> println "back ${a} ${b}"
+
+boxed (b: Boxed): Unit can Print = match b
+    | Text s n -> println "text ${s} ${n}"
+    | Number a b c -> println "number ${a} ${b} ${c}"
+
+// args: --delete-binary --no-color
+// expected stdout:
+// flat 3 4
+// both 5 6 7
+// one 8
+// neither
+// long 1099511627776 9
+// short 10 11
+// wide 1099511627777 12
+// narrow 13 14
+// front 15 1099511627778
+// back 1099511627779 16
+// text seventeen 18
+// number 19 1099511627780 20

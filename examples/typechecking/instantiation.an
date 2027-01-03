@@ -2,7 +2,7 @@
 add m n = move fn (f: t) {Copy t} -> move fn x -> m f (n f x)  // (a -> b -> c) -> (a -> d -> b) -> a -> d -> c
 
 one f x = f x  // (a -> b) -> a -> b
-two1 (f: fn _ [env] -> _) x {Drop env e} = f (f x) // (a -> a) -> a -> a
+two1 (f: fn _ [env] -> _) x = f (f x) // (a -> a) -> a -> a
 
 two2 = add one one
 
@@ -20,7 +20,7 @@ id x = x
 // 
 // (one: fn (once fn _ [_] -> _ can _) _ -> _ can _) (f: once fn _ [_] -> _ can _) (x: _) = (f: once fn _ [_] -> _ can _) (x: _)
 // 
-// (two1: fn (fn _ [env] -> _ can _) _ {Drop env e} -> _ can e, _) (f: fn _ [env] -> _ can _) (x: _) {Drop env e} = (f: fn _ [env] -> _ can _) ((f: fn _ [env] -> _ can _) (x: _))
+// (two1: fn (fn _ [env] -> _ can _) _ -> _ can _) (f: fn _ [env] -> _ can _) (x: _) = (f: fn _ [env] -> _ can _) ((f: fn _ [env] -> _ can _) (x: _))
 // 
 // (two2: once fn (once fn _ [_] -> _ can _) {Copy (once fn _ [_] -> _ can _)} [(fn (once fn _ [_] -> _ can _) _ [fn (once fn _ [_] -> _ can _) _ -> _ can _] -> _ can _), (fn (once fn _ [_] -> _ can _) _ [fn (once fn _ [_] -> _ can _) _ -> _ can _] -> _ can _)] -> (fn _ [(fn (once fn _ [_] -> _ can _) _ [fn (once fn _ [_] -> _ can _) _ -> _ can _] -> _ can _), ((fn (once fn _ [_] -> _ can _) _ [fn (once fn _ [_] -> _ can _) _ -> _ can _] -> _ can _), (once fn _ [_] -> _ can _))] -> _ can _) is pure) = (add: fn (fn (once fn _ [_] -> _ can _) _ [fn (once fn _ [_] -> _ can _) _ -> _ can _] -> _ can _) (fn (once fn _ [_] -> _ can _) _ [fn (once fn _ [_] -> _ can _) _ -> _ can _] -> _ can _) -> (once fn (once fn _ [_] -> _ can _) {Copy (once fn _ [_] -> _ can _)} [(fn (once fn _ [_] -> _ can _) _ [fn (once fn _ [_] -> _ can _) _ -> _ can _] -> _ can _), (fn (once fn _ [_] -> _ can _) _ [fn (once fn _ [_] -> _ can _) _ -> _ can _] -> _ can _)] -> (fn _ [(fn (once fn _ [_] -> _ can _) _ [fn (once fn _ [_] -> _ can _) _ -> _ can _] -> _ can _), ((fn (once fn _ [_] -> _ can _) _ [fn (once fn _ [_] -> _ can _) _ -> _ can _] -> _ can _), (once fn _ [_] -> _ can _))] -> _ can _) is pure) is pure) (one: fn (once fn _ [_] -> _ can _) _ -> _ can _) (one: fn (once fn _ [_] -> _ can _) _ -> _ can _)
 // 

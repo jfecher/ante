@@ -1,5 +1,5 @@
 import Std.Sync.Thread.spawn
-import Std.Sync.Mutex.module, type, impl
+import Std.Sync.Mutex.module, type
 import Std.Sync.Arc.module, type, impl
 
 // Two threads each increment a value guarded by a Mutex 1000 times.

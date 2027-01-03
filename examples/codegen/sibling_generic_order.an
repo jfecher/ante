@@ -1,0 +1,13 @@
+// Functions which call each other need not name their generics in the same order
+main () =
+    println (even_sum 4 1 2)
+    println (even_sum 3 0.5 2.0)
+
+even_sum n (x: a) y {Add a} {Mul a} {Copy a} = if n == 0 then x else odd_sum (n - 1) (x + y) y
+
+odd_sum n (x: a) y {Mul a} {Add a} {Copy a} = if n == 0 then y else even_sum (n - 1) x (x * y)
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 9
+// 5.0

@@ -62,6 +62,8 @@ pub(super) enum Target {
     Function(DefinitionId, Bindings),
     /// A C function
     Extern,
+    /// The drop of a type, read from its type info
+    Drop(Type),
     /// A function value
     Value,
 }
@@ -71,8 +73,13 @@ pub(super) fn resolve(value: &Value, scope: &Scope, kind: &impl Fn(DefinitionId)
     let (id, bindings) = match scope.resolver().definition_of(*value) {
         Some((id, None)) => (id, Bindings::Identity),
         Some((id, Some(bindings))) => (id, Bindings::Explicit(bindings)),
-        None if matches!(scope.prim(*value), Some((_, Prim::Extern(_)))) => return Target::Extern,
-        None => return Target::Value,
+        None => {
+            return match scope.prim(*value) {
+                Some((_, Prim::Extern(_))) => Target::Extern,
+                Some((_, Prim::DropOf(typ))) => Target::Drop(*typ),
+                _ => Target::Value,
+            };
+        },
     };
     match kind(id) {
         Kind::Function => Target::Function(id, bindings),

@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <time.h>
 #ifdef _WIN32
@@ -150,6 +151,75 @@ void ante_frame_free(void* frame, size_t size) {
     }
     *(void**)frame = cache->freed[class];
     cache->freed[class] = frame;
+}
+
+// A drop built at runtime, kept until the program ends since a function value may hold it
+// TODO: Free an interned drop once nothing refers to it
+typedef struct InternedDrop {
+    struct InternedDrop* next;
+    size_t size;
+    uint64_t hash;
+    // Its fields are pointers and 64-bit integers
+    uint64_t value[];
+} InternedDrop;
+
+static InternedDrop** interned_drops;
+static size_t interned_drop_buckets;
+static size_t interned_drop_count;
+
+#ifdef _WIN32
+static SRWLOCK interned_drops_lock = SRWLOCK_INIT;
+#define lock_interned_drops() AcquireSRWLockExclusive(&interned_drops_lock)
+#define unlock_interned_drops() ReleaseSRWLockExclusive(&interned_drops_lock)
+#else
+static pthread_mutex_t interned_drops_lock = PTHREAD_MUTEX_INITIALIZER;
+#define lock_interned_drops() pthread_mutex_lock(&interned_drops_lock)
+#define unlock_interned_drops() pthread_mutex_unlock(&interned_drops_lock)
+#endif
+
+static void grow_interned_drops(void) {
+    size_t buckets = interned_drop_buckets == 0 ? 64 : interned_drop_buckets * 2;
+    InternedDrop** grown = calloc(buckets, sizeof(InternedDrop*));
+    if (grown == NULL) abort();
+    for (size_t bucket = 0; bucket < interned_drop_buckets; bucket++) {
+        InternedDrop* entry = interned_drops[bucket];
+        while (entry != NULL) {
+            InternedDrop* next = entry->next;
+            entry->next = grown[entry->hash & (buckets - 1)];
+            grown[entry->hash & (buckets - 1)] = entry;
+            entry = next;
+        }
+    }
+    free(interned_drops);
+    interned_drops = grown;
+    interned_drop_buckets = buckets;
+}
+
+// Returns the kept copy of the `size` bytes at `value`
+void* ante_intern_drop(const void* value, size_t size) {
+    uint64_t hash = 0xcbf29ce484222325u;
+    for (size_t i = 0; i < size; i++) {
+        hash = (hash ^ ((const unsigned char*)value)[i]) * 0x100000001b3u;
+    }
+    lock_interned_drops();
+    if (interned_drop_count >= interned_drop_buckets) grow_interned_drops();
+    InternedDrop** bucket = &interned_drops[hash & (interned_drop_buckets - 1)];
+    InternedDrop* entry = *bucket;
+    while (entry != NULL && !(entry->hash == hash && entry->size == size && memcmp(entry->value, value, size) == 0)) {
+        entry = entry->next;
+    }
+    if (entry == NULL) {
+        entry = malloc(sizeof(InternedDrop) + size);
+        if (entry == NULL) abort();
+        entry->next = *bucket;
+        entry->size = size;
+        entry->hash = hash;
+        memcpy(entry->value, value, size);
+        *bucket = entry;
+        interned_drop_count++;
+    }
+    unlock_interned_drops();
+    return entry->value;
 }
 
 /* Used by Ante's stdlib to write to stdout and stderr portably */

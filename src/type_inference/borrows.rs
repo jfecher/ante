@@ -22,7 +22,6 @@
 //! - We drop each value that is still owned when it goes out of scope, see [super::drops].
 
 use super::free_variables::BranchResume;
-use std::collections::BTreeSet;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -40,73 +39,90 @@ use crate::{
     type_inference::{
         Locateable, TypeChecker,
         affine::{MoveScope, MoveTracker, PlaceExprRoot},
-        drops::{BranchEnd, ChainState, ClosureState, DropScope, DropScopeKind, InPlaceLambda, InPlaceState},
+        drops::{
+            ChainState, ClosureState, DropScope, DropScopeKind, InPlaceLambda, InPlaceState, LambdaMove, LambdaMoves,
+        },
         fresh_expr::DropSlot,
-        value_impls::{Owned, OwnedRoot},
+        implicits::ScopeId,
+        ownership::{Cond, Decisions},
     },
 };
 
 use super::{
-    free_variables::FreeVars,
     generics::Generic,
     places::{EntryRoot, Place, PlaceEntry, PlaceRoot, ScopeDepth},
-    types::{ForallGenerics, FunctionType, GenericSubstitutions, PrimitiveType, Type, TypeBindings},
+    types::{ForallGenerics, FunctionType, GenericSubstitutions, PrimitiveType, Type, TypeBindings, TypeVariableId},
 };
 
 impl<'local, 'inner> TypeChecker<'local, 'inner> {
-    pub(super) fn check_borrows(&mut self, definition: &cst::Definition, depth: ScopeDepth) {
-        let mut checker = BorrowChecker {
-            tc: self,
-            name_depths: FxHashMap::default(),
-            function_depth: None,
-            frame_depth: None,
-            reported_escapes: FxHashSet::default(),
-            reported_resumes: FxHashSet::default(),
-            uses: Vec::new(),
-            place_bindings: FxHashSet::default(),
-            borrow_sites: Vec::new(),
-            parents: FxHashMap::default(),
-            lambda_mutations: FxHashMap::default(),
-            moves: MoveTracker::default(),
-            drop_scopes: Vec::new(),
-            taken_apart: FxHashSet::default(),
-            dropping_on_abort: false,
-            in_flight: Vec::new(),
-            abort_drops: FxHashMap::default(),
-            function_rows: Vec::new(),
-            chains: Vec::new(),
-            item_names: FxHashSet::default(),
-            tail_resumes: FxHashSet::default(),
-            loop_parts: Vec::new(),
-            in_place: Vec::new(),
-            finished_in_place: Vec::new(),
-            in_place_base: None,
-            balancing_in_place: false,
-            closures: Vec::new(),
-            diverged: false,
-            never_dropped: FxHashSet::default(),
-        };
-        // Top-level definitions are never dropped so we bind their names before entering any drop scope
-        checker.record_name_depths_in_pattern(definition.pattern, depth, true);
-        checker.bind_resume_captures();
-
-        // The drops we insert are type checked after their impls are already found, so there is
-        // no need to request them here. See [super::value_impls]
-        let requests_value_impls = std::mem::replace(&mut checker.tc.requests_value_impls, false);
-        checker.enter_drop_scope(DropScopeKind::Block);
-        checker.walk_expr(definition.rhs, depth, Use::Move);
-        checker.exit_drop_scope(definition.rhs);
-        checker.tc.requests_value_impls = requests_value_impls;
+    /// Walk the current item for moves and drops, leaving what it finds to be settled
+    pub(super) fn check_ownership(&mut self, depth: ScopeDepth) {
+        self.walk_item(depth, Phase::Ownership);
     }
+
+    /// Add a `Copy` parameter for each move the current item can't make. True if any were added.
+    pub(super) fn assume_copies(&mut self) -> bool {
+        self.settling_ownership(|checker| checker.assume_copies()).unwrap_or(false)
+    }
+
+    /// Report each use of a moved value in the current item and build the drops it needs
+    pub(super) fn settle_ownership(&mut self) {
+        self.settling_ownership(|checker| checker.settle());
+    }
+
+    /// Run `f` on what the ownership walk left for the current item, if it was walked
+    fn settling_ownership<T>(&mut self, f: impl FnOnce(&mut BorrowChecker) -> T) -> Option<T> {
+        let decisions = self.item.decisions.take()?;
+        let mut checker = BorrowChecker::new(self, Phase::Ownership);
+        checker.decisions = decisions;
+        checker.settling = true;
+        let result = f(&mut checker);
+        let decisions = std::mem::take(&mut checker.decisions);
+        self.item.decisions = Some(decisions);
+        Some(result)
+    }
+
+    /// Check that each reference in the current item is valid wherever it is used
+    pub(super) fn check_references(&mut self, depth: ScopeDepth) {
+        self.walk_item(depth, Phase::References);
+    }
+
+    fn walk_item(&mut self, depth: ScopeDepth, phase: Phase) {
+        let Some(definition) = self.current_definition() else { return };
+
+        let mut checker = BorrowChecker::new(self, phase);
+        // Top-level definitions are never dropped so we bind their names before entering any drop scope
+        checker.index_parents(definition.rhs);
+        checker.record_name_depths_in_pattern(definition.pattern, depth, Cond::TRUE);
+        checker.bind_resume_captures();
+        checker.enter_drop_scope(DropScopeKind::Block);
+        checker.walk_expr(definition.rhs, depth, Use::MOVE);
+        checker.exit_drop_scope(definition.rhs);
+        if phase == Phase::Ownership {
+            let decisions = std::mem::take(&mut checker.decisions);
+            self.item.decisions = Some(decisions);
+        }
+    }
+}
+
+/// Which half of the borrow check a walk performs. Both track moves the same way.
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub(super) enum Phase {
+    /// Reports uses of moved values and inserts drops
+    Ownership,
+    /// Checks that each reference is valid where it is used and where it escapes to
+    References,
 }
 
 /// How the value of a place expression is used
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Use {
-    /// The value is moved out of the place, unless its type is `Copy`
-    Move,
+    /// The value is moved out of the place if the condition holds, unless its type is `Copy`
+    Move(Cond),
     /// The value is read in place, so it must not have been moved
     Borrow,
+    /// A reference to the place is made, so it must not have been moved
+    Refer,
     /// Only part of the value is used, or it is written to. We check whether that part was
     /// moved where the part itself is used instead.
     Inspect,
@@ -118,10 +134,35 @@ impl Use {
         self != Use::Inspect
     }
 
+    /// A use which moves the value out of its place
+    const MOVE: Use = Use::Move(Cond::TRUE);
+
     /// Returns this use but without moving the value out of its place
     fn without_move(self) -> Use {
-        if self == Use::Move { Use::Borrow } else { self }
+        if matches!(self, Use::Move(_)) { Use::Borrow } else { self }
     }
+
+    /// Returns this use but only moving the value out of its place if `cond` holds as well
+    fn moving_if(self, cond: Cond, decisions: &mut Decisions) -> Use {
+        match self {
+            Use::Move(_) if cond.is_false() => Use::Borrow,
+            Use::Move(moves) => Use::Move(decisions.and(moves, cond)),
+            other => other,
+        }
+    }
+
+    /// Returns the use of a place this use makes a reference to
+    fn referring(self) -> Use {
+        if self == Use::Inspect { Use::Inspect } else { Use::Refer }
+    }
+}
+
+/// Which alternative of an or-pattern a pattern is within, if any
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum OrAlternative {
+    None,
+    First,
+    Other,
 }
 
 /// The kind of lambda being walked
@@ -129,14 +170,40 @@ impl Use {
 enum LambdaKind {
     /// A closure. Its body runs when it is called rather than where it is written.
     Closure,
-    /// The body of a `handle` with this handler name. This runs in place.
-    HandleBody(NameId),
+    /// The body of a `handle`. This runs in place.
+    HandleBody,
     /// A branch of a `handle`. This may run multiple times if it uses `resume`.
     HandlerBranch { resume: NameId, uses_resume: bool },
 }
 
 pub(super) struct BorrowChecker<'a, 'local, 'inner> {
     pub(super) tc: &'a mut TypeChecker<'local, 'inner>,
+
+    pub(super) phase: Phase,
+
+    /// The scope being walked, whose implicits copy what is created in it
+    pub(super) scope: ScopeId,
+
+    /// True if the function being walked gains a `Copy` parameter for a move it can't make
+    pub(super) assumes: bool,
+
+    /// What the ownership walk leaves to be settled once the item is walked
+    pub(super) decisions: Decisions,
+
+    /// True once the item is walked and its decisions are being settled
+    pub(super) settling: bool,
+
+    /// Each binding which owns its value only if the condition holds
+    pub(super) binding_guards: FxHashMap<NameId, Cond>,
+
+    /// Whether each closure with this `once` variable is a `once fn`, where not yet known
+    pub(super) pending_once: FxHashMap<TypeVariableId, Cond>,
+
+    /// Each capture the closures walked so far may take by value, and whether they do
+    pub(super) owned_captures: FxHashMap<ExprId, Vec<(NameId, Cond)>>,
+
+    /// Stack of each lambda being walked. Innermost lambda is last.
+    pub(super) lambdas: Vec<ExprId>,
 
     /// The scope depth each local name was bound at
     name_depths: FxHashMap<NameId, ScopeDepth>,
@@ -165,9 +232,11 @@ pub(super) struct BorrowChecker<'a, 'local, 'inner> {
     /// of an escaping place after the fact.
     borrow_sites: Vec<ExprId>,
 
-    /// Maps each expression to the one it is nested within, so that [Self::escape_location] can
-    /// widen a borrow outwards to the expression which actually extended its lifetime.
-    parents: FxHashMap<ExprId, ExprId>,
+    /// Maps each expression of the item to the one it is nested within
+    pub(super) parents: FxHashMap<ExprId, ExprId>,
+
+    /// Maps each expression of the item to the innermost lambda it is within
+    pub(super) enclosing_lambda: FxHashMap<ExprId, ExprId>,
 
     /// The places each closure walked so far mutates when called
     lambda_mutations: FxHashMap<ExprId, Vec<PlaceEntry>>,
@@ -184,9 +253,8 @@ pub(super) struct BorrowChecker<'a, 'local, 'inner> {
     /// does not run its body in a coroutine.
     pub(super) never_dropped: FxHashSet<NameId>,
 
-    /// True while collecting the drops of a [DropSlot::OnAbort]. A value which cannot be dropped
-    /// there is leaked rather than reported.
-    pub(super) dropping_on_abort: bool,
+    /// Whether the drop being built runs when a call or handle unwinds
+    pub(super) on_abort: bool,
 
     /// Each expression of the function being walked whose value is evaluated but not yet used, such
     /// as an argument of a call whose later arguments are still being evaluated or a field of a
@@ -194,10 +262,10 @@ pub(super) struct BorrowChecker<'a, 'local, 'inner> {
     pub(super) in_flight: Vec<ExprId>,
 
     /// The expression dropping each whole place when the lambda being walked unwinds
-    pub(super) abort_drops: FxHashMap<super::value_impls::Owned, ExprId>,
+    pub(super) abort_drops: FxHashMap<Place, ExprId>,
 
-    /// Stack of effect rows for each enclosing lambda. Innermost lambda is last.
-    pub(super) function_rows: Vec<Type>,
+    /// Each variant field being dropped part by part, with the variable referring to it
+    pub(super) variant_fields: Vec<(Place, NameId)>,
 
     /// Names defined by the item being checked. These outlive everything within the item.
     pub(super) item_names: FxHashSet<NameId>,
@@ -227,9 +295,17 @@ pub(super) struct BorrowChecker<'a, 'local, 'inner> {
     /// the one its body starts in
     in_place_base: Option<usize>,
 
-    /// True while collecting drops for [Self::balance_in_place]. A value which cannot be dropped
-    /// there without adding to the effects of the lambda it is in is leaked instead.
-    pub(super) balancing_in_place: bool,
+    /// Each move or assignment made so far which a lambda being walked may make while running in place
+    pub(super) lambda_moves: Vec<LambdaMove>,
+
+    /// The flag of each place whose declaring call or handle hasn't been reached yet
+    pub(super) move_flags: FxHashMap<Place, NameId>,
+
+    /// Each flag a drop which was built reads
+    pub(super) read_flags: FxHashSet<NameId>,
+
+    /// Each flag the function owning its place declares
+    pub(super) declared_flags: FxHashSet<NameId>,
 
     /// Stack of each lambda whose body is being walked. Innermost lambda is last.
     /// Each entry is `None` unless it is a closure which is called rather than run in place.
@@ -252,15 +328,111 @@ pub(super) struct LoopState {
 }
 
 impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
+    fn new(tc: &'a mut TypeChecker<'local, 'inner>, phase: Phase) -> Self {
+        let assumes = tc.inferred_function().is_some();
+        BorrowChecker {
+            tc,
+            phase,
+            scope: ScopeId::ROOT,
+            assumes,
+            decisions: Decisions::default(),
+            settling: false,
+            binding_guards: FxHashMap::default(),
+            pending_once: FxHashMap::default(),
+            owned_captures: FxHashMap::default(),
+            lambdas: Vec::new(),
+            name_depths: FxHashMap::default(),
+            function_depth: None,
+            frame_depth: None,
+            reported_escapes: FxHashSet::default(),
+            reported_resumes: FxHashSet::default(),
+            uses: Vec::new(),
+            place_bindings: FxHashSet::default(),
+            borrow_sites: Vec::new(),
+            parents: FxHashMap::default(),
+            enclosing_lambda: FxHashMap::default(),
+            lambda_mutations: FxHashMap::default(),
+            moves: MoveTracker::default(),
+            drop_scopes: Vec::new(),
+            taken_apart: FxHashSet::default(),
+            on_abort: false,
+            in_flight: Vec::new(),
+            abort_drops: FxHashMap::default(),
+            variant_fields: Vec::new(),
+            chains: Vec::new(),
+            item_names: FxHashSet::default(),
+            tail_resumes: FxHashSet::default(),
+            loop_parts: Vec::new(),
+            in_place: Vec::new(),
+            finished_in_place: Vec::new(),
+            in_place_base: None,
+            lambda_moves: Vec::new(),
+            move_flags: FxHashMap::default(),
+            read_flags: FxHashSet::default(),
+            declared_flags: FxHashSet::default(),
+            closures: Vec::new(),
+            diverged: false,
+            never_dropped: FxHashSet::default(),
+        }
+    }
+
+    /// True while moves are checked and drops inserted
+    pub(super) fn owns(&self) -> bool {
+        self.phase == Phase::Ownership
+    }
+
+    /// True while references are checked
+    pub(super) fn checks_references(&self) -> bool {
+        self.phase == Phase::References
+    }
+
+    /// Enter the scope pushed for `expr`, if any, returning the scope to restore afterward
+    fn enter_scope_of(&mut self, expr: ExprId) -> ScopeId {
+        let outer = self.scope;
+        self.scope = self.tc.item.expr_scopes.get(&expr).copied().unwrap_or(outer);
+        outer
+    }
+
+    /// True if `typ` is `Copy` given the local implicits of `scope`
+    pub(super) fn is_copy(&mut self, typ: &Type, scope: ScopeId, locator: impl Locateable) -> bool {
+        if self.tc.is_trivially_copy(typ) {
+            return true;
+        }
+        // Types that failed to check have already reported an error
+        if typ.contains_error(&self.tc.bindings) {
+            return false;
+        }
+        let in_scope = self.tc.scope_implicits(scope);
+        let location = locator.locate(self.tc);
+        self.tc.type_is_copy_in(typ, location, &in_scope)
+    }
+
+    /// The scope whose implicits copy the value of the given local
+    pub(super) fn name_scope(&self, name: NameId) -> ScopeId {
+        self.decisions.name_scopes.get(&name).copied().unwrap_or(self.scope)
+    }
+
+    /// The scope whose implicits copy the value held at `place`
+    pub(super) fn place_scope(&self, place: &Place) -> ScopeId {
+        match place.root {
+            PlaceRoot::Variable(name) => self.name_scope(name),
+            PlaceRoot::Anonymous(..) => self.scope,
+        }
+    }
+
+    /// Whether evaluating `expr` of type `typ` moves its value rather than copying it
+    fn expr_not_copy(&mut self, expr: ExprId, typ: &Type) -> Cond {
+        let scope = self.tc.try_build_move_path(expr).map_or(self.scope, |place| self.place_scope(&place));
+        self.not_copy(typ, scope, expr)
+    }
+
     /// Walk `expr` at `depth`, checking that each reference is still valid when used and each
     /// variable is not moved more than once.
     ///
     /// `usage` is how the value of `expr` is used if it is a place such as `x.a.b`.
     /// Arguments and fields are always moved.
     fn walk_expr(&mut self, expr: ExprId, depth: ScopeDepth, usage: Use) {
-        for child in self.child_exprs(expr) {
-            self.parents.insert(child, expr);
-        }
+        let outer_scope = self.enter_scope_of(expr);
 
         match self.tc.resolved_expr(expr).into_owned() {
             Expr::Sequence(items) => {
@@ -289,7 +461,7 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
                 if let Some(borrowed) = self.reference_operand(definition.rhs) {
                     self.extend_temporary(borrowed);
                 }
-                self.record_name_depths_in_pattern(definition.pattern, depth, true);
+                self.record_name_depths_in_pattern(definition.pattern, depth, Cond::TRUE);
             },
             Expr::If(if_) => self.walk_if(&if_, expr, depth, usage),
             Expr::Match(match_) => self.walk_match(&match_, depth, usage),
@@ -316,7 +488,7 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
                     self.drop_before_return(expr);
                     if ret.non_local {
                         // This unwinds to the return point through the in-place lambdas it is in
-                        self.record_unwind_site(DropSlot::BeforeJump(expr), None, false);
+                        self.record_unwind_site(DropSlot::BeforeJump(expr), LambdaMoves::default(), None, false);
                     } else {
                         self.leave_closure(DropSlot::BeforeJump(expr));
                     }
@@ -326,12 +498,15 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
             Expr::Assignment(assignment) => self.walk_assignment(&assignment, expr, depth, usage),
             Expr::Reference(reference) => {
                 self.borrow_sites.push(expr);
-                if self.walk_operand(reference.rhs, depth, usage.without_move()) {
+                if self.walk_operand(reference.rhs, depth, usage.referring()) {
                     self.own_temporary(reference.rhs);
                 }
             },
             Expr::MemberAccess(access) => {
-                if self.walk_operand(access.object, depth, Use::Inspect) {
+                // A field of a temporary is read in place, as one of a variable is
+                if self.accesses_member(access.object) {
+                    self.walk_expr(access.object, depth, Use::Inspect);
+                } else if self.walk_operand(access.object, depth, Use::Inspect) {
                     self.own_temporary(access.object);
                 }
                 self.check_member_access_move(&access, expr, usage);
@@ -347,18 +522,18 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
                 // Calling a `once fn` moves it. Calling any other function borrows it.
                 let once = self.decide_callee_once(call.function);
                 if in_place {
-                    if once {
-                        self.check_once_callee_is_owned(call.function);
-                    }
-                    self.walk_expr(call.function, depth, if once { usage } else { usage.without_move() });
-                } else if !once && !self.tc.is_deref_call(call.function) {
+                    self.check_once_callee_is_owned(call.function, once);
+                    let callee_use = usage.moving_if(once, &mut self.decisions);
+                    self.walk_expr(call.function, depth, callee_use);
+                } else if !self.tc.is_deref_call(call.function) {
                     // Functions called through a reference are still owned by whatever holds them
-                    self.own_temporary(call.function);
+                    let called_in_place = self.decisions.not(once);
+                    self.own_temporary_if(call.function, called_in_place);
                 }
-                let in_place_count = self.finished_in_place.len();
+                let (in_place_count, first_move) = (self.finished_in_place.len(), self.lambda_moves.len());
                 self.walk_in_flight(call.arguments.iter().map(|argument| argument.expr), depth);
                 let in_place = self.take_in_place(in_place_count);
-                let moved = self.balance_in_place(in_place, None);
+                let moved = self.flag_lambda_moves(in_place, first_move, expr, None);
                 if let Some((path, name)) = self.instantiated_callee(call.function) {
                     self.check_mutations_spare_type_arguments(path, name, &call);
                 }
@@ -368,11 +543,12 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
                     self.drop_before_tail_resume(expr, &call);
                 }
                 if !self.diverged {
-                    self.leave_loop(&call);
+                    self.leave_loop(&call, expr);
                     if self.call_may_unwind(call.function) {
+                        self.await_unwinding(call.function, expr);
                         let effects = self.callee_effects(call.function);
                         let loop_jump = self.tc.is_loop_jump(call.function);
-                        self.drop_on_abort_excluding(expr, &moved, effects, loop_jump);
+                        self.drop_on_abort_excluding(expr, moved, effects, loop_jump);
                     }
                 }
             },
@@ -380,12 +556,7 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
             Expr::Constructor(constructor) => {
                 self.walk_in_flight(constructor.fields.iter().map(|(_, field)| *field), depth);
             },
-            Expr::Handle(handle) => {
-                let moved = self.walk_handle(&handle, depth);
-                if !self.diverged {
-                    self.drop_on_abort_excluding(expr, &moved, None, false);
-                }
-            },
+            Expr::Handle(handle) => self.walk_handle(&handle, expr, depth),
             Expr::ArrayLiteral(elements) => self.walk_in_flight(elements.iter().copied(), depth),
             Expr::Variable(path) => self.walk_variable(path, expr, usage),
             Expr::Chain(chain) => self.walk_chain(&chain, depth, usage),
@@ -404,6 +575,7 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
             },
         }
 
+        self.scope = outer_scope;
         if self.never_returns(expr) {
             self.diverged = true;
         }
@@ -411,6 +583,9 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
 
     /// Warn if the unused value of `expr` is anything but Unit
     fn warn_if_result_unused(&mut self, expr: ExprId) {
+        if !self.owns() {
+            return;
+        }
         let Some(typ) = self.tc.expr_types.get(&expr) else { return };
         let typ = typ.follow(&self.tc.bindings);
         if matches!(typ, &Type::UNIT | &Type::NEVER | &Type::ERROR) {
@@ -426,7 +601,7 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     fn walk_in_flight(&mut self, exprs: impl IntoIterator<Item = ExprId>, depth: ScopeDepth) {
         let start = self.in_flight.len();
         for expr in exprs {
-            self.walk_expr(expr, depth, Use::Move);
+            self.walk_expr(expr, depth, Use::MOVE);
             // A literal owns nothing, and the name of an intrinsic is not a value at all
             if !matches!(self.tc.resolved_expr(expr).as_ref(), Expr::Literal(_)) {
                 self.in_flight.push(expr);
@@ -453,23 +628,25 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     /// Record what the innermost loop part moved and mutated before reaching a `break` or
     /// `continue`. We need to do this here since the branch being jumped out of never reaches
     /// its end, so its state wouldn't otherwise make it to the end of the loop part.
-    pub(super) fn jump_to_loop(&mut self) {
+    pub(super) fn jump_to_loop(&mut self, jump: ExprId) {
+        let Some(Some(state)) = self.loop_parts.last() else { return };
+        self.drop_reassigned_since(state.move_scopes, DropSlot::Before(jump));
         let Some(Some(state)) = self.loop_parts.last_mut() else { return };
-        // The loop part's own scope reaches its end either way, so we only need to record the
-        // scopes within it
+        // The loop part's own scope reaches its end either way, unless it reassigns what it moved
         if self.moves.scope_count() > state.move_scopes + 1 {
-            state.jumps.push(self.moves.state_since(state.move_scopes + 1));
+            state.jumps.push(self.moves.jump_state(state.move_scopes));
         }
     }
 
     /// Record the scope depth name was bound at, and whether its type may refer to any places.
     /// owns is false if name is bound by a pattern that borrows what it matches.
-    fn bind_name(&mut self, name: NameId, depth: ScopeDepth, owns: bool) {
+    fn bind_name(&mut self, name: NameId, depth: ScopeDepth, owns: Cond) {
         self.name_depths.insert(name, depth);
+        self.decisions.name_scopes.insert(name, self.scope);
         if self.drop_scopes.is_empty() {
             self.item_names.insert(name);
-        } else if owns {
-            self.own_binding(name);
+        } else {
+            self.own_binding(name, owns);
         }
 
         let Some(typ) = self.tc.name_types.get(&name) else { return };
@@ -492,65 +669,89 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     }
 
     /// Record the scope depth of every name a pattern binds.
-    fn record_name_depths_in_pattern(&mut self, pattern: PatternId, depth: ScopeDepth, owns: bool) {
-        self.record_names_in_pattern(pattern, depth, owns, false);
+    fn record_name_depths_in_pattern(&mut self, pattern: PatternId, depth: ScopeDepth, owns: Cond) {
+        let mut wildcards = Vec::new();
+        self.record_names_in_pattern(pattern, depth, owns, OrAlternative::None, &mut wildcards);
+        self.drop_where_bound(wildcards);
     }
 
-    /// Same as [Self::record_name_depths_in_pattern] but `in_or` is set if we're within an
-    /// alternative of an or-pattern
-    fn record_names_in_pattern(&mut self, pattern: PatternId, depth: ScopeDepth, owns: bool, in_or: bool) {
+    /// Records each name in a pattern, collecting each wildcard only one alternative of an or-pattern binds
+    fn record_names_in_pattern(
+        &mut self, pattern: PatternId, depth: ScopeDepth, owns: Cond, within: OrAlternative,
+        wildcards: &mut Vec<(NameId, Cond)>,
+    ) {
+        // Name resolution links the names in each other alternative to those in the first
+        let shared = within != OrAlternative::Other;
+        let mut record_name = |this: &mut Self, name: NameId| {
+            // A wildcard is only bound by its own alternative, which drops it
+            let unshared = within != OrAlternative::None && this.tc.is_wildcard(name);
+            if unshared {
+                this.bind_name(name, depth, Cond::FALSE);
+                // A wildcard within an alias is dropped as part of it
+                if this.tc.binding_place(name) == Place::variable(name) {
+                    wildcards.push((name, owns));
+                }
+            } else if shared {
+                this.bind_name(name, depth, owns);
+            }
+        };
         match self.tc.pattern_of(pattern).as_ref() {
-            Pattern::Variable(name) => {
-                // Wildcards in one alternative aren't bound by the others, so there's nothing to
-                // drop them with once the alternatives join. Whatever they match is leaked.
-                let owns = owns && !(in_or && self.tc.is_wildcard(*name));
-                self.bind_name(*name, depth, owns);
-            },
+            Pattern::Variable(name) => record_name(self, *name),
             Pattern::Alias(name, inner) => {
-                self.bind_name(*name, depth, owns);
-                self.record_names_in_pattern(*inner, depth, owns, in_or);
+                record_name(self, *name);
+                self.record_names_in_pattern(*inner, depth, owns, within, wildcards);
             },
             Pattern::Constructor(_, args) => {
-                let owns = owns && self.pattern_moves_parts(pattern);
+                let owns = self.pattern_moves_parts(pattern, owns);
                 for arg in args {
-                    self.record_names_in_pattern(*arg, depth, owns, in_or);
+                    self.record_names_in_pattern(*arg, depth, owns, within, wildcards);
                 }
             },
             Pattern::ConstructorRest(_, args, name) => {
-                let owns = owns && self.pattern_moves_parts(pattern);
+                let owns = self.pattern_moves_parts(pattern, owns);
                 for arg in args {
-                    self.record_names_in_pattern(*arg, depth, owns, in_or);
+                    self.record_names_in_pattern(*arg, depth, owns, within, wildcards);
                 }
-                if let Some(name) = name {
-                    self.bind_name(*name, depth, owns);
+                if let Some(name) = name.filter(|_| shared) {
+                    self.bind_name(name, depth, owns);
                 }
             },
-            Pattern::TypeAnnotation(inner, _) => self.record_names_in_pattern(*inner, depth, owns, in_or),
-            // Each alternative binds the same names and name resolution links the names in the
-            // others to those in the first, so we only need to bind the first alternative's names
+            Pattern::TypeAnnotation(inner, _) => self.record_names_in_pattern(*inner, depth, owns, within, wildcards),
             Pattern::Or(alts) => {
-                if let Some(alt) = alts.first() {
-                    self.record_names_in_pattern(*alt, depth, owns, true);
+                for (index, alt) in alts.iter().enumerate() {
+                    let first = index == 0 && shared;
+                    let within = if first { OrAlternative::First } else { OrAlternative::Other };
+                    self.record_names_in_pattern(*alt, depth, owns, within, wildcards);
                 }
             },
             Pattern::Error | Pattern::Literal(_) => {},
         }
     }
 
-    /// False if `pattern` matches a `Copy` value such as a `shared` type or a reference. In
-    /// that case the pattern only copies the value's parts and they stay with its owner.
-    fn pattern_moves_parts(&mut self, pattern: PatternId) -> bool {
-        let Some(typ) = self.tc.pattern_types.get(&pattern) else { return true };
-        !self.tc.copy_impl_found(&Owned::new(OwnedRoot::Pattern(pattern)), typ)
+    /// Whether `pattern` owns what it binds given that it owns what it matches if `owns` holds
+    fn pattern_moves_parts(&mut self, pattern: PatternId, owns: Cond) -> Cond {
+        let Some(typ) = self.tc.pattern_types.get(&pattern).cloned() else { return owns };
+        if owns.is_false() {
+            return owns;
+        }
+        let moved = self.not_copy(&typ, self.scope, pattern);
+        self.decisions.and(owns, moved)
     }
 
     /// Calling a `once fn` moves it, so unless it is `Copy` we need to be able to move it out
     /// of whatever holds it. This means it can't be a global or reached through a reference or
     /// pointer.
-    fn check_once_callee_is_owned(&mut self, callee: ExprId) {
+    fn check_once_callee_is_owned(&mut self, callee: ExprId, once: Cond) {
+        if !self.owns() || once.is_false() {
+            return;
+        }
         let Some(holder) = self.unowned_holder(callee) else { return };
-        if !self.tc.expr_is_copy(callee, &self.tc.expr_types[&callee]) {
-            self.tc.report_unowned_once_call(holder, callee.locate(self.tc));
+        let typ = self.tc.expr_types[&callee].clone();
+        let moved = self.expr_not_copy(callee, &typ);
+        let moved = self.decisions.and(once, moved);
+        if !moved.is_false() {
+            let error = Diagnostic::CallOfUnownedOnceFn { holder, location: callee.locate(self.tc) };
+            self.conflict(moved, error);
         }
     }
 
@@ -578,6 +779,15 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     /// of which are never moved or dropped.
     fn reads_in_place(&self, expr: ExprId) -> bool {
         self.tc.classify_place(expr).is_some_and(|place| place.is_named())
+    }
+
+    /// True if `expr` reads a field of some value
+    fn accesses_member(&self, expr: ExprId) -> bool {
+        match self.tc.resolved_expr(expr).as_ref() {
+            Expr::TypeAnnotation(annotation) => self.accesses_member(annotation.lhs),
+            Expr::MemberAccess(_) => true,
+            _ => false,
+        }
     }
 
     fn walk_and_check_escapes(&mut self, expr: ExprId, depth: ScopeDepth, usage: Use) {
@@ -618,6 +828,9 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
 
     /// Check that `value`'s type carries only places that outlive `boundary`.
     pub(super) fn check_escapes(&mut self, value: ExprId, boundary: ScopeDepth) {
+        if !self.checks_references() {
+            return;
+        }
         let Some(typ) = self.tc.expr_types.get(&value).cloned() else { return };
         let mut atoms = Vec::new();
         self.collect_place_atoms(&typ, &mut atoms);
@@ -634,6 +847,9 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     /// `mut` reference or an assignment, to refer to a place declared inside it. The block tail and
     /// branch checks only look at one value's type, so nothing else catches this.
     fn check_outer_bindings(&mut self, boundary: ScopeDepth) {
+        if !self.checks_references() {
+            return;
+        }
         let mut escapes = Vec::new();
         for name in &self.place_bindings {
             if self.name_depths.get(name).is_none_or(|depth| *depth >= boundary) {
@@ -674,6 +890,9 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     /// Error if a store through a parameter made it refer to another parameter or to a resume
     /// made within the lambda. What a parameter refers to belongs to the caller, so it outlives both.
     fn check_parameter_places(&mut self, parameters: &[cst::Parameter], body_depth: ScopeDepth) {
+        if !self.checks_references() {
+            return;
+        }
         let mut names = Vec::new();
         let context = self.tc.current_extended_context();
         for parameter in parameters {
@@ -808,6 +1027,22 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         }
     }
 
+    /// Remember which expression each expression within `root` is nested in
+    fn index_parents(&mut self, root: ExprId) {
+        let mut pending = vec![(root, None)];
+        while let Some((expr, lambda)) = pending.pop() {
+            let resolved = self.tc.resolved_expr(expr);
+            let lambda = if matches!(resolved.as_ref(), Expr::Lambda(_)) { Some(expr) } else { lambda };
+            for child in resolved.children() {
+                self.parents.insert(child, expr);
+                if let Some(lambda) = lambda {
+                    self.enclosing_lambda.insert(child, lambda);
+                }
+                pending.push((child, lambda));
+            }
+        }
+    }
+
     /// Every expression directly nested within `expr`
     pub(super) fn child_exprs(&self, expr: ExprId) -> Vec<ExprId> {
         self.tc.resolved_expr(expr).children()
@@ -935,6 +1170,9 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     }
 
     fn check_instantiation(&mut self, path: PathId, name: TopLevelName) {
+        if !self.checks_references() {
+            return;
+        }
         let Some((_, body, substitutions)) = self.instantiation(path, name) else { return };
 
         // An impl provides each method of the dictionary it is or returns
@@ -956,6 +1194,9 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
 
     /// A trait method is instantiated where it is read from its dictionary
     fn check_method_instantiation(&mut self, expr: ExprId) {
+        if !self.checks_references() {
+            return;
+        }
         if let Some((path, name)) = self.instantiated_trait_member(expr) {
             return self.check_instantiation(path, name);
         }
@@ -1056,6 +1297,9 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     /// callee cannot look inside a type argument to derive new references from it, so only the
     /// unstable references it already holds are at risk.
     fn check_mutations_spare_type_arguments(&mut self, path: PathId, name: TopLevelName, call: &cst::Call) {
+        if !self.checks_references() {
+            return;
+        }
         let Some((generics, body, substitutions)) = self.instantiation(path, name) else { return };
         let Type::Function(function) = body.as_ref() else { return };
 
@@ -1188,6 +1432,9 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
 
     /// Check that no place `typ` may refer to was moved, or mutated since `holder` was assigned
     fn check_referents(&mut self, typ: &Type, locator: impl Locateable, holder: Option<&Place>) {
+        if !self.checks_references() {
+            return;
+        }
         let mut entries = Vec::new();
         self.tc.collect_place_entries(typ, &mut entries);
 
@@ -1231,37 +1478,56 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     /// Emits a diagnostic if the path was already moved.
     /// Only emits the first error per path to avoid noisy duplicate diagnostics.
     fn check_use_of_move_path(&mut self, path: &Place, locator: impl Locateable) {
-        if self.moves.errored.contains(path) {
+        if !self.owns() {
+            // Already reported, so we only keep track of the paths for [Self::check_referents]
+            if self.moves.moved(path).is_some() {
+                self.moves.errored.insert(path.clone());
+            }
             return;
         }
-
-        if let Some((_, moved_in)) = self.moves.moved(path) {
-            let name = path.display_name(self.tc.current_extended_context());
-            let location = locator.locate(self.tc);
-            let moved_in = moved_in.clone();
-            self.tc.compiler.accumulate(Diagnostic::UseOfMovedValue { name, location, moved_in });
-            self.moves.errored.insert(path.clone());
+        let moves = self.moves.possible_moves(path);
+        if moves.is_empty() {
+            return;
         }
+        let name = path.display_name(self.tc.current_extended_context());
+        let location = locator.locate(self.tc);
+        let errors = mapvec(moves, |(_, moved_in, cond)| {
+            (cond, Diagnostic::UseOfMovedValue { name: name.clone(), location: location.clone(), moved_in })
+        });
+        self.conflict_among(Some(path.clone()), errors);
     }
 
     /// Emit errors for any variable declared outside `body_scope` that was moved within it
     fn check_moves_in_repeated_context(
         &mut self, body_scope: &MoveScope, body_depth: ScopeDepth, context: RepeatedContext,
     ) {
-        for (path, location) in self.outer_moves(body_scope, body_depth, &[]) {
+        if !self.owns() {
+            return;
+        }
+        for (path, location, cond) in self.outer_moves(body_scope, body_depth, &[]) {
+            // A loop drops what it assigned to a place moved before it, so moving that value is allowed
+            let restores = matches!(context, RepeatedContext::ForLoop | RepeatedContext::WhileLoop);
+            let earlier = self.moves.possible_moves(&path);
+            let earlier =
+                earlier.iter().filter(|(moved, at, _)| path.is_within(moved) && (restores || *at == location));
+            let kept = self.decisions.any(earlier.map(|(.., cond)| *cond));
+            let kept = self.decisions.not(kept);
+            let cond = self.decisions.and(cond, kept);
             let name = path.display_name(self.tc.current_extended_context());
-            self.tc.compiler.accumulate(Diagnostic::MoveInRepeatedContext { name, context, location });
+            self.conflict(cond, Diagnostic::MoveInRepeatedContext { name, context, location });
         }
     }
 
     /// Each place declared outside the given body that was moved within it, other than those the
     /// body owns
-    fn outer_moves(&self, body_scope: &MoveScope, body_depth: ScopeDepth, owned: &[Place]) -> Vec<(Place, Location)> {
-        let moved = body_scope.moved_paths().filter(|(path, _)| {
+    fn outer_moves(
+        &self, body_scope: &MoveScope, body_depth: ScopeDepth, owned: &[Place],
+    ) -> Vec<(Place, Location, Cond)> {
+        let moved = body_scope.moved_paths().filter(|(path, ..)| {
             self.atom_depth(path).is_some_and(|depth| depth < body_depth)
                 && !owned.iter().any(|place| path.is_within(place))
         });
-        mapvec(moved, |(path, location)| (path.clone(), location.clone()))
+        mapvec(moved, |(path, location, cond)| (path.clone(), location.clone(), cond))
     }
 
     /// What a closure captures by reference still belongs to the code around it, so it must hold
@@ -1270,22 +1536,41 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     fn check_moves_out_of_reference_captures(
         &mut self, lambda: ExprId, body_scope: &MoveScope, body_depth: ScopeDepth, exits: &[(MoveScope, DropSlot)],
     ) {
-        let moved = self.tc.current_extended_context().moved_captures(lambda).cloned().unwrap_or_default();
-        let owned = mapvec(moved, |name| self.tc.binding_place(name));
-        let mut reported = FxHashSet::default();
+        if !self.owns() {
+            return;
+        }
+        let owned = mapvec(self.captures_taken(lambda), |(name, takes)| (self.tc.binding_place(name), takes));
+        // Only the first of these is reported for each path
+        let mut errors: Vec<(Place, Vec<(Cond, Diagnostic)>)> = Vec::new();
         let exits = exits.iter().map(|(moves, slot)| (moves, Some(*slot)));
         for (moves, slot) in std::iter::once((body_scope, None)).chain(exits) {
-            for (path, location) in self.outer_moves(moves, body_depth, &owned) {
-                if reported.insert(path.clone()) {
-                    let name = path.display_name(self.tc.current_extended_context());
-                    let exit = slot.map(|slot| match slot {
-                        DropSlot::BeforeJump(jump) => CaptureExit::Return(jump.locate(self.tc)),
-                        DropSlot::OnAbort(site) => CaptureExit::Unwind(site.locate(self.tc)),
-                        _ => unreachable!("a closure is only left early by returning or unwinding"),
-                    });
-                    self.tc.compiler.accumulate(Diagnostic::MoveOutOfReferenceCapture { name, location, exit });
+            for (path, location, cond) in self.outer_moves(moves, body_depth, &[]) {
+                // What the closure takes by value is its own to move
+                let mut cond = cond;
+                for (place, takes) in &owned {
+                    if path.is_within(place) {
+                        let left = self.decisions.not(*takes);
+                        cond = self.decisions.and(cond, left);
+                    }
+                }
+                if cond.is_false() {
+                    continue;
+                }
+                let name = path.display_name(self.tc.current_extended_context());
+                let exit = slot.map(|slot| match slot {
+                    DropSlot::BeforeJump(jump) => CaptureExit::Return(jump.locate(self.tc)),
+                    DropSlot::OnAbort(site) => CaptureExit::Unwind(site.locate(self.tc)),
+                    _ => unreachable!("a closure is only left early by returning or unwinding"),
+                });
+                let error = (cond, Diagnostic::MoveOutOfReferenceCapture { name, location, exit });
+                match errors.iter_mut().find(|(reported, _)| *reported == path) {
+                    Some((_, of_path)) => of_path.push(error),
+                    None => errors.push((path, vec![error])),
                 }
             }
+        }
+        for (_, of_path) in errors {
+            self.conflict_among(None, of_path);
         }
     }
 
@@ -1293,6 +1578,9 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     fn check_invalidations_in_repeated_context(
         &mut self, uses: &Uses, body_depth: ScopeDepth, context: RepeatedContext,
     ) {
+        if !self.checks_references() {
+            return;
+        }
         for (holder, (location, entries)) in uses {
             if self.atom_depth(holder).is_none_or(|depth| depth >= body_depth) {
                 continue;
@@ -1305,30 +1593,36 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         }
     }
 
-    /// Record a move against the outer move tracker for each non-Copy free variable the closure
-    /// `id` captures by value
-    fn record_move_captures(&mut self, id: ExprId, self_name: Option<NameId>) {
-        let extended = self.tc.current_extended_context();
-        if !extended.is_move_closure(id) && extended.moved_captures(id).is_none_or(BTreeSet::is_empty) {
-            return;
-        }
-        let mut context = FreeVars::default();
-        if let Some(name) = self_name {
-            context.defined_in_fn.insert(name);
-        }
-        context.find_free_variables(id, self.tc);
-
+    /// Record a move of each non-Copy variable the closure `id` captures by value, made at `expr`
+    fn record_move_captures(&mut self, id: ExprId, expr: ExprId) {
         let location = id.locate(self.tc);
-        for name in &context.free_vars {
-            if !self.tc.current_extended_context().captures_by_value(id, *name) {
-                continue;
-            }
-            let typ = self.tc.name_types[name].clone();
-            if !self.tc.expr_is_copy(context.use_sites[name], &typ) {
-                let move_path = self.tc.binding_place(*name);
-                self.moves.record_move(move_path, location.clone());
-            }
+        for (name, takes) in self.captures_taken(id) {
+            self.use_value_in_closures(name);
+            let typ = self.tc.name_types[&name].clone();
+            let not_copy = self.not_copy(&typ, self.name_scope(name), id);
+            let place = self.tc.binding_place(name);
+            self.record_move_if(place, expr, location.clone(), takes, not_copy);
         }
+    }
+
+    /// Record a move of `place` made at `expr` if `moves` and `not_copy` both hold
+    fn record_move_if(&mut self, place: Place, expr: ExprId, location: Location, moves: Cond, not_copy: Cond) {
+        let moved = self.decisions.and(moves, not_copy);
+        // A name each alternative binds elsewhere is moved from wherever it was bound
+        let alternates = self.tc.item.binding_alternates.iter();
+        let alternates =
+            alternates.filter_map(|(first, other)| Some((place.rebased(first, other)?, first.excludes(other))));
+        for (alternate, exclusive) in alternates.collect::<Vec<_>>() {
+            if !exclusive {
+                let name = place.display_name(self.tc.current_extended_context());
+                // TODO: Allow this move by tracking which alternative matched
+                self.conflict(moved, Diagnostic::MoveOfAmbiguousBinding { name, location: location.clone() });
+            }
+            self.log_move(&alternate, expr, moved);
+            self.moves.record_move(alternate, location.clone(), moved);
+        }
+        self.log_move(&place, expr, moved);
+        self.moves.record_move(place, location, moved);
     }
 
     fn move_path_of_assignment_lhs(&self, lhs: ExprId) -> Option<Place> {
@@ -1346,6 +1640,9 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
             _ => return,
         };
 
+        if usage != Use::Refer {
+            self.use_value_in_closures(name);
+        }
         let move_path = self.tc.binding_place(name);
         let typ = self.tc.path_types[&path].clone();
         if usage.checks_moves() {
@@ -1353,9 +1650,9 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
             self.check_referents(&typ, path, Some(&move_path));
         }
 
-        if usage == Use::Move && !self.tc.expr_is_copy(expr, &typ) {
-            let location = path.locate(self.tc);
-            self.moves.record_move(move_path, location);
+        if let Use::Move(moves) = usage {
+            let not_copy = self.expr_not_copy(expr, &typ);
+            self.record_move_if(move_path, expr, path.locate(self.tc), moves, not_copy);
         }
     }
 
@@ -1381,12 +1678,10 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
             self.check_use_of_move_path(&move_path, expr);
         }
 
-        if usage == Use::Move {
+        if let Use::Move(moves) = usage {
             let field_type = self.tc.expr_types[&expr].clone();
-            if !self.tc.expr_is_copy(expr, &field_type) {
-                let location = expr.locate(self.tc);
-                self.moves.record_move(move_path, location);
-            }
+            let not_copy = self.expr_not_copy(expr, &field_type);
+            self.record_move_if(move_path, expr, expr.locate(self.tc), moves, not_copy);
         }
     }
 
@@ -1399,12 +1694,12 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         let else_ = match if_.else_ {
             Some(else_) => {
                 let scope = self.walk_branch(else_, new_depth, usage, false);
-                (scope, BranchEnd::Slot(DropSlot::After(else_)))
+                (scope, DropSlot::After(else_))
             },
-            None => (Some(MoveScope::default()), BranchEnd::Slot(DropSlot::Otherwise(expr))),
+            None => (Some(MoveScope::default()), DropSlot::Otherwise(expr)),
         };
 
-        let branches = vec![(then_scope, BranchEnd::Slot(DropSlot::After(if_.then))), else_];
+        let branches = vec![(then_scope, DropSlot::After(if_.then)), else_];
         let branches = self.balance_branches(branches, new_depth);
         self.moves.merge_branches_into_parent(branches);
     }
@@ -1426,18 +1721,14 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         let state = self.chains.pop().expect("the chain pushed above");
 
         // Balance the failures so that each one owns the same values before the `else` runs
-        let failures =
-            mapvec(state.fallthroughs, |(moves, expr)| (Some(moves), BranchEnd::Slot(DropSlot::BeforeJump(expr))));
+        let failures = mapvec(state.fallthroughs, |(moves, expr)| (Some(moves), DropSlot::BeforeJump(expr)));
         let failures = self.balance_branches(failures, new_depth);
         self.moves.push_scope();
         self.moves.merge_branches_into_parent(failures);
         self.enter_drop_scope(DropScopeKind::Block);
         let else_ = self.finish_branch(chain.else_, new_depth, usage, false);
 
-        let branches = vec![
-            (body, BranchEnd::Slot(DropSlot::After(chain.body))),
-            (else_, BranchEnd::Slot(DropSlot::After(chain.else_))),
-        ];
+        let branches = vec![(body, DropSlot::After(chain.body)), (else_, DropSlot::After(chain.else_))];
         let branches = self.balance_branches(branches, new_depth);
         self.moves.merge_branches_into_parent(branches);
     }
@@ -1446,7 +1737,7 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     /// so it always moves out of whatever it reads and we return true so the caller can own it.
     fn walk_operand(&mut self, expr: ExprId, depth: ScopeDepth, usage: Use) -> bool {
         let place = self.reads_in_place(expr);
-        self.walk_expr(expr, depth, if place { usage } else { Use::Move });
+        self.walk_expr(expr, depth, if place { usage } else { Use::MOVE });
         !place
     }
 
@@ -1487,7 +1778,19 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
 
         // Patterns that bind nothing leave what they match with its owner. The same goes for
         // patterns matching a `Copy` value such as a `shared` type since they only copy its parts.
-        let patterns_own = binds && !self.tc.expr_is_copy(match_.expression, &self.tc.expr_types[&match_.expression]);
+        let scrutinee_type = self.tc.expr_types[&match_.expression].clone();
+        let patterns_own = match binds {
+            true => self.expr_not_copy(match_.expression, &scrutinee_type),
+            false => Cond::FALSE,
+        };
+
+        // A case matching all of what a `Drop` impl is dropping takes it apart as well
+        let scrutinee = self.tc.local_variable(match_.expression);
+        if scrutinee.is_some_and(|name| self.taken_apart.contains(&name)) {
+            for (pattern, _) in &match_.cases {
+                self.take_apart_names(*pattern);
+            }
+        }
 
         let branch_depth = new_depth.deeper();
         let mut branches = Vec::with_capacity(match_.cases.len());
@@ -1495,13 +1798,29 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
             self.moves.push_scope();
             self.enter_drop_scope(DropScopeKind::Block);
 
+            let outer_scope = self.enter_scope_of(*branch);
             self.record_name_depths_in_pattern(*pattern, branch_depth, patterns_own);
 
             let scope = self.finish_branch(*branch, branch_depth, usage, false);
-            branches.push((scope, BranchEnd::Slot(DropSlot::After(*branch))));
+            self.scope = outer_scope;
+            branches.push((scope, DropSlot::After(*branch)));
         }
         let branches = self.balance_branches(branches, branch_depth);
         self.moves.merge_branches_into_parent(branches);
+    }
+
+    /// Mark each name `pattern` binds to all of what it matches to be taken apart rather than dropped
+    fn take_apart_names(&mut self, pattern: PatternId) {
+        match self.tc.pattern_of(pattern).as_ref() {
+            Pattern::Variable(name) => drop(self.taken_apart.insert(*name)),
+            Pattern::Alias(name, inner) => {
+                self.taken_apart.insert(*name);
+                self.take_apart_names(*inner);
+            },
+            Pattern::TypeAnnotation(inner, _) => self.take_apart_names(*inner),
+            Pattern::Or(alts) => alts.iter().for_each(|alt| self.take_apart_names(*alt)),
+            Pattern::Constructor(..) | Pattern::ConstructorRest(..) | Pattern::Literal(_) | Pattern::Error => (),
+        }
     }
 
     /// Track a body's moves, mutations, and uses of unstable references
@@ -1564,10 +1883,14 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         if !self.diverged {
             self.drop_assigned(assignment, expr);
         }
+        if let Some(name) = self.tc.assigned_var(self.tc.assignment_target(assignment.lhs)) {
+            self.assign_in_closure(name);
+        }
 
         // The LHS always holds a value after an assignment.
         if let Some(path) = self.move_path_of_assignment_lhs(assignment.lhs) {
             self.moves.clear_moves(&path);
+            self.log_assignment(&path, expr);
         }
     }
 
@@ -1582,6 +1905,9 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     ///
     /// A handle which performs no effects relies on no handler, so its resume may go anywhere.
     fn bind_resume_places(&mut self, handle: &cst::Handle, depth: ScopeDepth) {
+        if !self.checks_references() {
+            return;
+        }
         let Some((places, effects)) = self.tc.resume_site(handle.expression) else { return };
         let is_value = self.tc.item.resume_value_handles.contains_key(&handle.expression);
         let scope = (is_value && !self.tc.performs_no_effects(&effects)).then(|| self.frame_depth.unwrap_or(depth));
@@ -1603,13 +1929,16 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     /// may add captures for what it drops, so this runs again afterward. Rows are deduplicated, so
     /// binding a capture twice changes nothing.
     fn bind_new_resume_captures(&mut self, body: ExprId, branches: &[ExprId]) {
+        if !self.checks_references() {
+            return;
+        }
         let Some((places, _)) = self.tc.resume_site(body) else { return };
-        let context = self.tc.current_extended_context();
         // What the body owns is no longer where it was declared, so a branch using it is already
         // a use of a moved value
-        let (owned, body_captures): (Vec<_>, Vec<_>) =
-            context.closure_captures(body).partition(|name| context.captures_by_value(body, *name));
-        let branch_captures = branches.iter().flat_map(|branch| context.closure_captures(*branch));
+        let (captures, owned) = self.tc.closure_captures(body);
+        let body_captures: Vec<_> = captures.into_iter().filter(|name| !owned.contains(name)).collect();
+        let branch_captures = mapvec(branches, |branch| self.tc.closure_captures(*branch).0);
+        let branch_captures = branch_captures.into_iter().flatten();
         let branch_captures = branch_captures.filter(|name| !body_captures.contains(name) && !owned.contains(name));
         let branch_captures = branch_captures.map(|name| self.tc.local_place(name));
 
@@ -1627,20 +1956,19 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
 
     /// Both the handled body and each branch are lambdas, so both go through walk_lambda, which
     /// records each branch's resume parameter in name_depths.
-    ///
-    /// Returns what the handle treats as moved when it unwinds.
-    fn walk_handle(&mut self, handle: &cst::Handle, depth: ScopeDepth) -> Vec<Place> {
+    fn walk_handle(&mut self, handle: &cst::Handle, expr: ExprId, depth: ScopeDepth) {
         self.bind_resume_places(handle, depth);
         // The body and branches run in place
-        let in_place_count = self.finished_in_place.len();
-        let (mut body, body_completes) =
-            self.walk_lambda(handle.expression, depth, LambdaKind::HandleBody(handle.handler_name));
+        let (in_place_count, first_move) = (self.finished_in_place.len(), self.lambda_moves.len());
+        let (mut body, body_completes) = self.walk_lambda(handle.expression, depth, LambdaKind::HandleBody);
         // A `move handle` body takes what it captures when it starts, before any branch runs
-        self.record_move_captures(handle.expression, Some(handle.handler_name));
+        self.record_move_captures(handle.expression, expr);
         // A branch which never resumes runs once the body unwinds to it, having moved whatever the
         // body may have moved by then
         let handled = self.handled_effect(handle);
-        let body_moved = self.balance_handle_body(handled);
+        // A `move handle` body owns what it moves, so it drops that as any closure does
+        let is_move = matches!(self.tc.resolved_expr(handle.expression).as_ref(), Expr::Lambda(body) if body.is_move);
+        let body_moved = if is_move { Vec::new() } else { self.moved_before_branch(handled) };
 
         // A branch using resume as a value puts the body in a coroutine which resume owns, so
         // every resume of this handle which is not called has to be dropped. Otherwise each
@@ -1648,7 +1976,7 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         let uses = mapvec(&handle.cases, |(pattern, branch)| {
             let (resume_use, values) = self.tc.handler_branch_resume_use(pattern.resume_name, *branch);
             // Only an operation declared `once` gives its handlers resume as a value
-            if self.tc.resume_kind(pattern.function) == cst::ResumeKind::Scoped {
+            if self.owns() && self.tc.resume_kind(pattern.function) == cst::ResumeKind::Scoped {
                 for value in values {
                     let operation = self.tc.current_extended_context()[pattern.function].last_name().to_string();
                     let location = value.locate(self.tc);
@@ -1668,7 +1996,7 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         }
 
         let mut resuming_branch_completes = false;
-        let mut branches = Vec::new();
+        let mut ends = Vec::new();
         for ((pattern, branch), resume_use) in handle.cases.iter().zip(uses) {
             // Only allow moving variables into this branch if `resume` is never mentioned.
             // This notably keeps handlers like `try_or` working.
@@ -1679,58 +2007,74 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
                 // The branch runs while the body is suspended, so anything the body moved is moved
                 // here as well. The body completes within resume, which is where it drops
                 // whatever another branch moved.
-                self.moves.reenter_scope(body);
+                let suspended = if is_move { body.clone() } else { self.suspended_body(&body, handled) };
+                self.moves.reenter_scope(suspended);
                 let (scope, completes) = self.walk_lambda(*branch, depth, kind);
+                self.moves.pop_scope();
+                self.moves.reenter_scope(body);
                 self.moves.absorb_mutations(scope);
                 body = self.moves.pop_scope();
                 resuming_branch_completes |= completes;
             } else {
                 let location = branch.locate(self.tc);
                 self.moves.push_scope();
-                for path in &body_moved {
-                    self.moves.record_move(path.clone(), location.clone());
-                }
+                self.count_body_moves(&body_moved, &location);
                 let (scope, completes) = self.walk_lambda(*branch, depth, kind);
                 self.moves.merge_branches_into_parent(vec![scope]);
                 let state = self.moves.pop_scope();
-                branches.push((completes.then_some(state), BranchEnd::InLambda(*branch)));
+                ends.extend(completes.then_some(state));
             }
         }
         let in_place = self.take_in_place(in_place_count);
-        let moved = self.balance_in_place(in_place, Some((handle.expression, handled)));
+        let moved = self.flag_lambda_moves(in_place, first_move, expr, Some((handle.expression, handled)));
 
-        // Either the body completes or a branch that never resumes runs in its place. A branch
-        // that resumes may also complete while the body never does, either without calling
-        // resume or after another branch finished within it. What the body moved is still moved
-        // then, but the end of that branch may run after another branch's drops, so it can't drop
-        // anything.
-        let body = if body_completes {
-            (Some(body), BranchEnd::InLambda(handle.expression))
-        } else if resuming_branch_completes {
-            (Some(body), BranchEnd::Nowhere)
+        // A resume which is a value may run the body and branches later, or never
+        let stops = resuming_branch_completes || in_coroutine;
+        // Each place they may have moved is dropped by its flag wherever the handle may leave it owned
+        let reached = ends.iter().chain(body_completes.then_some(&body));
+        let flags = self.flags_after_handle(&moved, reached, stops);
+        if !self.diverged {
+            self.drop_on_abort_excluding(expr, moved, None, false);
+        }
+        if body_completes || resuming_branch_completes {
+            ends.push(body);
         } else {
             self.moves.absorb_mutations(body);
-            (None, BranchEnd::Nowhere)
-        };
-        let mut ends = vec![body];
-        ends.extend(branches);
-        let ends = self.balance_branches(ends, depth.deeper());
+        }
+        for (place, _, flag, _) in &flags {
+            ends.iter_mut().for_each(|end| end.set_flag(place, *flag));
+        }
         self.moves.merge_branches_into_parent(ends);
 
-        self.tc.bind_handle_environment(handle.expression);
-        for (_, branch) in &handle.cases {
-            self.tc.bind_handle_environment(*branch);
+        let location = expr.locate(self.tc);
+        let flag_of = |place: &Place| flags.iter().find(|(other, ..)| other == place).and_then(|(_, _, flag, _)| *flag);
+        if resuming_branch_completes {
+            for (place, cond, _) in &body_moved {
+                self.moves.record_move_by(place.clone(), location.clone(), *cond, flag_of(place));
+            }
         }
+        for (place, cond, flag, restored) in &flags {
+            if in_coroutine || *restored {
+                self.moves.record_move_by(place.clone(), location.clone(), *cond, *flag);
+            }
+        }
+
         if let Some(branches) = self.tc.item.resume_value_handles.get(&handle.expression).cloned() {
             self.bind_new_resume_captures(handle.expression, &branches);
         }
-        moved
     }
 
     /// Each variable the given lambda captures by value
-    fn captures_by_value(&self, lambda: ExprId) -> Vec<NameId> {
-        let context = self.tc.current_extended_context();
-        context.closure_captures(lambda).filter(|name| context.captures_by_value(lambda, *name)).collect()
+    fn captures_by_value(&mut self, lambda: ExprId) -> Vec<NameId> {
+        self.tc.closure_captures(lambda).1.into_iter().collect()
+    }
+
+    /// Each variable the given lambda may capture by value, and whether it does
+    fn captures_taken(&mut self, lambda: ExprId) -> Vec<(NameId, Cond)> {
+        match self.owned_captures.get(&lambda) {
+            Some(owned) => owned.clone(),
+            None => mapvec(self.captures_by_value(lambda), |name| (name, Cond::TRUE)),
+        }
     }
 
     /// The head of the effect the given handle handles
@@ -1746,18 +2090,20 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         let in_flight = std::mem::take(&mut self.in_flight);
         // The enclosing function's drops were only checked against its own effects
         let abort_drops = std::mem::take(&mut self.abort_drops);
-        // `Some(handler_name)` exempts the handler's own name from being a capture
-        let (self_name, context, resume) = match kind {
-            LambdaKind::Closure => (None, Some(RepeatedContext::Closure), None),
-            LambdaKind::HandleBody(handler_name) => (Some(handler_name), None, None),
+        let outer_scope = self.enter_scope_of(lambda_expr);
+        self.lambdas.push(lambda_expr);
+        let (context, resume) = match kind {
+            LambdaKind::Closure => (Some(RepeatedContext::Closure), None),
+            LambdaKind::HandleBody => (None, None),
             LambdaKind::HandlerBranch { resume, uses_resume } => {
-                (None, uses_resume.then_some(RepeatedContext::HandlerBranch), Some(resume))
+                (uses_resume.then_some(RepeatedContext::HandlerBranch), Some(resume))
             },
         };
         let Expr::Lambda(lambda) = self.tc.resolved_expr(lambda_expr).into_owned() else {
             unreachable!("walk_lambda called on a non-lambda expr")
         };
         let is_loop_part = lambda.is_loop_part();
+        let first_move = self.lambda_moves.len();
         let context = match lambda.kind {
             cst::LambdaKind::ForBody => Some(RepeatedContext::ForLoop),
             cst::LambdaKind::WhileCondition | cst::LambdaKind::WhileBody => Some(RepeatedContext::WhileLoop),
@@ -1769,16 +2115,15 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         self.enter_drop_scope(DropScopeKind::Function);
         self.mark_dropped_parameter(lambda_expr, &lambda.parameters);
         for parameter in &lambda.parameters {
-            self.record_name_depths_in_pattern(parameter.pattern, body_depth, true);
+            self.record_name_depths_in_pattern(parameter.pattern, body_depth, Cond::TRUE);
         }
         // A `move handle` body runs once and owns what it captures, so it drops each capture
         // wherever it leaves, including when it unwinds.
-        if matches!(kind, LambdaKind::HandleBody(_)) {
+        if kind == LambdaKind::HandleBody {
             for name in self.captures_by_value(lambda_expr) {
-                self.own_binding(name);
+                self.own_binding(name, Cond::TRUE);
             }
         }
-        self.push_function_row(lambda_expr);
 
         // A return in a loop or handle still leaves the enclosing function
         let old_function_depth = self.function_depth;
@@ -1798,8 +2143,8 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         }
         let is_closure = kind == LambdaKind::Closure && !self.tc.is_impl_method(lambda_expr);
         let tracked = is_closure && !is_loop_part;
-        self.enter_closure(lambda_expr, tracked, body_depth);
-        if is_closure {
+        self.enter_closure(tracked, body_depth);
+        if is_closure && self.owns() {
             self.infer_called_once(&lambda);
         }
         if let Some(resume) = resume {
@@ -1808,8 +2153,11 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
             self.tail_resumes.extend(tail_resumes);
         }
         let diverged = self.diverged;
-        self.walk_and_check_escapes(lambda.body, body_depth, Use::Move);
+        self.walk_and_check_escapes(lambda.body, body_depth, Use::MOVE);
         self.check_parameter_places(&lambda.parameters, body_depth);
+        if is_loop_part && !self.diverged {
+            self.drop_reassigned_since(self.moves.scope_count() - 1, DropSlot::After(lambda.body));
+        }
         self.exit_drop_scope(lambda.body);
         if !runs_in_place && let Some(Some(part)) = self.loop_parts.pop() {
             // The branch a jump leaves never reaches its end, so merge its state in here
@@ -1822,13 +2170,18 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         self.frame_depth = old_frame_depth;
         let body = self.finish_body(body_depth, context);
         self.exit_in_place(lambda_expr, body_depth);
-        let exits = self.exit_closure(lambda_expr, lambda.body, &body, is_closure, completes);
-        self.function_rows.pop();
+        let exits = self.exit_closure(lambda_expr, &lambda, &body, is_closure, completes);
+        self.lambdas.pop();
+        self.scope = outer_scope;
         self.in_flight = in_flight;
         self.abort_drops = abort_drops;
 
+        // A closure and a `move handle` body move their own captures rather than what the function owns
+        if !(runs_in_place || is_loop_part) || (lambda.is_move && kind == LambdaKind::HandleBody) {
+            self.lambda_moves.truncate(first_move);
+        }
         if is_closure {
-            self.record_move_captures(lambda_expr, self_name);
+            self.record_move_captures(lambda_expr, lambda_expr);
             // Moves in a loop were already reported by `finish_body`
             if tracked && !lambda.is_move {
                 self.check_moves_out_of_reference_captures(lambda_expr, &body, body_depth, &exits);

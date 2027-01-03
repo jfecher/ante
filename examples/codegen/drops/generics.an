@@ -1,23 +1,21 @@
 import Std.Mem.forget
 import Std.Collections.Vec
 
-// A value of a generic type can only be dropped with a `Drop` constraint for it. Without
-// one it must be moved elsewhere or consumed with `forget`, which runs no `drop`.
+// A value of a generic type is dropped like any other, or consumed with `forget`, which runs no `drop`
 type Tag = id: U32
 
-impl drop_tag: Drop Tag Print with
+impl drop_tag: Drop Tag with
     drop tag =
-        print "drop "
-        println tag.id
+        dbg "drop ${tag.id}"
 
 type Box t = value: t
 
-impl drop_box {Drop t e}: Drop (Box t) e with
+impl drop_box: Drop (Box t) with
     drop _ = ()
 
-discard (_value: t) {Drop t e}: Unit can e = ()
+discard (_value: t): Unit = ()
 
-first_of (first: t) (_second: t) {Drop t e}: t can e = first
+first_of (first: t) (_second: t): t = first
 
 leak (value: t): Unit = forget value
 
@@ -25,30 +23,35 @@ main () =
     discard (Tag 1)
     discard (Box (Box (Tag 2)))
     kept = first_of (Tag 3) (Tag 4)
-    println "kept"
+    dbg "kept"
 
     // Collections drop their elements
     var tags = Vec.empty ()
     push tags (Tag 5)
     push tags (Tag 6)
     tags.[0] := Tag 7
-    println "replaced"
+    dbg "replaced"
 
     // A `Copy` type is never dropped and needs no impl
     discard (1i32, 'c')
 
     leak (Tag 8)
-    println "end"
+
+    // `drop` is passed like any other function
+    iter [Tag 9, Tag 10] drop
+    dbg "end"
     ignore kept
 
 // args: --delete-binary --no-color
-// expected stdout:
+// expected stderr:
 // drop 1
 // drop 2
 // drop 4
 // kept
 // drop 5
 // replaced
+// drop 9
+// drop 10
 // end
 // drop 3
 // drop 7

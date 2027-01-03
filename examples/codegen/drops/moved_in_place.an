@@ -1,0 +1,121 @@
+// A value the body of a loop or `handle` may move is only dropped by its owner if the body didn't move it
+type S = x: I32
+
+impl drop_s: Drop S with
+    drop s = dbg "drop ${s.x}"
+
+take (s: S): Unit can Print =
+    dbg "take ${s.x}"
+    Std.Mem.forget s
+
+effect Abort =
+    abort: fn I32 -> Never
+
+main () =
+    dbg (returns_from_branch (S 1) 1)
+    dbg (returns_from_branch (S 2) 9)
+
+    handle
+        dbg (returns_after_handle (S 3) 2)
+        dbg (returns_after_handle (S 4) 9)
+    | abort _ -> dbg "unreachable"
+
+    unwinds_after_handle (S 5) true
+    unwinds_after_handle (S 6) false
+
+    moves_in_handle_body (S 7) true
+    moves_in_handle_body (S 8) false
+
+    moves_in_branch (S 9) true
+    moves_in_branch (S 10) false
+
+// The branch returns from within the loop while `s` is still owned
+returns_from_branch (s: S) (n: I32): I32 can Print =
+    for i in 0 .. 3 do
+        handle
+            dbg "body ${i}"
+            abort i
+        | abort v -> if v == n then return 1
+        if i == 5 then
+            take s
+            return 2
+    0
+
+risky (i: I32): Unit can Abort, Print =
+    dbg "risky ${i}"
+    if i == 1 then abort i
+
+// The loop body moves `s` only after each call in it which may unwind
+returns_after_handle (s: S) (n: I32): I32 can Print, Abort =
+    for i in 0 .. 3 do
+        handle risky i
+        | abort _ -> ()
+        if i == n then
+            take s
+            return 2
+    0
+
+quietly (f: once fn Unit => Unit can Fail, Print): Unit can Print =
+    handle f ()
+    | fail () -> dbg "failed"
+
+// The call after the `handle` unwinds whether or not its body moved `s`
+unwinds_after_handle (s: S) (moves: Bool): Unit can Print =
+    quietly fn () ->
+        handle
+            if moves then take s
+            abort 0
+        | abort _ -> dbg "aborted"
+        fail ()
+
+moves_in_handle_body (s: S) (moves: Bool): Unit can Print =
+    handle
+        if moves then take s
+        fail ()
+    | fail () -> dbg "failed"
+    dbg "after"
+
+moves_in_branch (s: S) (fails: Bool): Unit can Print =
+    quietly fn () ->
+        handle
+            if fails then abort 0
+        | abort _ -> take s
+        fail ()
+
+// args: --delete-binary --no-color
+// expected stderr:
+// body 0
+// body 1
+// drop 1
+// 1
+// body 0
+// body 1
+// body 2
+// drop 2
+// 0
+// risky 0
+// risky 1
+// risky 2
+// take 3
+// 2
+// risky 0
+// risky 1
+// risky 2
+// drop 4
+// 0
+// take 5
+// aborted
+// failed
+// drop 6
+// aborted
+// failed
+// take 7
+// failed
+// after
+// drop 8
+// failed
+// after
+// take 9
+// failed
+// failed
+// drop 10

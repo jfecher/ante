@@ -9,10 +9,9 @@ effect Note =
 
 type Tag = id: I32
 
-impl drop_tag: Drop Tag Print with
+impl drop_tag: Drop Tag with
     drop tag =
-        print "drop "
-        println tag.id
+        dbg "drop ${tag.id}"
 
 use_it (): I32 can Ask = ask () + 1
 
@@ -42,39 +41,37 @@ twice_nested (n: I32): I32 =
         | abort _ -> 0
 
 main () =
-    println (in_body 1)
-    println (in_body 0)
-    println (not_in_tail 4)
-    println (twice_nested 6)
+    dbg (in_body 1)
+    dbg (in_body 0)
+    dbg (not_in_tail 4)
+    dbg (twice_nested 6)
 
 // args: --delete-binary --no-color
-// expected stdout:
+// expected stderr:
 // drop 1
 // 2
 // drop 0
 // 5
 // 50
 // 7
-
-// expected stderr:
-// examples/codegen/effects/resume_in_nested_handles.an:33:31
-// 32 |     | ask () ->
+// examples/codegen/effects/resume_in_nested_handles.an:32:31
+// 31 |     | ask () ->
 //    |         // warning: This handles Note but the handled expression never performs it
-// 33 |         r = handle resume n | note _ -> 0
+// 32 |         r = handle resume n | note _ -> 0
 //    |                               ^^^^
-// 34 |         r * 10
+// 33 |         r * 10
 // 
-// examples/codegen/effects/resume_in_nested_handles.an:41:15
-// 40 |             handle resume n
+// examples/codegen/effects/resume_in_nested_handles.an:40:15
+// 39 |             handle resume n
 //    |             // warning: This handles Note but the handled expression never performs it
-// 41 |             | note _ -> 0
+// 40 |             | note _ -> 0
 //    |               ^^^^
-// 42 |         | abort _ -> 0
+// 41 |         | abort _ -> 0
 // 
-// examples/codegen/effects/resume_in_nested_handles.an:42:11
-// 41 |             | note _ -> 0
+// examples/codegen/effects/resume_in_nested_handles.an:41:11
+// 40 |             | note _ -> 0
 //    |         // warning: This handles Abort but the handled expression never performs it
-// 42 |         | abort _ -> 0
+// 41 |         | abort _ -> 0
 //    |           ^^^^^
 // 
 // Compiled with 3 warnings

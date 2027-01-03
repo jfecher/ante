@@ -200,30 +200,38 @@ fn evaluate_prim(
     }
 }
 
-/// Whether `value` can be emitted as a C file-scope (static) initializer, which must be a
-/// constant expression. Reading another global *variable's* stored value is not constant, so a
-/// [ConstantValue::Definition] referring to a global is rejected; a reference to a function decays
-/// to its (constant) address and is fine. A [ConstantValue::Shared] backs itself with a `static`
-/// whose own initializer must likewise be constant, so it inherits its inner value's constness.
-pub(crate) fn is_c_constant(value: &ConstantValue, program: &Program) -> bool {
+/// True if `value` can be emitted as a C static initializer, which must be a constant expression
+pub(crate) fn is_c_constant(value: &ConstantValue, program: &Program, ptr_size: u32) -> bool {
     match value {
         ConstantValue::PtrToInt { .. } | ConstantValue::Reinterpret { .. } => false,
         // A function's address is constant but reading an extern variable is not
         ConstantValue::Extern { typ, .. } => matches!(typ.kind(), TypeKind::Function(_)),
-        ConstantValue::Definition(id) => !program.definitions.get(id).is_some_and(Definition::is_global),
-        other => other.children().iter().all(|v| is_c_constant(v, program)),
+        ConstantValue::Definition(id) => !reads_global(*id, program, ptr_size),
+        other => other.children().iter().all(|v| is_c_constant(v, program, ptr_size)),
     }
 }
 
 /// Collect into `out` every other global variable this value reads by value.
 /// These are the globals whose runtime initialization must precede this one's. Functions are skipped.
-pub(crate) fn referenced_globals(value: &ConstantValue, program: &Program, out: &mut Vec<DefinitionId>) {
+pub(crate) fn referenced_globals(value: &ConstantValue, program: &Program, ptr_size: u32, out: &mut Vec<DefinitionId>) {
     if let ConstantValue::Definition(id) = value
-        && program.definitions.get(id).is_some_and(Definition::is_global)
+        && reads_global(*id, program, ptr_size)
     {
         out.push(*id);
     }
-    value.children().iter().for_each(|v| referenced_globals(v, program, out));
+    value.children().iter().for_each(|v| referenced_globals(v, program, ptr_size, out));
+}
+
+/// True if using `id` reads a global's stored value
+fn reads_global(id: DefinitionId, program: &Program, ptr_size: u32) -> bool {
+    program.definitions.get(&id).is_some_and(Definition::is_global) && shared_address(program, id, ptr_size).is_none()
+}
+
+/// The value of the global `id` if it is the address of its own shared value, which is known statically
+pub(crate) fn shared_address(program: &Program, id: DefinitionId, ptr_size: u32) -> Option<ConstantValue> {
+    let global = program.definitions.get(&id).filter(|definition| definition.is_global())?;
+    let value = evaluate_global(program, global, ptr_size);
+    matches!(value, ConstantValue::Shared { .. }).then_some(value)
 }
 
 impl ConstantValue {

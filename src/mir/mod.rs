@@ -57,6 +57,7 @@ mod closures;
 mod coroutine;
 pub(crate) mod cycles;
 mod display;
+pub(crate) mod drops;
 mod edit;
 pub(crate) mod evidence;
 mod existentialization;
@@ -444,6 +445,8 @@ pub(crate) enum Prim {
     },
 
     Instantiate(DefinitionId, Arc<GenericBindings>),
+    /// The function dropping a value of the type, see [drops]
+    DropOf(Type),
     /// The value of the given external symbol, such as the C function puts
     Extern(String),
     SizeOf(Type),
@@ -730,6 +733,7 @@ macro_rules! visit_prim_values {
             | Prim::GlobalAddress(_)
             | Prim::Instantiate(..)
             | Prim::Extern(_)
+            | Prim::DropOf(_)
             | Prim::SizeOf(_)
             | Prim::ArrayLen(_)
             | Prim::ReifyResume
@@ -742,7 +746,7 @@ macro_rules! visit_prim_values {
 macro_rules! visit_prim_types {
     ($prim:expr, $f:ident, $iter:ident, |$generics:ident| $instantiate:expr) => {
         match $prim {
-            Prim::StackAllocUninit(typ) | Prim::SizeOf(typ) | Prim::ArrayLen(typ) => $f(typ),
+            Prim::StackAllocUninit(typ) | Prim::SizeOf(typ) | Prim::ArrayLen(typ) | Prim::DropOf(typ) => $f(typ),
             Prim::GetFieldPtr { struct_type, .. } => $f(struct_type),
             Prim::Instantiate(_, $generics) => $instantiate,
             Prim::LookupEvidence { key, prefix, .. } => {
@@ -903,6 +907,7 @@ impl Prim {
             | Prim::PackClosure { .. }
             | Prim::ClosureEnvironment(_)
             | Prim::Instantiate(..)
+            | Prim::DropOf(_)
             | Prim::Extern(_)
             | Prim::SizeOf(_)
             | Prim::ArrayLen(_)

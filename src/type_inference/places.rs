@@ -27,6 +27,7 @@ use crate::{
 use super::{
     TypeErrorKind,
     generics::Generic,
+    implicits::PendingClosure,
     types::{ElidedPlace, FunctionType, PrimitiveType, Type, TypeBindings, TypePrinter, TypeVariableId},
 };
 
@@ -214,9 +215,40 @@ pub struct Place<R = PlaceRoot> {
 /// Any places row entry, which may be rooted in a generic or unbound place
 pub type PlaceEntry = Place<EntryRoot>;
 
+/// The name of field `index` of a union's variant, which no declared field has
+pub(super) fn variant_field(variant: &str, index: usize) -> cst::Name {
+    std::sync::Arc::new(format!("{variant}.{index}"))
+}
+
+/// The variant whose field the segment names, if it names one
+fn variant_of(segment: &PlaceSegment) -> Option<&str> {
+    match segment {
+        // TODO: Give a variant's fields their own `PlaceSegment` instead of naming them `Variant.index`
+        PlaceSegment::Field(field) => field.rsplit_once('.').map(|(variant, _)| variant),
+        PlaceSegment::Unstable => None,
+    }
+}
+
 impl Place {
     pub fn variable(name: NameId) -> Place {
         Place { root: PlaceRoot::Variable(name), segments: Vec::new() }
+    }
+
+    /// This place with `to` in place of `from`, if it is within `from`
+    pub fn rebased(&self, from: &Place, to: &Place) -> Option<Place> {
+        self.is_within(from).then(|| to.clone().project(&self.segments[from.segments.len()..]))
+    }
+
+    /// True if this place and `other` are within different variants of a union, which holds only one
+    pub fn excludes(&self, other: &Place) -> bool {
+        let differing = self.segments.iter().zip(&other.segments).find(|(a, b)| a != b);
+        self.root == other.root
+            && differing.is_some_and(|(a, b)| matches!((variant_of(a), variant_of(b)), (Some(a), Some(b)) if a != b))
+    }
+
+    /// True if this place is within a field of a union's variant
+    pub fn is_within_variant(&self) -> bool {
+        self.segments.iter().any(|segment| variant_of(segment).is_some())
     }
 
     pub fn anonymous(expr: ExprId, depth: ScopeDepth) -> Place {
@@ -829,24 +861,13 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             let entries = Type::canonicalize_effects(&deferred, &self.bindings, &none);
             (delayed, deferred) = entries.into_iter().partition(|entry| matches!(entry, Type::Variable(_)));
         }
-        let is_loop_part = self.is_loop_part(lambda);
-        self.discharge_effects_inner(deferred, function, lambda, is_loop_part);
+        self.discharge_delayed_effects(deferred, function, lambda);
         delayed
     }
 
     /// Discharge the rows [Self::discharge_effects] left for after the function's implicits were resolved
     pub(super) fn discharge_delayed_effects(&mut self, deferred: Vec<Type>, function: &FunctionType, lambda: ExprId) {
-        self.discharge_effects_inner(deferred, function, lambda, false);
-        // What this added may end the row past the end left open for drops
-        if self.is_loop_part(lambda) {
-            self.mark_loop_row_ends(function);
-        }
-    }
-
-    fn discharge_effects_inner(
-        &mut self, deferred: Vec<Type>, function: &FunctionType, lambda: ExprId, is_loop_part: bool,
-    ) {
-        if deferred.is_empty() && !is_loop_part {
+        if deferred.is_empty() {
             return;
         }
         let none = TypeBindings::default();
@@ -876,21 +897,13 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                     });
                     mutated.extend(self.unmutated_places(places, &function.effects));
                 },
-                // An unbound open end in a closed row performs no effects. We wait until the item
-                // is borrow checked to close it though, since a drop within the body or a branch
-                // of a `handle` may still perform any effect of the row.
-                (None, Type::Variable(id)) if closed || self.loop_row_ends.contains(&id) => {
-                    self.effect_bounds.insert(id, function.effects.clone());
-                    self.deferred_effect_defaults.push(id);
+                // An unbound open end in a closed row performs no effects
+                (None, Type::Variable(id)) if closed => {
+                    let location = self.current_extended_context().expr_location(lambda);
+                    self.try_default_effect_to_pure(id, location);
                 },
                 (None, entry) => kept.push(entry),
             }
-        }
-        // Loops run in place, so a drop at the end of a loop condition or body may perform any
-        // effect the enclosing function can. We don't know which until the item is borrow checked,
-        // so we leave the row open for them.
-        if is_loop_part {
-            kept.push(self.next_variable(Kind::Effect));
         }
         // A Mutate joins an open row as a new entry, since unifying it with another would bind its unbound places
         if !mutated.is_empty() {
@@ -910,20 +923,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         effects_before_row_variables(&mut kept);
         let kept = Type::effects(&kept, &self.bindings, &none);
         self.unify(&kept, &function.effects, TypeErrorKind::Effects, lambda);
-
-        if is_loop_part {
-            self.mark_loop_row_ends(function);
-        }
-    }
-
-    /// Leave each open end of a loop part's row open for drops
-    fn mark_loop_row_ends(&mut self, function: &FunctionType) {
-        for entry in self.collect_effects(&function.effects, &TypeBindings::default()) {
-            if let Type::Variable(end) = entry {
-                self.loop_row_ends.insert(end);
-                self.deferred_effect_defaults.push(end);
-            }
-        }
     }
 
     /// Every place a function's type mentions, including those of each variable it captures
@@ -942,6 +941,19 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             }
         }
         entries
+    }
+
+    /// Collect the places the environment of a lambda which hasn't decided it yet will hold
+    fn collect_pending_capture_places(&self, closure: &PendingClosure, out: &mut Vec<PlaceEntry>) {
+        for name in self.lambda_free_vars(closure.lambda, closure.self_name).free_vars {
+            let owned = closure.is_move || closure.owned.as_ref().is_some_and(|owned| owned.contains(&name));
+            if !owned {
+                out.push(self.binding_place(name).into());
+            }
+            if let Some(typ) = self.name_types.get(&name) {
+                self.collect_place_entries(typ, out);
+            }
+        }
     }
 
     /// Recursively collect every places row entry reachable from `typ`
@@ -979,7 +991,10 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             },
             // A function holds its environment's places plus whatever its result may refer to
             Type::Function(function) => {
-                self.collect_place_entries(&function.environment, out);
+                match self.pending_closure_of(&function.environment) {
+                    Some(closure) => self.collect_pending_capture_places(closure, out),
+                    None => self.collect_place_entries(&function.environment, out),
+                }
                 self.collect_place_entries(&function.effects, out);
 
                 // TODO: This keeps tests working but seems like a hack, investigate further

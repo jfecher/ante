@@ -7,8 +7,8 @@ shape_id (shape: ref Shape): I32 =
     | Square -> both
 
 main () =
-    circle = Circle
     _opaque: ref Opaque = panic ""
+    circle = Circle
     _ = shape_id (ref circle) + describe (ref circle)
     _ = private_fn 1
     _ = Hidden

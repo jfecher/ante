@@ -1,0 +1,124 @@
+// A function whose signature is inferred gains an implicit parameter for each impl it needs
+double x = x + x
+
+// A value which goes out of scope is dropped without an impl
+ignore _x = ()
+
+// So is one which is still owned when a call unwinds
+held x =
+    fail ()
+    x
+
+// A value used after it was moved needs `Copy`
+both x = x, x
+
+// Impls are followed, which leaves only `Eq t` to the caller
+eq_vecs (a: Vec t) b = a == b
+
+// Inferred parameters come after any which are written
+double_annotated (x: a) = x + x
+
+add_then_double (x: a) y {Add a} = double (x + y)
+
+// A literal still decides its type
+add1 x = x + 1
+
+// Each function of a recursive group passes on what the functions it calls need
+even_sum n x y = if n == 0 then x else odd_sum (n - 1) (x + y) y
+
+odd_sum n x y = if n == 0 then y else even_sum (n - 1) x (x * y)
+
+count_down n x = if n == 0 then x else count_down (n - 1) (x + x)
+
+// So does one which only passes another along as a value
+apply_twice x = apply quadruple (apply quadruple x)
+
+apply f x = f x
+
+quadruple x = if false then apply_twice x else double (double x)
+
+// A closure captures the implicits it uses
+print_twice x =
+    show = fn () -> println x
+    show ()
+    show ()
+
+// The element type is known only from the `Stream`, so it is a generic as well
+double_each xs = iter xs fn x -> ignore (x + x)
+
+// Captures and `once` are inferred as they are when the signature is written
+consume (_: a) = ()
+
+run_once x =
+    run = fn () -> consume x
+    run ()
+
+run_once_written (x: a) =
+    run = fn () -> consume x
+    run ()
+
+pair_later x =
+    pair = fn () -> x, x
+    pair ()
+
+pair_later_written (x: a) {Copy a} =
+    pair = fn () -> x, x
+    pair ()
+
+// args: -e ast-t --no-color
+// expected stdout:
+// (double: fn a {Add a} {Copy a} -> a is pure) (x: a) {implicit3: Add a} {implicit5: Copy a} = (implicit3: Add a).+ (x: a) (x: a)
+// 
+// (ignore: fn _ -> Unit is pure) (_x: _) = ()
+// 
+// (held: fn _ -> _ can Fail) (x: _) =
+//     (fail: fn Unit -> Never can Fail) ()
+//     (x: _)
+// 
+// (both: fn a {Copy a} -> a, a is pure) (x: a) {implicit3: Copy a} = (x: a) (,: fn a a -> a, a is pure) (x: a)
+// 
+// (eq_vecs: fn (Vec t) (Vec t) {Eq t e} -> Bool can e) (a: Vec t) (b: Vec t) {implicit5: Eq t e} = ((eq_vec: fn {Eq t e} -> Eq (Vec t) e (eq_vec t e _) is pure) {(implicit5: Eq t e)}).== (ref (a: Vec t)) (ref (b: Vec t))
+// 
+// (double_annotated: fn a {Add a} {Copy a} -> a is pure) (x: a) {implicit3: Add a} {implicit5: Copy a} = (implicit3: Add a).+ (x: a) (x: a)
+// 
+// (add_then_double: fn a a {Add a} {Copy a} -> a is pure) (x: a) (y: a) {Add a} {implicit7: Copy a} = (double: fn a {Add a} {Copy a} -> a is pure) ((_: Add a).+ (x: a) (y: a)) {(_: Add a)} {(implicit7: Copy a)}
+// 
+// (add1: fn I32 -> I32 is pure) (x: I32) = (add_i32: Add I32 add_i32).+ (x: I32) 1
+// 
+// (even_sum: fn I32 a a {Add a} {Mul a} {Copy a} -> a is pure) (n: I32) (x: a) (y: a) {implicit12: Add a} {implicit14: Mul a} {implicit17: Copy a} = if (eq_i32: Eq I32 pure eq_i32).== (ref (n: I32)) (ref 0) then (x: a) else (odd_sum: fn I32 a a {Mul a} {Add a} {Copy a} -> a is pure) ((sub_i32: Sub I32 sub_i32).- (n: I32) 1) ((implicit12: Add a).+ (x: a) (y: a)) (y: a) {(implicit14: Mul a)} {(implicit12: Add a)} {(implicit17: Copy a)}
+// 
+// (odd_sum: fn I32 a a {Mul a} {Add a} {Copy a} -> a is pure) (n: I32) (x: a) (y: a) {implicit12: Mul a} {implicit14: Add a} {implicit17: Copy a} = if (eq_i32: Eq I32 pure eq_i32).== (ref (n: I32)) (ref 0) then (y: a) else (even_sum: fn I32 a a {Add a} {Mul a} {Copy a} -> a is pure) ((sub_i32: Sub I32 sub_i32).- (n: I32) 1) (x: a) ((implicit12: Mul a).* (x: a) (y: a)) {(implicit14: Add a)} {(implicit12: Mul a)} {(implicit17: Copy a)}
+// 
+// (count_down: fn I32 a {Add a} {Copy a} -> a is pure) (n: I32) (x: a) {implicit11: Add a} {implicit14: Copy a} = if (eq_i32: Eq I32 pure eq_i32).== (ref (n: I32)) (ref 0) then (x: a) else (count_down: fn I32 a {Add a} {Copy a} -> a is pure) ((sub_i32: Sub I32 sub_i32).- (n: I32) 1) ((implicit11: Add a).+ (x: a) (x: a)) {(implicit11: Add a)} {(implicit14: Copy a)}
+// 
+// (apply_twice: fn a {Add a} {Copy a} -> a is pure) (x: a) {implicit7: Add a} {implicit9: Copy a} = (apply: fn (once fn a [(Add a), (Copy a)] -> a is pure) a -> a is pure) (move fn (p5: a) [(implicit7: Add a), (implicit9: Copy a)] -> (quadruple: fn a {Add a} {Copy a} -> a is pure) (p5: a) {(implicit7: Add a)} {(implicit9: Copy a)}) ((apply: fn (once fn a [(Add a), (Copy a)] -> a is pure) a -> a is pure) (move fn (p6: a) [(implicit7: Add a), (implicit9: Copy a)] -> (quadruple: fn a {Add a} {Copy a} -> a is pure) (p6: a) {(implicit7: Add a)} {(implicit9: Copy a)}) (x: a))
+// 
+// (apply: fn (once fn _ [_] -> _ can _) _ -> _ can _) (f: once fn _ [_] -> _ can _) (x: _) = (f: once fn _ [_] -> _ can _) (x: _)
+// 
+// (quadruple: fn a {Add a} {Copy a} -> a is pure) (x: a) {implicit5: Add a} {implicit7: Copy a} = if false then (apply_twice: fn a {Add a} {Copy a} -> a is pure) (x: a) {(implicit5: Add a)} {(implicit7: Copy a)} else (double: fn a {Add a} {Copy a} -> a is pure) ((double: fn a {Add a} {Copy a} -> a is pure) (x: a) {(implicit5: Add a)} {(implicit7: Copy a)}) {(implicit5: Add a)} {(implicit7: Copy a)}
+// 
+// (print_twice: fn a {Display a e} -> Unit can Print, e) (x: a) {implicit4: Display a e} =
+//     (show: fn Unit [(ref 'x a), (Display a e)] -> Unit can Print, e) () [(x: a), (implicit4: Display a e)] = (println: fn (ref 'x a) {Display a e} -> Unit can Print, e) (ref (x: a)) {(implicit4: Display a e)}
+//     (show: fn Unit [(ref 'x a), (Display a e)] -> Unit can Print, e) ()
+//     (show: fn Unit [(ref 'x a), (Display a e)] -> Unit can Print, e) ()
+// 
+// (double_each: fn a {Stream a b e} {Add b} {Copy b} -> Unit can e) (xs: a) {implicit6: Stream a b e} {implicit8: Add b} {implicit10: Copy b} = (iter: fn a {Stream a b e} (fn b [Add b] -> Unit is pure) -> Unit can e) (xs: a) {(implicit6: Stream a b e)} (fn (x: b) [(implicit8: Add b)] -> (ignore: fn b -> Unit is pure) ((implicit8: Add b).+ (x: b) (x: b)))
+// 
+// (consume: fn a -> Unit is pure) (_: a) = ()
+// 
+// (run_once: fn _ -> Unit is pure) (x: _) =
+//     (run: once fn Unit [_] -> Unit is pure) () [(x: _)] = (consume: fn _ -> Unit is pure) (x: _)
+//     (run: once fn Unit [_] -> Unit is pure) ()
+// 
+// (run_once_written: fn a -> Unit is pure) (x: a) =
+//     (run: once fn Unit [a] -> Unit is pure) () [(x: a)] = (consume: fn a -> Unit is pure) (x: a)
+//     (run: once fn Unit [a] -> Unit is pure) ()
+// 
+// (pair_later: fn a {Copy a} -> a, a is pure) (x: a) {implicit4: Copy a} =
+//     (pair: fn Unit [ref 'x a] -> a, a is pure) () [(x: a)] = (x: a) (,: fn a a -> a, a is pure) (x: a)
+//     (pair: fn Unit [ref 'x a] -> a, a is pure) ()
+// 
+// (pair_later_written: fn a {Copy a} -> a, a is pure) (x: a) {Copy a} =
+//     (pair: fn Unit [ref 'x a] -> a, a is pure) () [(x: a)] = (x: a) (,: fn a a -> a, a is pure) (x: a)
+//     (pair: fn Unit [ref 'x a] -> a, a is pure) ()
+

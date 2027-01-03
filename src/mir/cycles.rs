@@ -81,6 +81,8 @@ impl Program {
         if worklist.is_empty() {
             return;
         }
+        // Any type may come to be dropped once generics are lowered, so keep the drop of each until then
+        worklist.extend(self.types.drop_definitions());
         let mut reachable = FxHashSet::default();
         while let Some(id) = worklist.pop() {
             if !reachable.insert(id) {

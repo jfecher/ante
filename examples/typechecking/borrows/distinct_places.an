@@ -15,7 +15,7 @@ bad1 () =
     var v = Vec.of [1, 2, 3]
     twice mutate_b (mut v)
 
-run (f: Unit can e) (xs: ref Vec I32): Unit can e, Fail =
+run (f: once fn Unit [env] -> Unit can e) (xs: ref Vec I32): Unit can e, Fail =
     first = get xs 0
     f ()
     use first

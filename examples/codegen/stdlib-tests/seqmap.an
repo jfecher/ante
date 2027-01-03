@@ -2,10 +2,9 @@ import Std.Collections.SeqMap.module, impl
 
 type Tag = id: U32
 
-impl drop_tag: Drop Tag Print with
+impl drop_tag: Drop Tag with
     drop (t: Tag) =
-        print "drop "
-        println t.id
+        dbg "drop ${t.id}"
 
 impl clone_tag: Clone Tag with
     clone (t: ref Tag) = Tag t.id
@@ -45,11 +44,9 @@ main () =
     assert <| map != older
 
     iter (ref map) fn (key, value) ->
-        print key
-        print " = "
-        println value
-    keys map |> iter println
-    values map |> iter println
+        dbg "${key} = ${value}"
+    keys map |> iter dbg
+    values map |> iter dbg
 
     test_growth ()
     test_rollback ()
@@ -81,12 +78,12 @@ test_growth () =
         then assert <| get map i is None
         else assert <| get map i is Some v and v == i * 3
 
-    println "growth ok"
+    dbg "growth ok"
 
 // The newest handle appends in place. Dropping it drops those appends
 // so the next snapshot of the original appends in place again.
 test_rollback () =
-    println "rollback:"
+    dbg "rollback:"
     var base = SeqMap.empty ()
     base := insert base 1u8 (Tag 1)
     base := insert base 2 (Tag 2)
@@ -100,13 +97,13 @@ test_rollback () =
     assert <| SeqMap.len second == 3
     assert <| SeqMap.len base == 2
     drop second                           // drop 4
-    println "end of rollback"
+    dbg "end of rollback"
 
 // Writing to a handle that is behind the newest one forks the map.
 // Like Seq this only bitwise copies instead of fully clones. This is
 // also why we can only hand out immutable references to elements.
 test_fork () =
-    println "fork:"
+    dbg "fork:"
     var base = SeqMap.empty ()
     base := insert base 1u8 (Tag 11)
     base := insert base 2 (Tag 12)
@@ -119,13 +116,13 @@ test_fork () =
     assert <| not contains other 3
     assert <| not contains base 4
     drop base                             // drop 13
-    println "base dropped"
+    dbg "base dropped"
     assert <| contains other 1
     drop other                            // drop 14, drop 11, drop 12
 
 // A fork takes over the entries it borrowed once nothing else refers to their owner
 test_collapse () =
-    println "collapse:"
+    dbg "collapse:"
     var base = SeqMap.empty ()
     base := insert base 1u8 (Tag 21)
     base := insert base 2 (Tag 22)
@@ -139,12 +136,12 @@ test_collapse () =
     for i in 0 .. 20u8 do
         drop (clone other)
         other := insert other 1 (Tag (30 + U32 i))
-    println "end of collapse"
+    dbg "end of collapse"
 
 // Entries written after the last clone are not visible to any other map,
 // so writing to their keys again replaces them instead of adding to the log.
 test_overwrite () =
-    println "overwrite:"
+    dbg "overwrite:"
     var map = SeqMap.empty ()
     map := insert map 1u8 (Tag 51)
     snapshot = clone map
@@ -179,11 +176,11 @@ test_overwrite () =
     assert <| get counts 0 is Some 999
     assert <| get counts 1 is Some 997
     assert <| get counts 2 is Some 998
-    println "end of overwrite"
+    dbg "end of overwrite"
 
 // A map that is not shared replaces entries in place instead of adding to the log
 test_overwrite_unshared () =
-    println "overwrite unshared:"
+    dbg "overwrite unshared:"
     var map = SeqMap.empty ()
     map := insert map 1u8 (Tag 71)
     map := insert map 1 (Tag 72)          // drop 71
@@ -198,18 +195,18 @@ test_overwrite_unshared () =
     map := insert map 1 (Tag 75)
     map := insert map 2 (Tag 76)
     assert <| not (contains snapshot 2)
-    println "dropping snapshot"
+    dbg "dropping snapshot"
     drop snapshot
 
     // The map is alone again and drops the entries it writes over
     map := insert map 2 (Tag 77)          // drop 76
     map := remove map 1                   // drop 75
     map := insert map 1 (Tag 78)
-    println "end of overwrite unshared"
+    dbg "end of overwrite unshared"
 
 // A fork that fills its log takes over the entries it borrowed
 test_collapse_when_full () =
-    println "collapse when full:"
+    dbg "collapse when full:"
     var base = SeqMap.empty ()
     base := insert base 1u8 (Tag 81)
     base := insert base 2 (Tag 82)
@@ -221,7 +218,7 @@ test_collapse_when_full () =
 
     for i in 0 .. 10u8 do
         other := insert other (10 + i) (Tag (90 + U32 i))
-    println "end of collapse when full"
+    dbg "end of collapse when full"
     assert <| SeqMap.len other == 13
     assert <| get other 1 is Some tag and tag.id == 81
 
@@ -239,22 +236,22 @@ test_insert_with () =
     assert <| get m 2 is Some 7
     assert <| get snapshot 1 is Some 11
     assert <| not (contains snapshot 2)
-    println "insert_with ok"
+    dbg "insert_with ok"
 
-    println "insert_with drops:"
+    dbg "insert_with drops:"
     var tags = SeqMap.empty ()
     tags := insert_with tags 1u8 (Tag 61) (fn old -> old)
     tags := insert_with tags 1 (Tag 62) (fn old -> old)       // drop 62
     kept = clone tags
     tags := insert_with tags 1 (Tag 63) (fn old -> old)       // drop 63, and clones 61
     assert <| get tags 1 is Some tag and tag.id == 61
-    println "dropping tags:"
+    dbg "dropping tags:"
     drop tags
-    println "dropping kept:"
+    dbg "dropping kept:"
     drop kept                                                 // drop 61 and its clone
 
 // args: --delete-binary --no-color
-// expected stdout:
+// expected stderr:
 // 3 = 9
 // 2 = 60
 // 1 = 33

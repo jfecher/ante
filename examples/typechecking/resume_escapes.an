@@ -22,7 +22,7 @@ stores_in_parameter queue =
     handle prints ()
     | yield () -> push_back queue resume
 
-store (slot: mut 's (Maybe t)) (value: t) {Drop t d}: Unit can Mutate 's, d =
+store (slot: mut 's (Maybe t)) (value: t): Unit can Mutate 's =
     slot := Maybe.Some value
 
 // Resuming runs the branch again, which refers to the parameter `slot` itself
@@ -73,6 +73,9 @@ shared_container (): Unit can Panic =
             | yield () -> Kept.Later resume
         push_back (mut queue) k
     forget queue
+
+impl drop_kept: Drop (Kept k) with
+    drop _ = ()
 
 main () = ()
 

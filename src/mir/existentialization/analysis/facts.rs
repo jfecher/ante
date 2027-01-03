@@ -5,6 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::mir::{
     Callee, Definition, DefinitionId, Expr, Prim, Type, UnaryOp, Value, Var,
+    drops::DropGlue,
     existentialization::{
         analysis::Kind,
         resolve::{Bindings, Scope, Target, known_closure, resolve},
@@ -37,6 +38,9 @@ pub(super) struct Facts {
     /// The dynamic aggregates whose layouts direct callers pass precomputed
     pub(super) keys: Vec<Type>,
 
+    /// Each type it drops a value of by a [Prim::DropOf]
+    pub(super) drops: Vec<Type>,
+
     pub(super) materialized: FxHashSet<Var>,
 }
 
@@ -52,12 +56,13 @@ pub(super) fn kind_of(definition: &Definition) -> Kind {
 
 /// The facts of every definition in the program
 pub(super) fn collect(
-    lets: &LetsCache, kind: &(impl Fn(DefinitionId) -> Kind + Sync),
+    lets: &LetsCache, glue: &DropGlue, kind: &(impl Fn(DefinitionId) -> Kind + Sync),
 ) -> FxHashMap<DefinitionId, Facts> {
-    lets.program.definitions.par_iter().map(|(id, definition)| (*id, facts(definition, lets, kind))).collect()
+    let definitions = lets.program.definitions.par_iter();
+    definitions.map(|(id, definition)| (*id, facts(definition, lets, glue, kind))).collect()
 }
 
-fn facts(definition: &Definition, lets: &LetsCache, kind: &impl Fn(DefinitionId) -> Kind) -> Facts {
+fn facts(definition: &Definition, lets: &LetsCache, glue: &DropGlue, kind: &impl Fn(DefinitionId) -> Kind) -> Facts {
     let program = lets.program;
     let scope = Scope::new(lets, definition);
     let reachable = definition.reachable_exprs();
@@ -79,6 +84,7 @@ fn facts(definition: &Definition, lets: &LetsCache, kind: &impl Fn(DefinitionId)
     let mut function_values = Vec::new();
     let mut direct_uses = Vec::new();
     let mut globals = Vec::new();
+    let mut drops = Vec::new();
     let mut runtime_work = false;
     for expr in &reachable {
         let expr = &definition.exprs[*expr];
@@ -96,6 +102,7 @@ fn facts(definition: &Definition, lets: &LetsCache, kind: &impl Fn(DefinitionId)
                             function_values.push(id);
                         }
                     },
+                    Prim::DropOf(typ) => drops.push(*typ),
                     // Turning a function into data is how a function pointer is handed to C
                     Prim::Unary(UnaryOp::Transmute, value) => {
                         if let Target::Function(id, _) = resolve(value, &scope, kind) {
@@ -115,6 +122,7 @@ fn facts(definition: &Definition, lets: &LetsCache, kind: &impl Fn(DefinitionId)
                             _ => None,
                         }
                     })),
+                    Target::Drop(_) => (),
                     Target::Value => {
                         if let Some(known) = known_closure(function, &scope, kind) {
                             direct_uses.push(known.function);
@@ -140,8 +148,14 @@ fn facts(definition: &Definition, lets: &LetsCache, kind: &impl Fn(DefinitionId)
         })
         .collect();
     for value in &materialized {
-        if let Target::Function(id, _) = resolve(&Value::Var(*value), &scope, kind) {
-            function_values.push(id);
+        match resolve(&Value::Var(*value), &scope, kind) {
+            Target::Function(id, _) => function_values.push(id),
+            // A drop held as a value is a function which drops by the type it is given
+            Target::Drop(typ) => {
+                function_values.push(glue.by_type);
+                references.push((glue.by_type, Bindings::Explicit(std::sync::Arc::new(vec![typ]))));
+            },
+            Target::Extern | Target::Value => (),
         }
     }
     // A definition named directly where a value is needed is a function value as well
@@ -154,7 +168,17 @@ fn facts(definition: &Definition, lets: &LetsCache, kind: &impl Fn(DefinitionId)
     }
 
     globals.retain(|id| kind(*id) == Kind::Global);
-    Facts { layout_generics, references, function_values, direct_uses, globals, runtime_work, materialized, keys }
+    Facts {
+        layout_generics,
+        references,
+        function_values,
+        direct_uses,
+        globals,
+        runtime_work,
+        materialized,
+        keys,
+        drops,
+    }
 }
 
 /// The generics the layouts of the types in the definition depend on, and the dynamic aggregates

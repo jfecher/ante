@@ -1,7 +1,7 @@
 trait Iterator it elem (effects: effect) =
     next: fn it -> Maybe (it, elem) can effects
 
-iterate (iterable: it) (f: fn elem [env] -> Unit can e) {i: Iterator it elem effects} {Drop env e}: Unit can effects, e =
+iterate (iterable: it) (f: fn elem [env] -> Unit can e) {i: Iterator it elem effects}: Unit can effects, e =
     match i.next iterable
     | None -> ()
     | Some (rest, elem) ->
@@ -31,7 +31,7 @@ main () =
     i = TakeWhile 8 (_ >= 5)
     iterate i println
 
-impl drop_takewhile {Drop i d} {Drop a d}: Drop (TakeWhile i a) d with
+impl drop_takewhile: Drop (TakeWhile i a) with
     drop _ = ()
 
 // args: --delete-binary --no-color

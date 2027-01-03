@@ -32,7 +32,7 @@ mut_closure () =
         println x
         resume ()
 
-outer_fn (f: once fn Unit => Unit can e): Unit can Emit I32, e =
+outer_fn (f: once fn Unit [env] -> Unit can e): Unit can Emit I32, e =
     emit 1
     f ()
 

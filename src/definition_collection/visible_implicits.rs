@@ -3,8 +3,12 @@ use std::{collections::BTreeMap, sync::Arc};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    incremental::{self, DbHandle, GetImplicitKey, GetItem, Resolve, VisibleDefinitions, VisibleImplicits},
+    incremental::{
+        self, AllDefinitions, CoherentImpls, DbHandle, DropImpl, ExportedTypes, GetImplicitKey, GetItem, Resolve,
+        VisibleDefinitions, VisibleImplicits,
+    },
     name_resolution::Origin,
+    name_resolution::namespace::SourceFileId,
     parser::{
         cst::{Name, TopLevelItemKind},
         ids::{TopLevelId, TopLevelName},
@@ -63,7 +67,7 @@ struct ImplicitImpls {
 /// be checked against every argument type.
 ///
 /// TODO: [Origin] makes this enum too large
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TypeKey {
     Primitive(PrimitiveType),
     UserDefined(Origin),
@@ -76,7 +80,7 @@ impl TypeKey {
     /// Converts a type (with no bound type variables) to a [TypeKey].
     /// This returns [None] for generics & type variables so they can be
     /// sorted into another map to be checked against any other type.
-    fn from_type(typ: &Type) -> Option<TypeKey> {
+    pub(crate) fn from_type(typ: &Type) -> Option<TypeKey> {
         Some(match typ {
             Type::Primitive(primitive) => TypeKey::Primitive(*primitive),
             Type::Generic(_) | Type::Variable(_) => return None,
@@ -131,6 +135,46 @@ pub fn visible_implicits_impl(context: &VisibleImplicits, db: &DbHandle) -> Arc<
 
     incremental::exit_query();
     Arc::new(implicits)
+}
+
+/// Each impl of a `#coherent` trait in a file, by its trait and the head of the type it is for
+pub type CoherentImplMap = BTreeMap<(TopLevelId, TypeKey), Vec<TopLevelName>>;
+
+pub fn coherent_impls_impl(context: &CoherentImpls, db: &DbHandle) -> Arc<CoherentImplMap> {
+    incremental::enter_query();
+    let definitions = AllDefinitions(context.0).get(db);
+    let mut impls = CoherentImplMap::default();
+    for name in definitions.definitions.values() {
+        if let ImplicitKey::Ability(trait_, KeyKind::Key(key) | KeyKind::Function(key)) = GetImplicitKey(*name).get(db)
+            && GetItem(trait_).get(db).0.is_coherent()
+        {
+            impls.entry((trait_, key)).or_default().push(*name);
+        }
+    }
+    incremental::exit_query();
+    Arc::new(impls)
+}
+
+/// The module a coherent impl for the type keyed by `key` may be written in besides its trait's
+pub fn module_of_type_key(key: &TypeKey) -> Option<SourceFileId> {
+    match key {
+        TypeKey::UserDefined(Origin::TopLevelDefinition(name)) => Some(name.top_level_item.source_file),
+        _ => None,
+    }
+}
+
+/// The impl of the coherent trait `trait_` for the type keyed by `key`, imported or not
+pub fn coherent_impl(
+    trait_: TopLevelId, key: &TypeKey, db: &impl inc_complete::DbGet<CoherentImpls>,
+) -> Option<TopLevelName> {
+    let find = |file| CoherentImpls(file).get(db).get(&(trait_, key.clone())).and_then(|impls| impls.first().copied());
+    find(trait_.source_file).or_else(|| module_of_type_key(key).and_then(find))
+}
+
+pub fn drop_impl_impl(context: &DropImpl, db: &DbHandle) -> Option<TopLevelName> {
+    let exported = ExportedTypes(SourceFileId::prelude()).get(db);
+    let drop = exported.get(&Arc::new("Drop".to_string()))?;
+    coherent_impl(drop.top_level_item, &context.0, db)
 }
 
 /// Where an implicit is registered in [Implicits]. This only depends on the implicit, so we

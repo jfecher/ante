@@ -1,10 +1,14 @@
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use rustc_hash::FxHashSet;
 
 use crate::{
-    definition_collection::kind_of_generic_param,
+    definition_collection::{
+        kind_of_generic_param,
+        visible_implicits::{TypeKey, coherent_impl},
+    },
     diagnostics::{Diagnostic, ImportSuggestion, Location},
     incremental::{ExportedDefinitions, GetCrate, GetItem, VisibleImplicits},
     iterator_extensions::mapvec,
@@ -21,6 +25,7 @@ use crate::{
         errors::TypeErrorKind,
         free_variables::PendingImplicit,
         fresh_expr::BuiltinDictionary,
+        inferred_implicits::Assumption,
         kinds::Kind,
         places::ScopeDepth,
         types::{FunctionType, ParameterType, PrimitiveType, Type, TypeBindings, TypeVariableId},
@@ -31,19 +36,35 @@ use crate::{
 /// message with and instead display `..`.
 const MULTIPLE_MATCHING_IMPLS_CUTOFF: usize = 5;
 
-#[derive(Clone)]
-struct DeferredClosureCheck {
-    lambda: ExprId,
-    environment: Type,
-    self_name: Option<NameId>,
-    is_move: bool,
+impl PendingClosure {
+    /// True if the borrow checker has yet to decide which captures the lambda takes by value
+    pub(super) fn captures_undecided(&self) -> bool {
+        self.owned.is_none() && !self.is_move
+    }
+}
 
-    /// The implicits in scope where the lambda is defined. We need these since the check may run
-    /// after some have gone out of scope, and whether a capture is `Copy` may depend on them.
-    implicits_in_scope: Vec<NameId>,
+/// A lambda whose environment is left to be decided once its item is inferred
+#[derive(Clone)]
+pub(super) struct PendingClosure {
+    pub(super) lambda: ExprId,
+    environment: Type,
+
+    /// The unbound variable `environment` was when the lambda was checked, if it was one
+    pub(super) environment_var: Option<TypeVariableId>,
+
+    pub(super) self_name: Option<NameId>,
+    pub(super) is_move: bool,
+
+    /// The captures the lambda takes by value, once decided
+    pub(super) owned: Option<Rc<BTreeSet<NameId>>>,
+
+    /// The implicits in scope where the lambda is defined, which decide if a capture is `Copy`
+    pub(super) implicits_in_scope: Vec<NameId>,
 
     /// Implicits to find once the check has decided the lambda's environment
     dependents: Vec<Dependent>,
+    /// Each `Copy` of this environment known to exist, whose dictionary is yet to be found
+    deferred: Vec<(DelayedImplicit, Vec<NameId>)>,
 
     /// Effect rows of the lambda's body to discharge once its implicits are resolved, along with
     /// the lambda's type
@@ -53,12 +74,18 @@ struct DeferredClosureCheck {
 /// An implicit whose type mentions the environment of a closure which isn't decided yet.
 /// It can't be resolved until that environment is.
 #[derive(Clone)]
-struct Dependent {
-    implicit: DelayedImplicit,
+pub(super) struct Dependent {
+    pub(super) implicit: DelayedImplicit,
     /// The implicits in scope where the implicit is requested
-    implicits_in_scope: Vec<NameId>,
-    /// The error to report if it is still not found
+    pub(super) implicits_in_scope: Vec<NameId>,
+    /// Why it wasn't found, to report if it still isn't
     error: Diagnostic,
+}
+
+impl Dependent {
+    pub(super) fn new(implicit: DelayedImplicit, error: Diagnostic, implicits_in_scope: Vec<NameId>) -> Self {
+        Dependent { implicit, implicits_in_scope, error }
+    }
 }
 
 /// Bounds an implicit search whose candidates have requirements of their own.
@@ -84,18 +111,6 @@ impl SearchFuel {
     }
 }
 
-/// An impl the compiler provides, see [TypeChecker::builtin_impl]
-enum BuiltinImpl {
-    Copy,
-    DropNothing,
-    /// Drops a function by dropping its environment. The type here is the environment's type.
-    DropEnvironment(Type),
-    /// Drops a handler's resume without calling it
-    DropResume,
-    /// Drops the environment of a handler's resume
-    DropResumeEnvironment,
-}
-
 #[derive(Default, Clone)]
 pub(super) struct ImplicitsContext {
     /// Any implicits introduced in the current scope. To find all implicits in scope, it is
@@ -108,11 +123,6 @@ pub(super) struct ImplicitsContext {
     /// and would fail searching for an implicit for `Cmp _` since we'd check `<` before its
     /// arguments while its type is still unknown.
     delayed_implicits: Vec<DelayedImplicit>,
-
-    /// Closure checks deferred for coercion wrapper lambdas or lambdas whose implicit scope was
-    /// delayed. These are run after `delayed_implicits` are resolved so that free-variable analysis
-    /// sees the freshly added implicit arguments.
-    deferred_closure_checks: Vec<DeferredClosureCheck>,
 
     /// Any type variables created for integer literals for polymorphic integer types.
     /// If not bound by the end of a scope they will be defaulted to I32.
@@ -128,9 +138,17 @@ pub(super) struct ImplicitsContext {
     /// left open, the same as for implicits found later. See [TypeChecker::resolve_new_delayed_implicits].
     found_immediately: Vec<Type>,
 
-    /// Values created in this scope. Their impls are searched for using the implicits in scope
-    /// at the end of the scope, see [super::value_impls]
-    pub(super) value_impls: Vec<super::value_impls::Owned>,
+    /// Where to record the local implicits visible when this scope ends
+    scope: Option<ScopeId>,
+}
+
+/// A scope of the item being checked. See [TypeChecker::scope_implicits].
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+pub(super) struct ScopeId(u32);
+
+impl ScopeId {
+    /// The scope of the item itself
+    pub(super) const ROOT: ScopeId = ScopeId(0);
 }
 
 /// The implicits requested so far in a scope, see [TypeChecker::implicits_mark]
@@ -138,11 +156,10 @@ pub(super) struct ImplicitsContext {
 pub(super) struct ImplicitsMark {
     delayed: usize,
     found_immediately: usize,
-    closure_checks: usize,
 }
 
 #[derive(Clone, Copy)]
-struct DelayedImplicit {
+pub(super) struct DelayedImplicit {
     /// The [ExprId] which originally requested an implicit value.
     /// This is often an ability method like `cast` or `+`
     source: ExprId,
@@ -164,32 +181,15 @@ struct DelayedImplicit {
 
 impl DelayedImplicit {
     /// A required implicit which is not the dictionary of a trait method
-    fn new(source: ExprId, destination: ExprId, parameter_index: usize) -> Self {
+    pub(super) fn new(source: ExprId, destination: ExprId, parameter_index: usize) -> Self {
         Self { source, destination, parameter_index, optional: false, method_dictionary: false }
     }
 }
 
 impl ImplicitsContext {
-    pub(super) fn push_deferred_closure_check(
-        &mut self, lambda: ExprId, environment: Type, self_name: Option<NameId>, is_move: bool,
-        implicits_in_scope: Vec<NameId>, delayed_effects: Option<(Vec<Type>, Shared<FunctionType>)>,
-    ) {
-        let dependents = Vec::new();
-        self.deferred_closure_checks.push(DeferredClosureCheck {
-            lambda,
-            environment,
-            self_name,
-            is_move,
-            implicits_in_scope,
-            dependents,
-            delayed_effects,
-        })
-    }
-
     fn extend(&mut self, other: ImplicitsContext) {
         self.implicits_in_scope.extend(other.implicits_in_scope);
         self.delayed_implicits.extend(other.delayed_implicits);
-        self.deferred_closure_checks.extend(other.deferred_closure_checks);
         self.integer_type_variables.extend(other.integer_type_variables);
         self.float_type_variables.extend(other.float_type_variables);
     }
@@ -249,9 +249,9 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
         for (index, (parameter, missing)) in actual.parameters.iter().zip(missing).enumerate() {
             if missing {
-                let value = self.delay_find_implicit_value(&parameter.typ, index, function, call);
+                let value = self.delay_find_implicit_value(parameter, index, function, call);
                 implicits_added.push(Some(value));
-                new_expected.push(ParameterType::implicit(self.expr_types[&value].clone()));
+                new_expected.push(parameter.with_type(self.expr_types[&value].clone()));
             } else {
                 implicits_added.push(None);
                 new_expected.push(expected_params.next().expect("aligned by missing_implicits"));
@@ -340,9 +340,46 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         }
     }
 
-    pub(super) fn push_implicits_scope(&mut self) {
-        self.implicits.push(Default::default());
+    pub(super) fn push_implicits_scope(&mut self) -> ScopeId {
+        let scope = ScopeId(self.item.scopes.len() as u32);
+        self.item.scopes.push(Rc::from([]));
+        self.implicits.push(ImplicitsContext { scope: Some(scope), ..Default::default() });
         self.scope_depth += 1;
+        scope
+    }
+
+    /// Push the scope the borrow walk is in while it walks the given expression
+    pub(super) fn push_implicits_scope_for(&mut self, expr: ExprId) {
+        let scope = self.push_implicits_scope();
+        self.item.expr_scopes.insert(expr, scope);
+    }
+
+    /// The innermost scope pushed by [Self::push_implicits_scope]
+    pub(super) fn current_scope(&self) -> Option<ScopeId> {
+        self.implicits.iter().rev().find_map(|scope| scope.scope)
+    }
+
+    /// The local implicits visible at the end of the given scope
+    pub(super) fn scope_implicits(&self, scope: ScopeId) -> Rc<[NameId]> {
+        self.item.scopes[scope.0 as usize].clone()
+    }
+
+    /// Find or report each implicit parked since the items of the SCC were inferred
+    pub(super) fn settle_parked_implicits(&mut self) {
+        while self.assume_parked_implicits() {}
+        self.report_parked_implicits();
+    }
+
+    /// Record the local implicits visible now for the innermost scope, which is about to end
+    fn end_scope(&mut self) {
+        let Some(scope) = self.implicits.last().and_then(|scope| scope.scope) else { return };
+        let unchanged = |last: &Rc<[NameId]>| self.implicits_in_scope().eq(last.iter().copied());
+        let in_scope = match self.item.last_scope.as_ref().filter(|last| unchanged(last)) {
+            Some(last) => last.clone(),
+            None => self.collect_implicits_in_scope().into(),
+        };
+        self.item.last_scope = Some(in_scope.clone());
+        self.item.scopes[scope.0 as usize] = in_scope;
     }
 
     pub(super) fn current_scope_depth(&self) -> ScopeDepth {
@@ -353,10 +390,9 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// - Removes implicits in the current scope from being used by outer scopes
     /// - Solves any implicits queued in the current scope
     /// - Defaults any integer type variables to I32 that are still unbound in the current scope
-    /// - Runs any deferred closure free variable checks after adding implicit arguments
     /// Returns `true` if the scope was delayed (extended into the parent) rather than resolved now.
     pub(super) fn pop_implicits_scope(&mut self) -> bool {
-        self.end_value_impls_scope();
+        self.end_scope();
         self.scope_depth -= 1;
         let mut scope = self.implicits.pop().expect("More pops than pushes to `TypeChecker::implicits`");
 
@@ -423,9 +459,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             parent.delayed_implicits.extend(bubbles_up);
             parent.integer_type_variables.extend(bubble_ints);
             parent.float_type_variables.extend(bubble_floats);
-            if any_bubbled {
-                parent.deferred_closure_checks.append(&mut scope.deferred_closure_checks);
-            }
 
             scope.delayed_implicits = stays_here;
             scope.integer_type_variables = keep_ints;
@@ -483,7 +516,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let scope = self.implicits.last_mut().unwrap();
 
         let mut implicits = std::mem::take(&mut scope.delayed_implicits);
-        let closures = std::mem::take(&mut scope.deferred_closure_checks);
         let integers = std::mem::take(&mut scope.integer_type_variables);
         let floats = std::mem::take(&mut scope.float_type_variables);
 
@@ -525,7 +557,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
         // Phase 2 retries the failures of phase 1 now that ints and floats are defaulted. This is a
         // fixpoint too since an implicit found now can decide the types another is waiting on.
-        let mut closures = closures;
         let mut failed_implicits = failed_implicits;
         loop {
             let before = failed_implicits.len();
@@ -535,23 +566,13 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             }
         }
         for (implicit, error) in failed_implicits {
-            // Impls for closures, such as `Copy` or `Drop`, depend on the closure's environment.
-            // If the environment isn't decided yet we wait until it is to resolve this implicit.
-            let dependent = Dependent { implicit, error, implicits_in_scope: implicits_in_scope.clone() };
-            if let Some(dependent) = self.wait_for_closure_environment(dependent, &mut closures) {
-                self.report_missing_implicit(dependent);
+            // An impl for a closure may depend on its environment, so wait until that is decided
+            let dependent = Dependent::new(implicit, error, implicits_in_scope.clone());
+            match self.wait_for_closure_environment(dependent) {
+                Some(dependent) if self.inferred_function().is_some() => self.item.parked_implicits.push(dependent),
+                Some(dependent) => self.report_missing_implicit(dependent),
+                None => (),
             }
-        }
-
-        // Run deferred closure checks after all implicits (including retries) are resolved
-        // so that free-variable analysis sees the fully-resolved implicit arguments.
-        let dependents = closures.iter().flat_map(|check| &check.dependents);
-        let pending = mapvec(dependents, |dependent| PendingImplicit {
-            source: dependent.implicit.source,
-            implicits_in_scope: dependent.implicits_in_scope.clone(),
-        });
-        for check in closures {
-            self.run_closure_check(check, &pending);
         }
 
         self.implicits.pop().expect("More pops than pushes to `TypeChecker::implicits`");
@@ -562,30 +583,146 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         self.expr_types[&implicit.destination].free_unification_vars(&self.bindings)
     }
 
-    /// If the target type of `dependent` mentions the environment of a closure whose check is
-    /// deferred (either in `closures` or in an enclosing scope), queue it to be resolved once that
-    /// check decides the environment. Otherwise `dependent` is returned unchanged.
-    fn wait_for_closure_environment(
-        &mut self, dependent: Dependent, closures: &mut [DeferredClosureCheck],
-    ) -> Option<Dependent> {
+    /// Queue `dependent` behind the last undecided closure environment its target mentions, if any
+    fn wait_for_closure_environment(&mut self, dependent: Dependent) -> Option<Dependent> {
+        let decided = self.item.environments_decided;
+        if decided == self.item.pending_closures.len() {
+            return Some(dependent);
+        }
         let unbound = self.implicit_target_vars(&dependent.implicit);
         let bindings = &self.bindings;
-        let waits_for = |check: &&mut DeferredClosureCheck| match check.environment.follow(bindings) {
+        let waits_for = |closure: &&mut PendingClosure| match closure.environment.follow(bindings) {
             Type::Variable(id) => unbound.contains(id),
             _ => false,
         };
-        let enclosing = self.implicits.iter_mut().rev().flat_map(|scope| scope.deferred_closure_checks.iter_mut());
-        match closures.iter_mut().chain(enclosing).find(waits_for) {
-            Some(check) => {
-                check.dependents.push(dependent);
+        match self.item.pending_closures[decided..].iter_mut().rev().find(waits_for) {
+            Some(closure) => {
+                closure.dependents.push(dependent);
                 None
             },
             None => Some(dependent),
         }
     }
 
+    /// Leave the environment of the given lambda to be decided once the item is inferred
+    pub(super) fn push_pending_closure(
+        &mut self, lambda: ExprId, environment: Type, self_name: Option<NameId>, is_move: bool,
+        delayed_effects: Option<(Vec<Type>, Shared<FunctionType>)>,
+    ) {
+        let environment_var = match self.follow_type(&environment) {
+            Type::Variable(id) => Some(*id),
+            _ => None,
+        };
+        // A closure which owns nothing moves nothing, so it can be called any number of times
+        let owns_nothing = !is_move
+            && (self.never_owns_captures(lambda) || self.lambda_free_vars(lambda, self_name).free_vars.is_empty());
+        if owns_nothing && let Some(function) = self.expr_function_type(lambda) {
+            self.bind_if_unbound(&function.once, Type::MANY);
+        }
+
+        let index = self.item.pending_closures.len();
+        if let Some(id) = environment_var {
+            self.item.pending_environments.insert(id, index);
+            self.undecided_environments.insert(id);
+        }
+        self.item.pending_closure_indices.insert(lambda, index);
+        let implicits_in_scope = self.collect_implicits_in_scope();
+        let (dependents, deferred) = (Vec::new(), Vec::new());
+        self.item.pending_closures.push(PendingClosure {
+            lambda,
+            environment,
+            environment_var,
+            self_name,
+            is_move,
+            owned: owns_nothing.then(Rc::default),
+            implicits_in_scope,
+            dependents,
+            deferred,
+            delayed_effects,
+        });
+    }
+
+    /// Discharge the effects each lambda left for once the item's implicits were resolved
+    pub(super) fn discharge_pending_effects(&mut self) {
+        self.discharge_pending_effects_from(0);
+    }
+
+    /// The number of lambdas whose environments are yet to be decided or were already
+    pub(super) fn pending_closure_count(&self) -> usize {
+        self.item.pending_closures.len()
+    }
+
+    /// [Self::discharge_pending_effects] for each lambda from index `first` onward
+    pub(super) fn discharge_pending_effects_from(&mut self, first: usize) {
+        for index in first.max(self.item.environments_decided)..self.item.pending_closures.len() {
+            let closure = &mut self.item.pending_closures[index];
+            if let Some((effects, function)) = closure.delayed_effects.take() {
+                let lambda = closure.lambda;
+                self.discharge_delayed_effects(effects, &function, lambda);
+            }
+        }
+    }
+
+    /// Decide the environment of each lambda in the item, inner lambdas first
+    pub(super) fn decide_environments(&mut self) {
+        self.discharge_pending_effects();
+        while self.item.environments_decided < self.item.pending_closures.len() {
+            let index = self.item.environments_decided;
+            // Implicits waiting on an earlier closure were resolved once it was decided
+            let closures = self.item.pending_closures[index..].iter();
+            let pending = closures.flat_map(|closure| {
+                let dependents = closure.dependents.iter();
+                let dependents = dependents.map(|dependent| (dependent.implicit, &dependent.implicits_in_scope));
+                dependents.chain(closure.deferred.iter().map(|(implicit, in_scope)| (*implicit, in_scope)))
+            });
+            let pending = mapvec(pending, |(implicit, in_scope)| PendingImplicit {
+                source: implicit.source,
+                implicits_in_scope: in_scope.clone(),
+            });
+            let closure = self.item.pending_closures[index].clone();
+            self.run_closure_check(closure, &pending);
+            self.item.environments_decided += 1;
+        }
+    }
+
+    /// Find each dictionary that was waiting on the environment of a lambda in another item
+    pub(super) fn resolve_foreign_dependents(&mut self) {
+        for (implicit, in_scope) in std::mem::take(&mut self.item.foreign_dependents) {
+            self.resolve_deferred(implicit, in_scope);
+        }
+    }
+
+    /// The lambda whose undecided environment is the given type, if any
+    pub(super) fn pending_closure_of(&self, environment: &Type) -> Option<&PendingClosure> {
+        let Type::Variable(id) = self.follow_type(environment) else { return None };
+        let index = *self.item.pending_environments.get(id)?;
+        (index >= self.item.environments_decided).then(|| &self.item.pending_closures[index])
+    }
+
+    /// The given lambda, whether or not its environment is decided yet
+    pub(super) fn pending_closure_mut(&mut self, lambda: ExprId) -> Option<&mut PendingClosure> {
+        let index = *self.item.pending_closure_indices.get(&lambda)?;
+        Some(&mut self.item.pending_closures[index])
+    }
+
+    /// The given lambda if its environment isn't decided yet
+    pub(super) fn pending_closure(&self, lambda: ExprId) -> Option<&PendingClosure> {
+        let index = *self.item.pending_closure_indices.get(&lambda)?;
+        (index >= self.item.environments_decided).then(|| &self.item.pending_closures[index])
+    }
+
+    /// Run `f` with the given local implicits in scope as well
+    pub(super) fn with_implicits_in_scope<T>(&mut self, mut names: Vec<NameId>, f: impl FnOnce(&mut Self) -> T) -> T {
+        let visible = self.collect_implicits_in_scope();
+        names.retain(|name| !visible.contains(name));
+        self.implicits.push(ImplicitsContext { implicits_in_scope: names, ..Default::default() });
+        let result = f(self);
+        self.implicits.pop();
+        result
+    }
+
     /// Report that no value was found for the implicit of `dependent`, unless it is optional
-    fn report_missing_implicit(&mut self, dependent: Dependent) {
+    pub(super) fn report_missing_implicit(&mut self, dependent: Dependent) {
         let Dependent { implicit, mut error, .. } = dependent;
         // An error was already issued for whatever gave the target its error type, or for the
         // arguments of the call which decided the target
@@ -610,7 +747,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         self.unify(&typ, &Type::pure(), TypeErrorKind::Effects, location);
     }
 
-    /// Default each effect row we left open for the borrow checker to pure
+    /// Default each effect row left open to pure
     pub(super) fn default_deferred_effects_to_pure(&mut self) {
         for type_variable in std::mem::take(&mut self.deferred_effect_defaults) {
             self.bind_if_unbound(&Type::Variable(type_variable), Type::pure());
@@ -642,10 +779,10 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// traversal in [`Self::implicit_parameter_coercion`]), later insertions see earlier ones
     /// already in place and `parameter_index` is directly the correct insertion position.
     pub(super) fn delay_find_implicit_value(
-        &mut self, target_type: &Type, parameter_index: usize, function: ExprId, call: Option<ExprId>,
+        &mut self, parameter: &ParameterType, parameter_index: usize, function: ExprId, call: Option<ExprId>,
     ) -> ExprId {
         let location = function.locate(self);
-        let typ = target_type.clone();
+        let typ = parameter.typ.clone();
         let fresh_id = self.push_expr(cst::Expr::Error, typ, location);
         let delayed = DelayedImplicit::new(function, fresh_id, parameter_index);
 
@@ -692,35 +829,20 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         DelayedImplicit { optional: true, ..DelayedImplicit::new(destination, destination, 0) }
     }
 
-    /// Search for one of a value's impls, of type `target`, using `implicits_in_scope`. This never
-    /// reports an error. If this impl was searched for before, its previous `destination` is
-    /// reused. Returns the destination, which holds the value once found.
-    ///
-    /// Unless `final_types` is set, we skip targets that still have unbound type variables since
-    /// the impl found could decide them.
+    /// Search for an impl of type `target` using `in_scope`, without reporting an error
     pub(super) fn search_value_impl(
-        &mut self, destination: Option<ExprId>, target: Type, location: Location, implicits_in_scope: &[NameId],
-        final_types: bool,
-    ) -> (ExprId, Result<(), ImplicitError>) {
-        let destination = match destination {
-            Some(destination) => {
-                self.expr_types.insert(destination, target);
-                destination
-            },
-            None => self.push_expr(cst::Expr::Error, target, location),
-        };
-        // A drop calls the dictionary's method directly, so it is never coerced to wider effects
-        let optional = !final_types;
-        let implicit =
-            DelayedImplicit { optional, method_dictionary: true, ..DelayedImplicit::new(destination, destination, 0) };
-        (destination, self.find_implicit_value(implicit, implicits_in_scope))
+        &mut self, target: Type, location: Location, in_scope: &[NameId],
+    ) -> Result<(), ImplicitError> {
+        let destination = self.push_expr(cst::Expr::Error, target, location);
+        let implicit = DelayedImplicit { method_dictionary: true, ..DelayedImplicit::new(destination, destination, 0) };
+        self.find_implicit_value(implicit, in_scope)
     }
 
     /// True if an implicit of `target_type` can be found right now with `in_scope`.
     /// Unlike other searches, this is never delayed until later.
     pub(super) fn implicit_exists_now(&mut self, target_type: Type, location: Location, in_scope: &[NameId]) -> bool {
         let delayed = self.new_optional_implicit(target_type, location);
-        self.find_implicit_value(delayed, in_scope).is_ok()
+        self.search_implicit(delayed, in_scope, SearchMode::Probe).is_ok()
     }
 
     /// Whether any implicit in scope could match `target_type`. Does not recursively check
@@ -816,11 +938,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         same.then_some(bindings)
     }
 
-    /// Whether the implicit requested for `destination` has been found yet
-    pub(super) fn implicit_was_found(&self, destination: ExprId) -> bool {
-        !matches!(self.current_extended_context()[destination], cst::Expr::Error)
-    }
-
     /// Try to default the given integer to an I32, issuing an error if it is bound
     /// to a non-integer type or the literal cannot fit into an I32.
     fn try_default_integer_to_i32(&mut self, value: Integer, type_variable: TypeVariableId, location: Location) {
@@ -890,7 +1007,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let mark = |scope: &ImplicitsContext| ImplicitsMark {
             delayed: scope.delayed_implicits.len(),
             found_immediately: scope.found_immediately.len(),
-            closure_checks: scope.deferred_closure_checks.len(),
         };
         self.implicits.last().map(mark).unwrap_or_default()
     }
@@ -923,73 +1039,53 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             }
         }
 
-        // Impls for closures depend on their environment. If the remaining implicits are only
-        // waiting on closure environments, we can decide those now since every closure checked
-        // since `previous` has had all of its own implicits resolved.
-        if !unresolved.is_empty() && self.decide_new_closure_environments(previous, &unresolved) {
-            unresolved.retain(|implicit| match self.try_resolve_implicit(*implicit, &implicits_in_scope) {
-                Some(target) => {
-                    if !implicit.optional {
-                        resolved.push(target);
-                    }
-                    false
-                },
-                None => true,
-            });
-        }
         self.implicits.last_mut().unwrap().delayed_implicits.extend(unresolved);
         resolved
     }
 
-    /// Run each closure check deferred in the innermost scope since `previous`, but only if every
-    /// implicit in `unresolved` is waiting on the environment of one of those closures.
-    /// Returns true if the checks were run.
-    fn decide_new_closure_environments(&mut self, previous: ImplicitsMark, unresolved: &[DelayedImplicit]) -> bool {
-        let Some(scope) = self.implicits.last() else { return false };
-        let start = previous.closure_checks.min(scope.deferred_closure_checks.len());
-        let mut undecided = FxHashSet::default();
-        for check in &scope.deferred_closure_checks[start..] {
-            if let Type::Variable(id) = check.environment.follow(&self.bindings) {
-                undecided.insert(*id);
-            }
-        }
-        let waits =
-            |implicit: &DelayedImplicit| self.implicit_target_vars(implicit).iter().any(|id| undecided.contains(id));
-        if undecided.is_empty() || !unresolved.iter().all(waits) {
-            return false;
+    /// Decide the environment of a closure, then resolve each implicit that was waiting on it
+    fn run_closure_check(&mut self, check: PendingClosure, pending: &[PendingImplicit]) {
+        self.with_implicits_in_scope(check.implicits_in_scope, |this| {
+            let bound_at = check.environment_var.and_then(|id| this.environment_binding_sites.remove(&id));
+            let site = check.environment_var.zip(bound_at);
+            let (lambda, environment) = (check.lambda, &check.environment);
+            this.check_for_closure(lambda, environment, check.self_name, check.is_move, pending, site);
+        });
+        if let Some(id) = check.environment_var {
+            self.undecided_environments.remove(&id);
         }
 
-        let implicits_in_scope = self.collect_implicits_in_scope();
-        let pending = mapvec(unresolved, |implicit| PendingImplicit {
-            source: implicit.source,
-            implicits_in_scope: implicits_in_scope.clone(),
-        });
-        let scope = self.implicits.last_mut().expect("checked above");
-        let checks: Vec<_> = scope.deferred_closure_checks.drain(start..).collect();
-        for check in checks {
-            self.run_closure_check(check, &pending);
+        for (implicit, in_scope) in check.deferred {
+            self.resolve_deferred(implicit, in_scope);
         }
-        true
+        for dependent in check.dependents {
+            self.resolve_dependent(dependent);
+        }
     }
 
-    /// Decide the environment of a closure whose check was deferred, then resolve each implicit
-    /// that was waiting on it. `pending` holds every implicit waiting on a closure environment,
-    /// not just this closure's.
-    fn run_closure_check(&mut self, check: DeferredClosureCheck, pending: &[PendingImplicit]) {
-        if let Some((effects, function)) = check.delayed_effects {
-            self.discharge_delayed_effects(effects, &function, check.lambda);
+    /// Find a dictionary which was deferred until the environment it copies was decided
+    fn resolve_deferred(&mut self, implicit: DelayedImplicit, in_scope: Vec<NameId>) {
+        // A search that was discarded leaves the subject unbound
+        let target = self.expr_types[&implicit.destination].clone();
+        if self.undecided_subject(&target).is_none()
+            && let Err(error) = self.find_implicit_value(implicit, &in_scope)
+        {
+            let error = self.implicit_error_diagnostic(error, &implicit);
+            self.report_missing_implicit(Dependent::new(implicit, error, in_scope));
         }
-        let visible = self.collect_implicits_in_scope();
-        let mut implicits_in_scope = check.implicits_in_scope;
-        implicits_in_scope.retain(|name| !visible.contains(name));
-        self.implicits.push(ImplicitsContext { implicits_in_scope, ..Default::default() });
-        self.check_for_closure(check.lambda, &check.environment, check.self_name, check.is_move, pending);
-        self.implicits.pop();
+    }
 
-        for dependent in check.dependents {
-            if self.find_implicit_value(dependent.implicit, &dependent.implicits_in_scope).is_err() {
-                self.report_missing_implicit(dependent);
-            }
+    /// Resolve an implicit which was waiting on a closure's environment, now that it is decided
+    fn resolve_dependent(&mut self, dependent: Dependent) {
+        let implicit = dependent.implicit;
+        match self.try_resolve_implicit(implicit, &dependent.implicits_in_scope) {
+            // As at a call, the impl found decides the rows it left open
+            Some(target) if !implicit.optional => {
+                let location = self.current_extended_context().expr_location(implicit.source);
+                self.close_implicit_rows(&target, &[], location);
+            },
+            Some(_) => (),
+            None => self.report_missing_implicit(dependent),
         }
     }
 
@@ -1060,14 +1156,39 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     ///
     /// Accepts `implicits_in_scope` as a parameter to avoid repeated work collecting it
     /// across nested & repeated calls.
-    fn find_implicit_value(
+    pub(super) fn find_implicit_value(
         &mut self, implicit: DelayedImplicit, implicits_in_local_scope: &[NameId],
+    ) -> Result<(), ImplicitError> {
+        let result = self.search_implicit(implicit, implicits_in_local_scope, SearchMode::Find);
+        // Only a search which fails as it is may add parameters to the function
+        if result.is_ok() || self.assumptions.is_none() {
+            return result;
+        }
+        self.item.failed_implicit_searches.remove(&implicit.destination);
+        self.fix_signature_variables(&self.expr_types[&implicit.destination].clone());
+        self.search_implicit(implicit, implicits_in_local_scope, SearchMode::Assume)
+    }
+
+    /// Search for the value of `implicit` once, in the given mode
+    fn search_implicit(
+        &mut self, implicit: DelayedImplicit, in_scope: &[NameId], mode: SearchMode,
     ) -> Result<(), ImplicitError> {
         let fuel = SearchFuel { remaining: 8, goal_size: usize::MAX };
         let mut found = TypeBindings::default();
 
+        // The parameters added to the function are in scope throughout it
+        let with_inferred;
+        let in_scope = if self.item.inferred_implicits.is_empty() {
+            in_scope
+        } else {
+            // One added before the function was checked is a parameter in scope as well
+            let inferred = self.item.inferred_implicits.iter().filter(|name| !in_scope.contains(name));
+            with_inferred = in_scope.iter().chain(inferred).copied().collect::<Vec<_>>();
+            &with_inferred
+        };
+
         // Local implicits' types may still be refined, so only searches without them are cached
-        let mut cacheable = implicits_in_local_scope.is_empty();
+        let cacheable = in_scope.is_empty() && mode != SearchMode::Assume;
         if cacheable
             && let Some(error) = self.item.failed_implicit_searches.get(&implicit.destination)
             && error.target_type() == &self.expr_types[&implicit.destination].follow_all(&self.bindings)
@@ -1075,26 +1196,29 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             return Err(error.clone());
         }
 
-        let result =
-            self.find_implicit_value_inner(implicit, implicits_in_local_scope, &mut found, &mut cacheable, fuel);
+        let mut search = Search { in_scope, mode, cacheable };
+        let needs = match self.find_implicit_value_inner(implicit, &mut search, &mut found, fuel) {
+            Ok(needs) => needs,
+            Err(error) => {
+                if search.cacheable && !matches!(error, ImplicitError::Multiple(..)) {
+                    self.item.failed_implicit_searches.insert(implicit.destination, error.clone());
+                }
+                return Err(error);
+            },
+        };
+        self.bindings.extend(found);
 
-        if result.is_ok() {
-            self.bindings.extend(found);
+        if let Some(assumptions) = &mut self.assumptions {
+            assumptions.extend(needs);
         }
-
-        if let Err(error) = &result
-            && cacheable
-            && !matches!(error, ImplicitError::Multiple(..))
-        {
-            self.item.failed_implicit_searches.insert(implicit.destination, error.clone());
-        }
-        result
+        Ok(())
     }
 
     fn find_implicit_value_inner(
-        &mut self, implicit: DelayedImplicit, implicits_in_local_scope: &[NameId], type_bindings: &mut TypeBindings,
-        cacheable: &mut bool, goal_fuel: SearchFuel,
-    ) -> Result<(), ImplicitError> {
+        &mut self, implicit: DelayedImplicit, search: &mut Search, type_bindings: &mut TypeBindings,
+        goal_fuel: SearchFuel,
+    ) -> Result<Vec<Assumption>, ImplicitError> {
+        let implicits_in_local_scope = search.in_scope;
         let target_type = self.expr_types[&implicit.destination].clone();
         let target_type = target_type.follow_all_two(&self.bindings, type_bindings);
         let Some(fuel) = goal_fuel.spend_on(&target_type) else { return Err(ImplicitError::NotFound(target_type)) };
@@ -1118,21 +1242,17 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         // If every argument of the target type is an unbound type variable, any implicit
         // of the same constructor will match. This happens often when types aren't known
         // so detect this and end early with a helpful error if there is >1 implicit.
-        let unbound = Self::type_args_all_unbound(&target_type);
+        let unbound = self.type_args_all_unbound(&target_type);
 
-        // Some types, such as functions, can't have impls written for them so the compiler
-        // provides one instead
+        if let Some(lambda) = self.undecided_environment_subject(&target_type) {
+            search.cacheable = false;
+            return self.defer_environment_dictionary(lambda, target_type, implicit, search);
+        }
+
+        // The compiler provides every `Drop`, and the `Copy` of a function
         if let Some(builtin) = self.builtin_impl(&target_type, function, implicits_in_local_scope) {
-            *cacheable = false;
-            return self.provide_builtin_dictionary(
-                builtin,
-                target_type,
-                implicit,
-                implicits_in_local_scope,
-                type_bindings,
-                cacheable,
-                fuel,
-            );
+            search.cacheable = false;
+            return self.provide_builtin_dictionary(builtin, target_type, implicit, type_bindings);
         }
 
         // Each matching implicit candidate we find. We're hoping this will be exactly 1 item
@@ -1158,9 +1278,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 &mut candidates,
                 parameter_index,
                 function,
-                implicits_in_local_scope,
+                search,
                 type_bindings,
-                cacheable,
                 fuel,
             );
         }
@@ -1176,6 +1295,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             }
 
             let named_impl = self.impl_named_by(&target_type);
+            let coherent = self.coherent_impl_for(&target_type);
             let rigid_subject = self.subject_is_rigid_type(&target_type);
 
             let mut try_candidate = |name: &Name, name_id: &TopLevelName| {
@@ -1187,7 +1307,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
                 // Types of items in this SCC aren't generalized yet and may still be refined
                 if self.item_types.contains_key(name_id) {
-                    *cacheable = false;
+                    search.cacheable = false;
                     self.item.scc_candidates_tried += 1;
                 }
                 let (name_type, impl_bindings) = self.type_and_bindings_of_top_level_name(name_id);
@@ -1202,55 +1322,50 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                     &mut candidates,
                     parameter_index,
                     function,
-                    implicits_in_local_scope,
+                    search,
                     type_bindings,
-                    cacheable,
                     fuel,
                 );
                 false
             };
-            match &named_impl {
-                Some((name, impl_name)) => _ = try_candidate(name, impl_name),
-                None if rigid_subject => visible_implicits.iter_impls_of_any_type(&target_type, &mut try_candidate),
-                None => visible_implicits.iter_possibly_matching_impls(&target_type, &mut try_candidate),
+            match (&named_impl, &coherent) {
+                (Some((name, impl_name)), _) | (None, Some(Some((name, impl_name)))) => {
+                    _ = try_candidate(name, impl_name)
+                },
+                (None, Some(None)) => (),
+                (None, None) if rigid_subject => {
+                    visible_implicits.iter_impls_of_any_type(&target_type, &mut try_candidate)
+                },
+                (None, None) => visible_implicits.iter_possibly_matching_impls(&target_type, &mut try_candidate),
             }
         }
 
         // Impls for both `fn` and `once fn` match a closure that isn't decided to be either yet.
         // We can always make it a `once fn` since that only gives up calling it more than once.
         if candidates.len() > 1 && self.decide_once(&target_type) {
-            return self.find_implicit_value_inner(
-                implicit,
-                implicits_in_local_scope,
-                type_bindings,
-                cacheable,
-                goal_fuel,
-            );
+            return self.find_implicit_value_inner(implicit, search, type_bindings, goal_fuel);
         }
 
         // No impl was written for this type, but it may not need one
         if candidates.is_empty()
-            && let Some(builtin) = self.fallback_impl(&target_type, function, implicits_in_local_scope)
+            && let Some(builtin) = self.fallback_impl(&target_type)
         {
-            *cacheable = false;
-            return self.provide_builtin_dictionary(
-                builtin,
-                target_type,
-                implicit,
-                implicits_in_local_scope,
-                type_bindings,
-                cacheable,
-                fuel,
-            );
+            search.cacheable = false;
+            return self.provide_builtin_dictionary(builtin, target_type, implicit, type_bindings);
         }
 
         if candidates.is_empty() {
+            if search.mode == SearchMode::Assume && self.can_assume(&target_type, implicit.optional) {
+                let assumption = Assumption { target: target_type, destination };
+                return Ok(vec![assumption]);
+            }
             Err(ImplicitError::NotFound(target_type))
         } else if candidates.len() == 1 {
-            let candidate = candidates.remove(0);
+            let mut candidate = candidates.remove(0);
             let location = function.locate(self);
+            let needs = std::mem::take(&mut candidate.needs);
             self.create_implicit_argument_expr(candidate, destination, may_widen, location, type_bindings);
-            Ok(())
+            Ok(needs)
         } else {
             Err(ImplicitError::Multiple(candidates, target_type))
         }
@@ -1282,57 +1397,72 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         !undecided.is_empty()
     }
 
-    /// Returns the impl the compiler provides for `target` if it can be decided from the type's
-    /// head alone, before searching for any impls.
-    ///
-    /// For functions, which can't have impls written for them:
-    /// - `Copy f` if the environment of `f` is `Copy`
-    /// - `Drop f e`, which drops `f` by dropping its environment, or does nothing if that is `Copy`
-    ///
-    /// For number literals without a type yet, which would otherwise unify with every impl:
-    /// - `Drop t e`, since whichever number type it is given is `Copy` and owns nothing
-    fn builtin_impl(&mut self, target: &Type, locator: ExprId, in_scope: &[NameId]) -> Option<BuiltinImpl> {
-        let is_resume = |this: &mut Self, subject: &Type| {
-            matches!(this.follow_type(subject), Type::Function(function)
-                if function.environment.is_resume_env(&this.bindings))
-        };
+    /// The dictionary the compiler provides for `target`, if the head of its type decides it
+    fn builtin_impl(&mut self, target: &Type, locator: ExprId, in_scope: &[NameId]) -> Option<BuiltinDictionary> {
         let (is_copy, subject) = self.copy_or_drop_subject(target)?;
-        if subject.is_resume_env(&self.bindings) {
-            return (!is_copy).then_some(BuiltinImpl::DropResumeEnvironment);
+        if !is_copy {
+            return Some(BuiltinDictionary::Drop);
         }
-        if !is_copy && is_resume(self, &subject) {
-            return Some(BuiltinImpl::DropResume);
+        let is_function = matches!(self.follow_type(&subject), Type::Function(_));
+        (is_function && self.type_is_copy_in(&subject, locator.locate(self), in_scope))
+            .then_some(BuiltinDictionary::Copy)
+    }
+
+    /// The lambda whose undecided environment `target` copies, or `None` if in another item
+    fn undecided_environment_subject(&mut self, target: &Type) -> Option<Option<ExprId>> {
+        if self.undecided_environments.is_empty() {
+            return None;
         }
-        if !is_copy && self.is_unresolved_literal(&subject) {
-            return Some(BuiltinImpl::DropNothing);
-        }
-        // Otherwise an environment of references would be dropped with one `drop_pair` per
-        // capture. Each is a dictionary LLVM has to see through just to find it drops nothing.
-        if !is_copy && self.is_trivially_copy_environment_pair(&subject) {
-            return Some(BuiltinImpl::DropNothing);
-        }
-        let Type::Function(function) = self.follow_type(&subject).clone() else { return None };
-        match (is_copy, self.type_is_copy_in(&subject, locator.locate(self), in_scope)) {
-            (true, true) => Some(BuiltinImpl::Copy),
-            (true, false) => None,
-            (false, true) => Some(BuiltinImpl::DropNothing),
-            (false, false) => Some(BuiltinImpl::DropEnvironment(function.environment.clone())),
+        let copy = self.copy_trait().0;
+        let subject = self.trait_subject(target, copy)?;
+        let subject = self.copied_part(&subject);
+        self.undecided_environment(&subject)?;
+        let lambda = self.pending_closure_of(&subject).map(|closure| closure.lambda);
+        // The body and branches of a `handle` run in place, so nothing copies them
+        let is_handle = lambda.is_some_and(|lambda| self.item.handle_lambdas.contains(&lambda));
+        (!is_handle).then_some(lambda)
+    }
+
+    /// If `target` is `Copy t` or `Drop t` where `t` is still unknown, returns `t`
+    fn undecided_subject(&mut self, target: &Type) -> Option<TypeVariableId> {
+        let (_, subject) = self.copy_or_drop_subject(target)?;
+        match self.follow_type(&subject) {
+            Type::Variable(id) => Some(*id),
+            _ => None,
         }
     }
 
-    /// Returns the impl the compiler provides when no impl was found for `target`:
-    /// - `Copy t` where `t` is copied bit for bit, see [Self::is_trivially_copy]
-    /// - `Drop t e` where `t` is `Copy`, so owns nothing to drop
-    fn fallback_impl(&mut self, target: &Type, locator: ExprId, in_scope: &[NameId]) -> Option<BuiltinImpl> {
-        match self.copy_or_drop_subject(target)? {
-            (true, subject) => self.is_trivially_copy(&subject).then_some(BuiltinImpl::Copy),
-            (false, subject) => {
-                self.type_is_copy_in(&subject, locator.locate(self), in_scope).then_some(BuiltinImpl::DropNothing)
-            },
+    /// Defer the dictionary for a `Copy` of a lambda whose environment isn't decided yet
+    fn defer_environment_dictionary(
+        &mut self, lambda: Option<ExprId>, target: Type, implicit: DelayedImplicit, search: &Search,
+    ) -> Result<Vec<Assumption>, ImplicitError> {
+        let closure = lambda.and_then(|lambda| self.pending_closure(lambda));
+        // What a closure captures by value may only be known once it is borrow checked
+        let unknown = closure.is_some_and(|closure| closure.captures_undecided()) && search.mode != SearchMode::Probe;
+        if !unknown {
+            let location = implicit.destination.locate(self);
+            let environment = closure.map(|closure| closure.environment.clone());
+            let copy = environment.and_then(|environment| self.pending_closure_is_copy(&environment, &location));
+            if copy != Some(true) {
+                return Err(ImplicitError::NotFound(target));
+            }
         }
+        let deferred = (implicit, search.in_scope.to_vec());
+        match lambda {
+            Some(lambda) => self.pending_closure_mut(lambda).expect("its closure is pending").deferred.push(deferred),
+            None => self.item.foreign_dependents.push(deferred),
+        }
+        Ok(Vec::new())
     }
 
-    /// If `target` is `Copy t` or `Drop t e`, returns whether it is `Copy` along with `t`
+    /// Returns `Copy t` if `t` is copied bit for bit, see [Self::is_trivially_copy]
+    fn fallback_impl(&mut self, target: &Type) -> Option<BuiltinDictionary> {
+        let copy = self.copy_trait().0;
+        let subject = self.trait_subject(target, copy)?;
+        self.is_trivially_copy(&subject).then_some(BuiltinDictionary::Copy)
+    }
+
+    /// If `target` is `Copy t` or `Drop t`, returns whether it is `Copy` along with `t`
     pub(super) fn copy_or_drop_subject(&mut self, target: &Type) -> Option<(bool, Type)> {
         let copy = self.copy_trait().0;
         if let Some(subject) = self.trait_subject(target, copy) {
@@ -1345,16 +1475,45 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// If `target` already names an exact impl, return it.
     fn impl_named_by(&self, target: &Type) -> Option<(Name, TopLevelName)> {
         let impl_name = target.impl_arg(&self.bindings, self.compiler)?.impl_data_name(&self.bindings)?;
+        Some(self.named_impl(impl_name))
+    }
+
+    /// An impl along with its name
+    fn named_impl(&self, impl_name: TopLevelName) -> (Name, TopLevelName) {
         let (_, context) = GetItem(impl_name.top_level_item).get(self.compiler);
-        Some((context[impl_name.local_name_id].clone(), impl_name))
+        (context[impl_name.local_name_id].clone(), impl_name)
+    }
+
+    /// What copying a value of `typ` copies, which is the environment of a function
+    pub(super) fn copied_part(&self, typ: &Type) -> Type {
+        match self.follow_type(typ) {
+            Type::Function(function) => function.environment.clone(),
+            _ => typ.clone(),
+        }
+    }
+
+    /// The impl a target of a `#coherent` trait must have, or `Some(None)` if none is written
+    fn coherent_impl_for(&self, target: &Type) -> Option<Option<(Name, TopLevelName)>> {
+        let (trait_, args) = target.trait_application(&self.bindings, self.compiler)?;
+        if !trait_.is_coherent() {
+            return None;
+        }
+        let key = TypeKey::from_type(&args?.first()?.follow_all(&self.bindings))?;
+        let impl_name = coherent_impl(trait_.id(), &key, self.compiler);
+        Some(impl_name.map(|impl_name| self.named_impl(impl_name)))
     }
 
     /// True if the first argument of the trait `target` is a generic of kind type, in which case
     /// no impl for a type with a known head can match it. Generics of effect rows are excluded
     /// since they may still unify with an effect.
-    fn subject_is_rigid_type(&mut self, target: &Type) -> bool {
+    pub(super) fn subject_is_rigid_type(&mut self, target: &Type) -> bool {
         let Some((trait_, Some(args))) = target.definition_head(&self.bindings) else { return false };
-        if !args.first().is_some_and(|subject| matches!(self.follow_type(subject), Type::Generic(_))) {
+        let rigid = |subject: &Type| match self.follow_type(subject) {
+            Type::Generic(_) => true,
+            Type::Variable(id) => self.is_fixed(*id),
+            _ => false,
+        };
+        if !args.first().is_some_and(rigid) {
             return false;
         }
         let compiler = self.compiler;
@@ -1367,59 +1526,38 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
     /// Fill in `implicit`, of the trait type `target`, with the compiler-provided dictionary `builtin`
     fn provide_builtin_dictionary(
-        &mut self, builtin: BuiltinImpl, target: Type, implicit: DelayedImplicit, implicits_in_local_scope: &[NameId],
-        type_bindings: &mut TypeBindings, cacheable: &mut bool, fuel: SearchFuel,
-    ) -> Result<(), ImplicitError> {
+        &mut self, builtin: BuiltinDictionary, target: Type, implicit: DelayedImplicit,
+        type_bindings: &mut TypeBindings,
+    ) -> Result<Vec<Assumption>, ImplicitError> {
         let destination = implicit.destination;
-        let location = destination.locate(self);
         let Some(impl_index) = self.trait_definition(&target).map(|definition| definition.impl_generic_index()) else {
             return Err(ImplicitError::NotFound(target));
         };
 
-        let without_impl_data = |builtin| (Type::UNIT, cst::Expr::Literal(cst::Literal::Unit), builtin);
-        let (impl_data, expr, builtin) = match builtin {
-            BuiltinImpl::Copy => without_impl_data(BuiltinDictionary::Copy),
-            BuiltinImpl::DropNothing => without_impl_data(BuiltinDictionary::DropNothing),
-            BuiltinImpl::DropResume => without_impl_data(BuiltinDictionary::DropResume),
-            BuiltinImpl::DropResumeEnvironment => without_impl_data(BuiltinDictionary::DropResumeEnvironment),
-            BuiltinImpl::DropEnvironment(environment) => {
-                // The same trait but for the function's environment, with an impl we have yet to find
-                let environment =
-                    target.with_arg(0, environment).and_then(|typ| typ.with_arg(impl_index, self.next_type_variable()));
-                let Some(environment_type) = environment else { return Err(ImplicitError::NotFound(target)) };
-                let environment = self.push_expr(cst::Expr::Error, environment_type.clone(), location.clone());
-                let requirement = DelayedImplicit::new(implicit.source, environment, implicit.parameter_index);
-                if self
-                    .find_implicit_value_inner(requirement, implicits_in_local_scope, type_bindings, cacheable, fuel)
-                    .is_err()
-                {
-                    return Err(ImplicitError::NotFound(target));
-                }
-                // The dictionary found may be coerced to the type asked for, making that the type
-                // of the impl data rather than the dictionary's own type. We keep it in the tree as
-                // the only statement of a sequence so anything it refers to is still captured.
-                let item = cst::SequenceItem { comments: Vec::new(), expr: environment };
-                (environment_type, cst::Expr::Sequence(vec![item]), BuiltinDictionary::DropEnvironment(environment))
-            },
-        };
-
-        // The impl of a dictionary is whatever its impl data is
+        // A dictionary the compiler provides has no impl data
         if let Type::Application(_, args) = &target
             && let Some(arg) = args.get(impl_index)
             && let Type::Variable(id) = arg.follow_two(&self.bindings, type_bindings)
         {
-            type_bindings.insert(id, impl_data);
+            type_bindings.insert(id, Type::UNIT);
         }
         let context = self.current_extended_context_mut();
-        context.insert_expr(destination, expr);
+        context.insert_expr(destination, cst::Expr::Literal(cst::Literal::Unit));
         context.insert_builtin_dictionary(destination, builtin);
         self.expr_types.insert(destination, target);
-        Ok(())
+        Ok(Vec::new())
     }
 
-    /// Like [Type::has_unbound_type_variables] but ignores the impl data argument of a trait type,
+    /// True if `expr` is a dictionary the compiler provided
+    pub(super) fn is_builtin_dictionary(&self, expr: ExprId) -> bool {
+        self.current_extended_context().builtin_dictionary(expr).is_some()
+    }
+
+    /// True if `target` has an unbound type variable outside of the impl data argument of a trait type,
     /// which is expected to be unbound until an impl is found.
-    fn has_unbound_type_variables_besides_impl(&self, target: &Type) -> bool {
+    pub(super) fn has_unbound_type_variables_besides_impl(&self, target: &Type) -> bool {
+        // Neither an undecided environment nor a fixed type is decided by the impl found
+        let is_pending = |id: TypeVariableId| self.is_undecided_environment(id) || self.is_fixed(id);
         match target.trait_application(&self.bindings, self.compiler) {
             Some((trait_, Some(args))) => {
                 // The impl found decides the trait's effect args, the same as it does the impl arg
@@ -1429,19 +1567,19 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 args.any(|(i, arg)| {
                     i != impl_index
                         && !effects.get(i).unwrap_or(false)
-                        && arg.has_unbound_type_variables(&self.bindings)
+                        && arg.has_unbound_type_variables_besides(&self.bindings, &is_pending)
                 })
             },
-            _ => target.has_unbound_type_variables(&self.bindings),
+            _ => target.has_unbound_type_variables_besides(&self.bindings, &is_pending),
         }
     }
 
     /// True if a `Type::Application`'s arguments are all unbound (false for non-type applications).
     /// An effect-kind argument counts as unbound if its row is still fully open (no concrete effects).
-    fn type_args_all_unbound(target: &Type) -> bool {
+    fn type_args_all_unbound(&self, target: &Type) -> bool {
         let Some((_ctor, args)) = target.as_application() else { return false };
         args.iter().all(|arg| match arg {
-            Type::Variable(_) => true,
+            Type::Variable(id) => !self.is_fixed(*id),
             Type::Effects(Some(entries)) => entries.iter().all(|effect| matches!(effect, Type::Variable(_))),
             _ => false,
         })
@@ -1454,8 +1592,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// TODO: Way too many parameters.
     fn check_implicit_candidate(
         &mut self, implicit_type: Type, instantiation_bindings: Option<Vec<Type>>, target_type: &Type, name: Name,
-        origin: Origin, candidates: &mut Vec<Candidate>, parameter_index: usize, function: ExprId,
-        implicits_in_local_scope: &[NameId], type_bindings: &TypeBindings, cacheable: &mut bool, fuel: SearchFuel,
+        origin: Origin, candidates: &mut Vec<Candidate>, parameter_index: usize, function: ExprId, search: &mut Search,
+        type_bindings: &TypeBindings, fuel: SearchFuel,
     ) {
         match self.implicit_type_matches(&implicit_type, target_type, type_bindings) {
             ImplicitMatch::NoMatch => (),
@@ -1467,11 +1605,13 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                     type_bindings,
                     typ: implicit_type,
                     arguments: Vec::new(),
+                    needs: Vec::new(),
                 });
             },
             ImplicitMatch::Call(function_type, mut type_bindings) => {
                 // TODO: Make this algorithm iterative instead of recursive
                 let mut arguments = Vec::new();
+                let mut needs = Vec::new();
                 for parameter in &function_type.parameters {
                     if parameter.is_implicit {
                         let arg_type = parameter.typ.clone();
@@ -1480,21 +1620,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
                         let implicit = DelayedImplicit::new(function, destination, parameter_index);
 
-                        if self
-                            .find_implicit_value_inner(
-                                implicit,
-                                implicits_in_local_scope,
-                                &mut type_bindings,
-                                cacheable,
-                                fuel,
-                            )
-                            .is_ok()
-                        {
+                        if let Ok(found) = self.find_implicit_value_inner(implicit, search, &mut type_bindings, fuel) {
+                            needs.extend(found);
                             arguments.push(cst::Argument::implicit(destination));
                         }
                     }
                 }
-
                 if arguments.len() == function_type.parameters.len() {
                     candidates.push(Candidate {
                         name,
@@ -1503,6 +1634,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                         type_bindings,
                         typ: implicit_type,
                         arguments,
+                        needs,
                     });
                 }
             },
@@ -1540,7 +1672,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     }
 
     /// Create a [Diagnostic] from the given [ImplicitError]
-    fn implicit_error_diagnostic(&self, error: ImplicitError, implicit: &DelayedImplicit) -> Diagnostic {
+    pub(super) fn implicit_error_diagnostic(&mut self, error: ImplicitError, implicit: &DelayedImplicit) -> Diagnostic {
         let (index, function) = (implicit.parameter_index, implicit.source);
         match error {
             ImplicitError::NotFound(typ) => self.no_implicit_found_error(&typ, index, function),
@@ -1589,10 +1721,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// to avoid unnecessary work if the initial error is later fixed by defaulting
     /// integer/float type variables.
     fn try_attach_import_suggestions(&mut self, implicit: &DelayedImplicit, error: &mut Diagnostic) {
-        let (Diagnostic::NoImplicitFound { suggestions, .. } | Diagnostic::MissingDrop { suggestions, .. }) = error
-        else {
-            return;
-        };
+        let Diagnostic::NoImplicitFound { suggestions, .. } = error else { return };
         let target = self.expr_types[&implicit.destination].clone();
         *suggestions = self.collect_import_suggestions(&target);
     }
@@ -1610,7 +1739,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let target_type = &target_type.follow_all(&self.bindings);
 
         // Any impl of the trait would match an unknown type, so a suggestion would be arbitrary
-        if Self::type_args_all_unbound(target_type) {
+        if self.type_args_all_unbound(target_type) {
             return Vec::new();
         }
 
@@ -1849,6 +1978,28 @@ pub(super) struct Candidate {
     /// Arguments to call this implicit with (if any) if it is an implicit function
     /// we want to call for its return value.
     arguments: Vec<cst::Argument>,
+
+    /// The assumptions its arguments rely on, which only apply if it is chosen
+    needs: Vec<Assumption>,
+}
+
+/// How a search treats what it can't find right now
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SearchMode {
+    /// Defers what must wait for a type to be known
+    Find,
+    /// As [Self::Find], and what no impl matches may become a parameter of the function
+    Assume,
+    /// Only checks whether a value exists, deferring nothing
+    Probe,
+}
+
+/// What every goal of one search shares
+struct Search<'a> {
+    in_scope: &'a [NameId],
+    mode: SearchMode,
+    /// False once the result depends on something which may still change
+    cacheable: bool,
 }
 
 enum ImplicitMatch {

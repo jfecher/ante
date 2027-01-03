@@ -2,10 +2,9 @@
 
 type Tag = id: I64
 
-impl drop_tag: Drop Tag Print with
+impl drop_tag: Drop Tag with
     drop tag =
-        print "drop "
-        println tag.id
+        dbg "drop ${tag.id}"
 
 effect Yield =
     once yield: fn I64 -> Unit
@@ -58,7 +57,7 @@ steps (n: I64): Unit can Yield, Print =
             odd += 1
             yield (i * 10)
         else if i == 4 then
-            println "four"
+            dbg "four"
         yield i
         i += 1
     yield odd
@@ -90,13 +89,13 @@ sum (a: I64) (g: Generator env): I64 can Print =
 
 show (g: Generator env): Unit can Print =
     match g
-    | Empty -> println "end"
+    | Empty -> dbg "end"
     | Thunk v f ->
-        println v
+        dbg v
         show (f ())
 
 // Dropping `resume` unwinds the saved frames
-first (g: Generator env) {Drop env Print}: I64 can Print =
+first (g: Generator env): I64 can Print =
     match g
     | Empty -> 0
     | Thunk v _ -> v
@@ -120,6 +119,9 @@ inner (): Unit can Yield, Give I64 =
 type Kept env =
    | Over
    | Later I64 (once fn Unit [env] -> Kept env can Yield)
+
+impl drop_kept: Drop (Kept env) with
+    drop _ = ()
 
 count_kept (k: Kept env) (n: I64): I64 can Yield =
     match k
@@ -172,7 +174,7 @@ main () =
             _ = walk 3
             Generator.Empty
         | yield x -> Generator.Thunk x resume
-    println (sum 0 walked)
+    dbg (sum 0 walked)
 
     stepped = handle
             steps 6
@@ -184,19 +186,19 @@ main () =
             steps 6
             Generator.Empty
         | yield x -> Generator.Thunk x resume
-    println (first some)
+    dbg (first some)
 
     deepest = handle
             _ = deep 5000
             Generator.Empty
         | yield x -> Generator.Thunk x resume
-    println (sum 0 deepest)
+    dbg (sum 0 deepest)
 
     gave = handle
             pair 1.5 2.5
             Given.Done
         | give x -> Given.Gave x resume
-    println (count_given gave 0)
+    dbg (count_given gave 0)
 
     nested = handle
             outer ()
@@ -217,7 +219,7 @@ main () =
     show called
 
 // args: --delete-binary --no-color
-// expected stdout:
+// expected stderr:
 // 101
 // 102
 // 103

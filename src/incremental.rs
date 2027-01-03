@@ -19,7 +19,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     definition_collection::{
         self,
-        visible_implicits::{ImplicitKey, Implicits, implicit_key_impl, visible_implicits_impl},
+        visible_implicits::{
+            CoherentImplMap, ImplicitKey, Implicits, TypeKey, coherent_impls_impl, drop_impl_impl, implicit_key_impl,
+            visible_implicits_impl,
+        },
     },
     diagnostics::{Diagnostic, Location, check_all, check_file},
     find_files::CrateGraph,
@@ -81,6 +84,8 @@ pub struct DbStorage {
     visible_variants: LazyStorage<VisibleVariants>,
     visible_implicits: LazyStorage<VisibleImplicits>,
     implicit_keys: LazyStorage<GetImplicitKey>,
+    coherent_impls: LazyStorage<CoherentImpls>,
+    drop_impls: LazyStorage<DropImpl>,
     all_definitions: LazyStorage<AllDefinitions>,
     all_types: LazyStorage<AllTypes>,
     local_exported_definitions: LazyStorage<LocalExportedDefinitions>,
@@ -406,6 +411,16 @@ define_intermediate!(700, VisibleImplicits -> Arc<Implicits>, DbStorage, visible
 #[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GetImplicitKey(pub TopLevelName);
 define_intermediate!(710, GetImplicitKey -> ImplicitKey, DbStorage, implicit_key_impl);
+
+/// Each impl of a `#coherent` trait defined in a file, whether or not it is exported
+#[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoherentImpls(pub SourceFileId);
+define_intermediate!(720, CoherentImpls -> Arc<CoherentImplMap>, DbStorage, coherent_impls_impl);
+
+/// The impl of the Prelude's `Drop` written for the type with this head, if there is one
+#[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DropImpl(pub TypeKey);
+define_intermediate!(730, DropImpl -> Option<TopLevelName>, DbStorage, drop_impl_impl);
 
 /// We iterate over collected definitions within `visible_definitions_impl`. Since
 /// collecting these can error, we need a stable iteration order, otherwise the order

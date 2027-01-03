@@ -1,0 +1,45 @@
+// A lambda's row includes the effects of an impl which is only found once its function is checked
+apply (f: fn Unit [env] -> a can e): a can e = f ()
+
+in_closure (start: Maybe I32) {Cast I32 t e} {Add t} {Copy t}: t can e =
+    var count = 0
+    apply fn () ->
+        count += 1
+        digit: t = match start
+        | Some d -> cast (I32 d)
+        | None -> cast 0
+        digit + digit
+
+in_loop (start: Maybe I32) {Cast I32 t e} {Add t} {Copy t}: t can e =
+    var i = 0
+    var result: t = cast 0
+    while i < 2 do
+        digit: t = match start
+        | Some d -> cast (I32 d)
+        | None -> cast 0
+        result := result + digit
+        i += 1
+    result
+
+// The effect still has to be one the function may perform
+not_allowed (start: Maybe I32) {Cast I32 t e} {Add t} {Copy t}: t =
+    var count = 0
+    apply fn () ->
+        count += 1
+        digit: t = match start
+        | Some d -> cast (I32 d)
+        | None -> cast 0
+        digit + digit
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/delayed_effects.an:25:1
+// 24 | // The effect still has to be one the function may perform
+//    | // error: This can perform e but no effects are allowed here
+// 25 | not_allowed (start: Maybe I32) {Cast I32 t e} {Add t} {Copy t}: t =
+//    | ^^^^^^^^^^^
+// 26 |     var count = 0
+// 
+// Found 1 error and 0 warnings
+

@@ -1,0 +1,76 @@
+import Std.Collections.Deque.module, impl
+import Std.Collections.OrdMap.module, impl
+import Std.Collections.HashMap.module, impl
+
+// A collection streamed by value drops whatever is left when its consumer stops early
+type Loud = id: I32
+
+impl drop_loud: Drop Loud with
+    drop loud = dbg "drop ${loud.id}"
+
+main () =
+    stop_early "Vec" (Vec.of [Loud 1, Loud 2, Loud 3])
+    stop_early "Array" [Loud 4, Loud 5, Loud 6]
+    stop_early "Deque" (Deque.of [Loud 7, Loud 8, Loud 9])
+
+    dbg "OrdMap"
+    for (key, loud) in OrdMap.of [(1, Loud 10), (2, Loud 11), (3, Loud 12)] do
+        dbg "got ${key}, ${loud.id}"
+        if key == 2 then break
+
+    dbg "HashMap"
+    var seen = 0
+    for (_, _loud) in HashMap.of [(1, Loud 13)] do
+        seen += 1
+    dbg "saw ${seen}"
+
+    // An unhandled effect in the consumer unwinds through the stream the same way
+    handle
+        for loud in Vec.of [Loud 14, Loud 15] do
+            dbg "got ${loud.id}"
+            fail ()
+    | fail () -> dbg "failed"
+
+stop_early (name: String) (louds: s) {Stream s Loud Print}: Unit can Print =
+    dbg name
+    for loud in louds do
+        dbg "got ${loud.id}"
+        if loud.id % 3 == 2 then break
+    dbg "done"
+
+// args: --delete-binary --no-color
+// expected stderr:
+// Vec
+// got 1
+// drop 1
+// got 2
+// drop 2
+// drop 3
+// done
+// Array
+// got 4
+// drop 4
+// got 5
+// drop 5
+// drop 6
+// done
+// Deque
+// got 7
+// drop 7
+// got 8
+// drop 8
+// drop 9
+// done
+// OrdMap
+// got 1, 10
+// drop 10
+// got 2, 11
+// drop 11
+// drop 12
+// HashMap
+// drop 13
+// saw 1
+// got 14
+// failed
+// drop 14
+// drop 15

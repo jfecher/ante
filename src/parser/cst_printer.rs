@@ -3,6 +3,8 @@ use std::{
     fmt::{Display, Formatter},
 };
 
+use rustc_hash::FxHashMap;
+
 use crate::{
     incremental::{Db, GetItem, Resolve, TypeCheck},
     lexer::{
@@ -11,7 +13,7 @@ use crate::{
     },
     name_resolution::{Origin, namespace::SourceFileId},
     parser::{
-        cst::{Argument, Constructor, For, Loop, LoopParameter, ReferenceKind, TopLevelItemKind, While},
+        cst::{Argument, Constructor, For, Loop, LoopParameter, Name, ReferenceKind, TopLevelItemKind, While},
         ids::{IdStore, NameId, PathId},
     },
     shared_arc::Shared,
@@ -136,6 +138,7 @@ impl<'a, C: IdStore> Display for SignatureLayout<'a, C> {
         printer.current_item_id = Some(item.id);
         printer.wrap_parameters = self.wrap_parameters;
         let context = *context;
+        printer.variable_mentions = item.signature_variable_mentions(context);
 
         match &item.kind {
             TopLevelItemKind::TypeDefinition(type_definition) => {
@@ -147,6 +150,59 @@ impl<'a, C: IdStore> Display for SignatureLayout<'a, C> {
             TopLevelItemKind::TraitImpl(trait_impl) => printer.fmt_trait_impl(trait_impl, context, f),
             TopLevelItemKind::Comptime(comptime) => printer.fmt_comptime(comptime, context, f),
         }
+    }
+}
+
+impl TopLevelItem {
+    /// How many times each type variable is named in this item's signature
+    fn signature_variable_mentions(&self, context: &impl IdStore) -> FxHashMap<Name, usize> {
+        let mut mentions = FxHashMap::default();
+        let mut mention = |name: NameId| *mentions.entry(context.get_name(name).clone()).or_default() += 1;
+
+        match &self.kind {
+            TopLevelItemKind::Definition(definition) => {
+                for_each_annotation_variable(definition.pattern, context, &mut mention);
+                match context.get_expr(definition.rhs) {
+                    Expr::Lambda(lambda) => {
+                        for parameter in &lambda.parameters {
+                            for_each_annotation_variable(parameter.pattern, context, &mut mention);
+                        }
+                        let types = lambda.return_type.iter().chain(lambda.effects.iter().flatten());
+                        types.for_each(|typ| typ.for_each_variable(&mut mention));
+                    },
+                    Expr::TypeAnnotation(annotation) => annotation.rhs.for_each_variable(&mut mention),
+                    _ => (),
+                }
+            },
+            TopLevelItemKind::TraitDefinition(definition) | TopLevelItemKind::EffectDefinition(definition) => {
+                definition.generics.iter().for_each(|generic| mention(generic.name));
+                definition.body.iter().for_each(|declaration| declaration.typ.for_each_variable(&mut mention));
+            },
+            TopLevelItemKind::TraitImpl(trait_impl) => {
+                for parameter in &trait_impl.parameters {
+                    for_each_annotation_variable(parameter.pattern, context, &mut mention);
+                }
+                trait_impl.trait_arguments.iter().for_each(|typ| typ.for_each_variable(&mut mention));
+            },
+            // A type definition names each of its variables in its header as well
+            TopLevelItemKind::TypeDefinition(_) | TopLevelItemKind::Comptime(_) => (),
+        }
+        mentions
+    }
+}
+
+/// Calls `f` with each type variable named in a type annotation within the given pattern
+fn for_each_annotation_variable(pattern: PatternId, context: &impl IdStore, f: &mut impl FnMut(NameId)) {
+    match context.get_pattern(pattern) {
+        Pattern::TypeAnnotation(inner, typ) => {
+            typ.for_each_variable(f);
+            for_each_annotation_variable(*inner, context, f);
+        },
+        Pattern::Constructor(_, patterns) | Pattern::ConstructorRest(_, patterns, _) | Pattern::Or(patterns) => {
+            patterns.iter().for_each(|pattern| for_each_annotation_variable(*pattern, context, f));
+        },
+        Pattern::Alias(_, inner) => for_each_annotation_variable(*inner, context, f),
+        Pattern::Variable(_) | Pattern::Literal(_) | Pattern::Error => (),
     }
 }
 
@@ -224,6 +280,8 @@ struct CstDisplay<'a> {
     current_item_id: Option<TopLevelId>,
     context: &'a BTreeMap<TopLevelId, Shared<TopLevelContext>>,
     config: CstDisplayConfig<'a>,
+    /// How many times a signature names each type variable. Empty unless printing a signature.
+    variable_mentions: FxHashMap<Name, usize>,
 }
 
 impl<'a> Display for CstDisplayContext<'a> {
@@ -234,7 +292,14 @@ impl<'a> Display for CstDisplayContext<'a> {
 
 impl<'a> CstDisplay<'a> {
     fn new(context: &'a BTreeMap<TopLevelId, Shared<TopLevelContext>>, config: CstDisplayConfig<'a>) -> Self {
-        Self { context, current_item_id: None, indent_level: 0, wrap_parameters: false, config }
+        Self {
+            context,
+            current_item_id: None,
+            indent_level: 0,
+            wrap_parameters: false,
+            config,
+            variable_mentions: FxHashMap::default(),
+        }
     }
 
     fn fmt_cst(&mut self, cst: &Cst, f: &mut Formatter) -> std::fmt::Result {
@@ -502,7 +567,8 @@ impl<'a> CstDisplay<'a> {
         let db = self.db_type_check().expect("a name's type requires show_types");
         let check = TypeCheck(self.current_item_id.unwrap()).get(db);
         let typ = check.result.maps.name_types.get(&name).cloned().unwrap_or(types::Type::ERROR);
-        print(typ.display(&check.bindings, context, db))
+        let printer = typ.display(&check.bindings, context, db);
+        print(if self.config.signature_only { printer.hiding_unshared_environments() } else { printer })
     }
 
     /// True if printing a signature laid out as a definition annotated with its inferred types
@@ -519,6 +585,16 @@ impl<'a> CstDisplay<'a> {
                 _ => None,
             },
             _ => None,
+        }
+    }
+
+    fn type_to_string(
+        &self, typ: &types::Type, bindings: &types::TypeBindings, context: &impl IdStore, db: &Db,
+    ) -> String {
+        let printer = typ.display(bindings, context, db);
+        match self.config.signature_only {
+            true => printer.hiding_unshared_environments().to_string(),
+            false => printer.to_string(),
         }
     }
 
@@ -550,7 +626,7 @@ impl<'a> CstDisplay<'a> {
         if show_type && let Some(db) = self.db_type_check() {
             let check = TypeCheck(self.current_item_id.unwrap()).get(db);
             let typ = check.result.maps.path_types.get(&path).cloned().unwrap_or(types::Type::ERROR);
-            write!(f, ": {})", typ.to_string(&check.bindings, context, db))?
+            write!(f, ": {})", self.type_to_string(&typ, &check.bindings, context, db))?
         }
 
         Ok(())
@@ -942,15 +1018,26 @@ impl<'a> CstDisplay<'a> {
             }
         }
 
-        if let Some(environment) = function_type.environment.as_ref() {
-            write!(f, " [")?;
-            self.fmt_type(environment, context, f)?;
-            write!(f, "]")?;
+        match function_type.environment.as_deref() {
+            Some(environment) if self.is_unnamed_environment(environment, context) => write!(f, " => ")?,
+            Some(environment) => {
+                write!(f, " [")?;
+                self.fmt_type(environment, context, f)?;
+                write!(f, "] -> ")?;
+            },
+            None => write!(f, " -> ")?,
         }
-
-        write!(f, " -> ")?;
         self.fmt_type(&function_type.return_type, context, f)?;
         self.fmt_effects_clause(&function_type.effects, context, f)
+    }
+
+    /// True if a closure environment can be written as `=>` since nothing else refers to it
+    fn is_unnamed_environment(&self, environment: &Type, context: &impl IdStore) -> bool {
+        match &environment.kind {
+            TypeKind::RigidHole => true,
+            TypeKind::Variable(name) => self.variable_mentions.get(context.get_name(*name)) == Some(&1),
+            _ => false,
+        }
     }
 
     /// Can this be written as `a can e`

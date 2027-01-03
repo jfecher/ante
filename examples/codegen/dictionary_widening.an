@@ -14,7 +14,7 @@ impl run_add (k: I32): Run I32 pure with
 // `run_pair` is generic over its effects. Instantiating it to adapt a dictionary created from it
 // to more effects must not register its fresh effect variables with an implicit scope, since each
 // item's implicit scopes are gone by the time dictionary coercions are decided.
-impl run_pair {Run t e}: Run (t, t) e with
+impl run_pair {Run t e} {Copy t}: Run (t, t) e with
     run p = Run.run p.first + Run.run p.second
     other p = Run.other p.first + Run.other p.second
 
@@ -46,9 +46,8 @@ effect Pong =
     pong: fn Unit -> Unit
 
 both (x: t) {Run t e} {Copy t} (g: once fn Unit => Unit can e): I32 can e =
-    r = Run.run x
     g ()
-    r + Run.other x
+    Run.run x + Run.other x
 
 // The impl of `d` is unknown here so it is wrapped in a new dictionary with more effects
 generic_widen (x: t) {d: Run t e2} {Copy t} (g: once fn Unit => Unit can Ping, e2): I32 can Ping, e2 =

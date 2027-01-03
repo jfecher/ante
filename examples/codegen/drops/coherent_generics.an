@@ -1,0 +1,56 @@
+// A value is dropped by its type alone, so a generic function needs no `Drop` constraint to drop one
+main () =
+    // `discard` has no environment to hold a `Drop` in when it is passed as a plain function
+    apply discard (Tag 1)
+    println (generic 2)
+
+    // A type without an impl drops each of its fields
+    apply discard (Pair (Tag 3) (Wrap (Tag 4)))
+
+    // `wrap_after` has `discard_after` drop a `Wrap` of its own caller's type
+    wrap_after 1 (Tag 5)
+
+    // A `Drop` constraint may still be written
+    drop_with (Tag 6)
+    dbg "end"
+
+type Tag = id: U32
+
+impl drop_tag: Drop Tag with
+    drop tag = dbg "drop ${tag.id}"
+
+type Wrap t = inner: t
+
+type Pair a b = first: a, second: b
+
+discard (_value: t): Unit = ()
+
+apply (f: fn t -> Unit) (x: t): Unit = f x
+
+my_id (x: a): a = x
+
+apply_plain (f: fn a -> a) (x: a): a = f x
+
+generic (x: t): t = apply_plain my_id x
+
+wrap_after (calls: U32) (value: u): Unit =
+    if calls == 0 then discard_after 1 (Wrap value)
+    else wrap_after (calls - 1) value
+
+discard_after (calls: U32) (value: t): Unit =
+    if calls == 0 then apply discard value
+    else discard_after (calls - 1) value
+
+drop_with (value: t) {d: Drop t}: Unit = d.drop value
+
+// args: --delete-binary --no-color
+// expected stdout: 2
+
+// expected stderr:
+// drop 1
+// drop 3
+// drop 4
+// drop 5
+// drop 6
+// end
+

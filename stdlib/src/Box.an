@@ -30,7 +30,7 @@ impl clone_box {Clone t}: Clone (Box t) with
     clone box = of (clone (as_ref box))
 
 #pub
-impl drop_box {Drop t e}: Drop (Box t) e with
+impl drop_box: Drop (Box t) with
     drop box = drop (unbox box)
 
 #pub

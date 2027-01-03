@@ -24,7 +24,7 @@ array_get (array: ref Array n t) (index: Usz): ref t can Panic =
     trust_me do array_get_unchecked array index
 
 #pub
-array_set (array: mut Array n t) (index: Usz) elem: Unit can Panic, Mutate 'array =
+array_set (array: mut Array n t) (index: Usz) (elem: t): Unit can Panic, Mutate 'array =
     if index >= array_len array then
         panic "array_set index out of bounds"
     trust_me do array_set_unchecked array index elem
@@ -56,12 +56,6 @@ impl insert_array: Insert (mut 'a Array n t) Usz t (Panic & Mutate 'a) with
 #pub
 impl copy_array {Copy t}: Copy (Array n t) with
     (.*) x = trust_me do deref x
-
-#pub
-impl drop_array {Drop t e}: Drop (Array n t) e with
-    drop array =
-        for i in 0 .. array_len array do
-            drop (trust_me do deref (array_get_unchecked array i))
 
 #pub
 impl cmp_array {Cmp t}: Cmp (Array n t) with

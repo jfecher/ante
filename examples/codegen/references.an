@@ -63,7 +63,7 @@ main () =
     field_ref_mutate ()
     var_destructure ()
 
-impl drop_point: Drop Point pure with
+impl drop_point: Drop Point with
     drop _ = ()
 
 // args: --delete-binary --no-color

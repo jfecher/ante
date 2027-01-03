@@ -13,7 +13,7 @@ trait Forward t u (e: effect) =
 type VecRef 'o = ptr: mut 'o Vec I32
 
 impl copy_vecref: Copy (VecRef 'o) with (.*) x = trust_me do deref x
-impl drop_vecref: Drop (VecRef 'o) pure with drop _ = ()
+impl drop_vecref: Drop (VecRef 'o) with drop _ = ()
 
 impl vecref_access: IndirectAccess (VecRef 'o) (Mutate 'o) with
     access self x =
@@ -21,7 +21,7 @@ impl vecref_access: IndirectAccess (VecRef 'o) (Mutate 'o) with
         clear self.ptr
         use elem
 
-impl vecref_forward {IndirectAccess u e} {Drop u pure}: Forward (VecRef 'o) u e with
+impl vecref_forward {IndirectAccess u e}: Forward (VecRef 'o) u e with
     forward self other =
         access other self.ptr
 

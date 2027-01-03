@@ -331,7 +331,8 @@ pub fn resolve_impl(context: &Resolve, compiler: &DbHandle) -> Arc<ResolutionRes
 
     match &statement.kind {
         TopLevelItemKind::Definition(definition) => {
-            resolver.impl_constructor = definition.impl_info.as_ref().map(|impl_info| impl_info.constructor);
+            resolver.impl_constructor =
+                definition.impl_info.as_ref().map(|_| definition.impl_constructor(statement_ctx.as_ref()));
             resolver.in_signature = matches!(&statement_ctx[definition.rhs], Expr::Lambda(_));
             resolver.resolve_expr(definition.rhs);
         },
@@ -1135,9 +1136,10 @@ impl<'local, 'inner> Resolver<'local, 'inner> {
         }
 
         // Re-link non-canonical NameIds so the Mir builder sees a single canonical storage location.
+        // Each wildcard keeps its own, since what it matches is dropped where it is bound.
         for alt_names in others {
             for (name, alt_id) in alt_names {
-                if let Some(canon_id) = canonical.get(name) {
+                if let Some(canon_id) = canonical.get(name).filter(|_| name.as_str() != "_") {
                     self.name_links.insert(*alt_id, Origin::Local(*canon_id));
                 }
             }

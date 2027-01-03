@@ -8,6 +8,9 @@ type Kept k =
    | Done I32
    | Later (once fn Unit [k] -> Kept k)
 
+impl drop_kept: Drop (Kept k) with
+    drop _ = ()
+
 finish (kept: Kept k): I32 =
     match kept
     | Done x -> x

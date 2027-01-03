@@ -32,7 +32,7 @@ main () =
         println "fail"
         resume ()
 
-impl drop_holder: Drop (Holder e) pure with
+impl drop_holder: Drop (Holder e) with
     drop _ = ()
 
 // args: --delete-binary

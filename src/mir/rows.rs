@@ -15,7 +15,10 @@ use std::sync::Arc;
 use dashmap::{DashMap, mapref::entry::Entry};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
-use super::{Definition, DefinitionId, Expr, Prim, Program, Type, TypeId, TypeKind, Value, named::TypeTable};
+use super::{
+    Definition, DefinitionId, Expr, Prim, Program, Type, TypeId, TypeKind, Value,
+    named::{DropMethod, NamedDrop, TypeTable},
+};
 use crate::{iterator_extensions::mapvec, mir::types::next_definition_id};
 
 /// If a single definition is specialized more times than this, we assume its rows are growing with
@@ -23,17 +26,8 @@ use crate::{iterator_extensions::mapvec, mir::types::next_definition_id};
 const MAX_SPECIALIZATIONS: usize = 4096;
 
 impl Program {
-    pub(crate) fn specialize_rows(self) -> Program {
-        let mut program = self.specialize_definition_rows();
-        program.specialize_named_rows();
-        program
-    }
-
-    fn specialize_definition_rows(mut self) -> Program {
+    pub(crate) fn specialize_rows(mut self) -> Program {
         let row_generics = row_generics(&self);
-        if row_generics.values().all(Vec::is_empty) {
-            return self;
-        }
         let mut templates = FxHashMap::default();
         let mut plain = Vec::new();
         for (id, definition) in std::mem::take(&mut self.definitions) {
@@ -43,8 +37,13 @@ impl Program {
                 templates.insert(id, definition);
             }
         }
-        let mut context =
-            Context { templates: &templates, row_generics, specialized: FxHashMap::default(), queue: Vec::new() };
+        let mut context = Context {
+            templates: &templates,
+            row_generics,
+            specialized: FxHashMap::default(),
+            queue: Vec::new(),
+            counts: FxHashMap::default(),
+        };
 
         for (id, definition) in plain {
             // Most definitions instantiate no template, which leaves them as they are
@@ -54,11 +53,19 @@ impl Program {
             let definition = if instantiates_template { context.specialize(definition, None) } else { definition };
             self.definitions.insert(id, definition);
         }
-        let mut counts: FxHashMap<DefinitionId, usize> = FxHashMap::default();
+        self.specialize_queued(&mut context, None);
+        let rows = self.specialize_named_rows();
+        self.specialize_drops(&mut context, &rows);
+        self.types.retain(|id| !rows.is_template(&id));
+        self
+    }
+
+    /// Creates each specialization asked for so far, and each of those they ask for in turn
+    fn specialize_queued(&mut self, context: &mut Context, rows: Option<&NamedRows>) {
         while let Some(Specialization { old_id, new_id, mapping, generic_count }) = context.queue.pop() {
-            let count = counts.entry(old_id).or_default();
+            let count = context.counts.entry(old_id).or_default();
             *count += 1;
-            let original = &templates[&old_id];
+            let original = &context.templates[&old_id];
             // TODO: Reject polymorphic recursion which grows a row with a proper error in the frontend
             assert!(
                 *count <= MAX_SPECIALIZATIONS,
@@ -68,9 +75,48 @@ impl Program {
             let mut definition = original.clone();
             definition.id = new_id;
             definition.generic_count = generic_count;
-            self.definitions.insert(new_id, context.specialize(definition, Some(&mapping)));
+            let mut definition = context.specialize(definition, Some(&mapping));
+            if let Some(rows) = rows {
+                definition.for_each_type_mut(|typ| *typ = rows.specialize(&self.types, typ));
+            }
+            self.definitions.insert(new_id, definition);
         }
-        self
+    }
+
+    /// Specialize the drop method of each type, and of each copy of it, for the rows it is given
+    fn specialize_drops(&mut self, context: &mut Context, rows: &NamedRows) {
+        if let Some(method) = self.types.array_drop() {
+            let method = context.drop_method(&self.types, rows, method, None);
+            self.types.replace_array_drop(method);
+        }
+        let mut done = FxHashSet::default();
+        loop {
+            let copies: FxHashMap<TypeId, (TypeId, Vec<Type>)> =
+                rows.specialized.iter().map(|entry| (*entry.value(), entry.key().clone())).collect();
+            let ids = self.types.ids().into_iter().filter(|id| !rows.is_template(id) && done.insert(*id));
+            let ids = ids.collect::<Vec<_>>();
+            if ids.is_empty() {
+                return;
+            }
+            for id in ids {
+                let (drop, mapping) = match copies.get(&id) {
+                    Some((original, key)) => {
+                        let parameters = self.types.definition(*original).generic_count;
+                        let mapping = rows.mapping(*original, parameters, key);
+                        (self.types.definition(*original).drop_kind(), Some(mapping))
+                    },
+                    None => (self.types.definition(id).drop_kind(), None),
+                };
+                let drop = match drop {
+                    NamedDrop::Method(method) => {
+                        NamedDrop::Method(context.drop_method(&self.types, rows, method, mapping.as_deref()))
+                    },
+                    other => other,
+                };
+                self.types.replace_drop(id, drop);
+            }
+            self.specialize_queued(context, Some(rows));
+        }
     }
 }
 
@@ -89,6 +135,9 @@ struct Context<'program> {
     specialized: FxHashMap<(DefinitionId, Vec<Type>, u32), DefinitionId>,
 
     queue: Vec<Specialization>,
+
+    /// How many times each definition was specialized
+    counts: FxHashMap<DefinitionId, usize>,
 }
 
 struct Specialization {
@@ -281,6 +330,25 @@ impl Context<'_> {
         Some((new_id, new_bindings))
     }
 
+    /// The drop method of a type for the rows it is given, where `mapping` gives its parameters in a copy
+    fn drop_method(
+        &mut self, types: &TypeTable, rows: &NamedRows, method: DropMethod, mapping: Option<&[Type]>,
+    ) -> DropMethod {
+        let (id, bindings) = method;
+        let mut bindings = mapvec(bindings.iter(), |binding| {
+            let binding = mapping.map_or(*binding, |mapping| binding.substitute(mapping));
+            rows.specialize(types, &binding)
+        });
+        // A row no field of the type holds evidence for is never performed by a value of it
+        for row in self.row_generics.get(&id).into_iter().flatten() {
+            if matches!(bindings[*row as usize].kind(), TypeKind::Generic(_)) {
+                bindings[*row as usize] = Type::UNIT;
+            }
+        }
+        let (id, bindings) = self.instantiation(id, &bindings).unwrap_or((id, bindings));
+        (id, Arc::new(bindings))
+    }
+
     /// Returns the specialization of the definition for the rows in the key. If this is a new
     /// specialization, it is queued to be created later using the mapping which the given function
     /// returns for those rows.
@@ -299,9 +367,8 @@ impl Context<'_> {
 }
 
 impl Program {
-    /// Specializes each named type over the evidence its row parameters are given, as is done
-    /// for definitions, so that no body holds a row generic either
-    fn specialize_named_rows(&mut self) {
+    /// Specializes each named type over the evidence its row parameters are given
+    fn specialize_named_rows(&mut self) -> NamedRows {
         let row_parameters: FxHashMap<TypeId, Vec<u32>> = self
             .types
             .ids()
@@ -314,16 +381,15 @@ impl Program {
                 (id, rows)
             })
             .collect();
-        if row_parameters.values().all(Vec::is_empty) {
-            return;
-        }
         let rows = NamedRows { row_parameters, specialized: DashMap::default() };
+        if rows.row_parameters.values().all(Vec::is_empty) {
+            return rows;
+        }
         self.map_value_types(|types, typ| rows.specialize(types, typ));
         // The bodies of the types with row parameters are only copied into their specializations
-        let is_template = |id: &TypeId| rows.row_parameters.get(id).is_some_and(|rows| !rows.is_empty());
-        let others = rows.row_parameters.keys().copied().filter(|id| !is_template(id)).collect();
+        let others = rows.row_parameters.keys().copied().filter(|id| !rows.is_template(id)).collect();
         self.types.map_bodies_of(others, |types, body| rows.specialize(types, body));
-        self.types.retain(|id| !is_template(&id));
+        rows
     }
 }
 
@@ -337,6 +403,25 @@ struct NamedRows {
 }
 
 impl NamedRows {
+    /// True if the type has row parameters, so only its copies are kept
+    fn is_template(&self, id: &TypeId) -> bool {
+        self.row_parameters.get(id).is_some_and(|rows| !rows.is_empty())
+    }
+
+    /// What each parameter of a type is in its copy for the rows in the key
+    fn mapping(&self, id: TypeId, parameters: u32, key: &[Type]) -> Vec<Type> {
+        let rows = &self.row_parameters[&id];
+        let kept = (0..parameters).filter(|parameter| !rows.contains(parameter));
+        let mut mapping = mapvec(0..parameters, Type::generic);
+        for (index, parameter) in kept.enumerate() {
+            mapping[parameter as usize] = Type::generic(index as u32);
+        }
+        for (row, evidence) in rows.iter().zip(key) {
+            mapping[*row as usize] = *evidence;
+        }
+        mapping
+    }
+
     /// Returns the type with each named type with row parameters replaced by its specialization
     fn specialize(&self, types: &TypeTable, typ: &Type) -> Type {
         if !typ.contains_named() {
@@ -364,13 +449,7 @@ impl NamedRows {
                 let key = entry.key().1.clone();
                 entry.insert(id);
 
-                let mut mapping = mapvec(0..args.len() as u32, Type::generic);
-                for (index, parameter) in kept.iter().enumerate() {
-                    mapping[*parameter as usize] = Type::generic(index as u32);
-                }
-                for (row, evidence) in rows.iter().zip(&key) {
-                    mapping[*row as usize] = *evidence;
-                }
+                let mapping = self.mapping(named.id, args.len() as u32, &key);
                 let body = types.body(named.id).substitute(&mapping);
                 types.define(id, self.specialize(types, &body));
                 id

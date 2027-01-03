@@ -1,0 +1,13 @@
+apply (f: fn a => b) (x: a): b = f x
+
+keep (f: once fn a [env] -> b can e) (_: env): once fn a [env] -> b can e = f
+
+infer (f: fn I32 [_] -> I32): I32 = f 1
+
+// args: -e ast --no-color
+// expected stdout:
+// apply (f: fn a => b) (x: a): b = f x
+// 
+// keep (f: once fn a [env] -> b can e) (_: env): once fn a [env] -> b can e = f
+// 
+// infer (f: fn I32 [_] -> I32): I32 = f 1

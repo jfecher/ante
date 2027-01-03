@@ -1,12 +1,12 @@
 
 type R = x: I32
 
-impl drop_r: Drop R Print with
-    drop (r: R) = println "drop ${r.x}"
+impl drop_r: Drop R with
+    drop (r: R) = dbg "drop ${r.x}"
 
-show (r: ref R) = println "show ${r.x}"
+show (r: ref R) = dbg "show ${r.x}"
 
-take (r: R) = println "take ${r.x}"
+take (r: R) = dbg "take ${r.x}"
 
 // TODO: the parenthesization required here is odd
 bump ((r, count): R, I32): R, I32 = r, count + 1
@@ -24,13 +24,13 @@ moved_captures () =
     // A closure that is never called drops what it owns
     c = R 3
     _g = fn () -> take c
-    println "g unused"
+    dbg "g unused"
 
     // Regression: `~>` wraps its lhs in a closure, we used to require `clone s` when it was captured by reference
     s: String = "12"
     i = parse_i32 s ~> on_fail do 0
-    println i
-    println "end"
+    dbg i
+    dbg "end"
 
 main () =
     moved_captures ()
@@ -46,7 +46,7 @@ main () =
     // A `var` is captured by mutable reference
     var c = R 3
     set () =
-        println "set"
+        dbg "set"
         c := R 4
     set ()
 
@@ -55,7 +55,7 @@ main () =
         total += x
     add 5
     add 6
-    println total
+    dbg total
 
     nested () =
         inner () = show a
@@ -70,11 +70,11 @@ main () =
     step ()
     step ()
     show d.first
-    println d.second
-    println "end"
+    dbg d.second
+    dbg "end"
 
 // args: --delete-binary --no-color
-// expected stdout:
+// expected stderr:
 // show 2
 // take 1
 // drop 1

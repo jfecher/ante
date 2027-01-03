@@ -828,7 +828,7 @@ impl clone_string: Clone String with
         trust_me do deref s
 
 #pub
-impl drop_string: Drop String pure with
+impl drop_string: Drop String with
     drop (s: String) =
         if s.header != null () then
             // Checking for uniqueness first avoids an atomic read-modify-write

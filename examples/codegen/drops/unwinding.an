@@ -1,9 +1,8 @@
 type Tag = id: I64
 
-impl drop_tag: Drop Tag Print with
+impl drop_tag: Drop Tag with
     drop tag =
-        print "drop "
-        println tag.id
+        dbg "drop ${tag.id}"
 
 effect Ask =
     ask: fn Unit -> I64
@@ -21,25 +20,25 @@ inner (): Unit can Fail, Print =
 middle (): Unit can Fail, Print =
     _b = Tag 2
     inner ()
-    println "unreachable"
+    dbg "unreachable"
 
 through_functions (): Unit can Print =
     _c = Tag 3
     handle middle ()
-    | fail () -> println "failed"
-    println "after"
+    | fail () -> dbg "failed"
+    dbg "after"
 
 call (f: once fn Unit => Unit can Fail, Print): Unit can Fail, Print =
     _d = Tag 4
     f ()
-    println "unreachable"
+    dbg "unreachable"
 
 through_a_closure (): Unit can Print =
     handle
         call fn () ->
             _e = Tag 5
             fail ()
-    | fail () -> println "failed in a closure"
+    | fail () -> dbg "failed in a closure"
 
 past_a_handler (): Unit can Print =
     handle
@@ -49,8 +48,8 @@ past_a_handler (): Unit can Print =
                 fail ()
                 ask ()
             | ask () -> resume 1
-        println answer
-    | fail () -> println "failed past a handler"
+        dbg answer
+    | fail () -> dbg "failed past a handler"
 
 moved_before (): Unit can Print =
     handle
@@ -58,7 +57,7 @@ moved_before (): Unit can Print =
         ignore h
         _i = Tag 9
         fail ()
-    | fail () -> println "failed after a move"
+    | fail () -> dbg "failed after a move"
 
 asks (n: I64): I64 can Ask, Fail =
     if n == 0 then fail () else ask () + asks (n - 1)
@@ -71,17 +70,17 @@ past_waiting_branches (): Unit can Print =
             | ask () ->
                 j = Tag 10
                 r = resume j.id
-                println "unreachable"
+                dbg "unreachable"
                 r + j.id
-        println total
-    | fail () -> println "failed past waiting branches"
+        dbg total
+    | fail () -> dbg "failed past waiting branches"
 
 // Whether a call in a generic function unwinds depends on its instantiation. The type of `f`
 // has no effects of its own.
-guarded (x: a) (f: once fn a [env] -> I64 can e) {Drop env e}: I64 can e, Print =
+guarded (x: a) (f: once fn a [env] -> I64 can e): I64 can e, Print =
     _tag = Tag 11
     r = f x
-    println "returned"
+    dbg "returned"
     r + 1
 
 body (): I64 can Get, Stop = stop (get ())
@@ -100,7 +99,7 @@ passed (): I64 can Print =
     | stop v -> v + 200
 
 pair (a: Tag) (b: I64): I64 can Print =
-    println "pair"
+    dbg "pair"
     a.id + b
 
 // Values evaluated for a call that is never made, because a later argument unwound
@@ -128,7 +127,7 @@ two_sites (n: I64): I64 can Stop, Print =
 
 stopping (f: fn Unit -> I64 can Stop, Print): Unit can Print =
     r = handle f () | stop _ -> 0
-    println r
+    dbg r
 
 main () =
     through_functions ()
@@ -136,9 +135,9 @@ main () =
     past_a_handler ()
     moved_before ()
     past_waiting_branches ()
-    println (guarded 5 fn n -> n * 2)
-    println (captured ())
-    println (passed ())
+    dbg (guarded 5 fn n -> n * 2)
+    dbg (captured ())
+    dbg (passed ())
     stopping temporary
     stopping moved
     stopping nested
@@ -147,7 +146,7 @@ main () =
     stopping (fn () -> two_sites 1)
 
 // args: --delete-binary --no-color
-// expected stdout:
+// expected stderr:
 // failed
 // drop 1
 // drop 2

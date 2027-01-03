@@ -2,14 +2,12 @@
 // and at each `return`, `break` or `continue` which leaves that scope.
 type Tag = id: U32
 
-impl drop_tag: Drop Tag Print with
+impl drop_tag: Drop Tag with
     drop tag =
-        print "drop "
-        println tag.id
+        dbg "drop ${tag.id}"
 
 show (tag: ref Tag): Unit can Print =
-    print "show "
-    println tag.id
+    dbg "show ${tag.id}"
 
 early_return (flag: Bool): U32 can Print =
     _a = Tag 10
@@ -31,7 +29,7 @@ main () =
     _b = Tag 2
     if true then
         _c = Tag 3
-        println "inner scope"
+        dbg "inner scope"
 
     // Assigning to a variable drops the value it held
     var d = Tag 4
@@ -39,16 +37,16 @@ main () =
     reference = mut d
     reference := Tag 6
 
-    println "early return"
+    dbg "early return"
     ignore (early_return true)
     ignore (early_return false)
 
-    println "loops"
+    dbg "loops"
     loops ()
-    println "end"
+    dbg "end"
 
 // args: --delete-binary --no-color
-// expected stdout:
+// expected stderr:
 // inner scope
 // drop 3
 // drop 4

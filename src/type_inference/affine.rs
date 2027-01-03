@@ -11,30 +11,67 @@ use crate::{
         ids::{ExprId, NameId, PatternId, TopLevelName},
     },
     shared_arc::Shared,
-    type_inference::{
-        Locateable, TypeChecker, prelude_type_name,
-        types::Type,
-        value_impls::{Owned, OwnedRoot},
-    },
+    type_inference::{Locateable, TypeChecker, ownership::Cond, prelude_type_name, types::Type},
 };
 
-use super::places::{Place, PlaceEntry};
+use super::{
+    implicits::ScopeId,
+    places::{Place, PlaceEntry},
+};
 
 /// The set of paths moved (or reassigned) within one `if`/`match` branch, one loop or lambda
 /// body, or the top-level definition body, along with each mutation performed within it.
 #[derive(Default, Clone)]
 pub(super) struct MoveScope {
     entries: FxHashMap<Place, MoveState>,
+    /// Each move which only took place if its condition holds, oldest first
+    tentative: Vec<TentativeMove>,
     mutations: Vec<Mutation>,
+    /// Orders the moves and reassignments recorded in this scope
+    clock: u32,
 }
 
 /// Whether a path was moved (and where) or was explicitly reassigned since, within one scope.
+/// Each remembers its order among what the scope recorded.
 #[derive(Clone)]
 enum MoveState {
     /// The path was moved at this location and has not since been reassigned in this scope.
-    Moved(Location),
+    /// A move with a flag doesn't cover the moves of its parts.
+    Moved(Location, u32, Option<MoveFlag>),
     /// The path was reassigned in this scope at this tick, shadowing any move of it (or of any of
     /// its descendants) recorded in an enclosing scope. See [MoveTracker::clear_moves].
+    Cleared(u32, u32),
+}
+
+impl MoveState {
+    fn order(&self) -> u32 {
+        match self {
+            MoveState::Moved(_, order, _) | MoveState::Cleared(_, order) => *order,
+        }
+    }
+}
+
+/// A runtime flag for whether a place an in-place lambda may have moved is still owned
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub(super) struct MoveFlag {
+    pub(super) name: NameId,
+    /// Whether the place may still be owned where the flag is read
+    pub(super) owned: Cond,
+}
+
+/// A move of `path` which was a copy instead unless `cond` holds
+#[derive(Clone)]
+struct TentativeMove {
+    path: Place,
+    location: Location,
+    cond: Cond,
+    order: u32,
+    flag: Option<MoveFlag>,
+}
+
+/// Something a scope recorded about a path
+enum Recorded<'a> {
+    Moved(&'a Location, Cond, Option<MoveFlag>),
     Cleared(u32),
 }
 
@@ -47,47 +84,171 @@ struct Mutation {
 }
 
 impl MoveScope {
-    /// Record a move of `path`, maintaining the invariant that no two entries in one scope are in
-    /// an ancestor/descendant relationship: an existing `Moved` ancestor (or an entry for `path`
+    fn next_order(&mut self) -> u32 {
+        self.clock += 1;
+        self.clock
+    }
+
+    /// Record a move of `path` which took place if `cond` holds.
+    ///
+    /// Among the moves known to have taken place, no two entries in one scope are in an
+    /// ancestor/descendant relationship: an existing `Moved` ancestor (or an entry for `path`
     /// itself) already covers `path`, so this is a no-op; otherwise any existing entries that are
     /// descendants of `path` are now redundant (moving the whole subsumes moving any one part of
     /// it) and are removed before inserting. This is what collapses e.g. a move of `x` and a
     /// move of `x.y` down to just a move of `x`, regardless of insertion order.
-    fn insert_moved(&mut self, path: Place, location: Location) {
-        let subsumed = self
-            .entries
-            .iter()
-            .any(|(existing, state)| matches!(state, MoveState::Moved(_)) && path.is_within(existing));
-        if subsumed {
+    ///
+    /// A move which may not have taken place covers nothing, so it is kept alongside the others.
+    pub(super) fn record_move(&mut self, path: Place, location: Location, cond: Cond) {
+        self.record_move_by(path, location, cond, None);
+    }
+
+    /// [Self::record_move] for a move which `flag`, if any, decides. It then covers no move of a part.
+    pub(super) fn record_move_by(&mut self, path: Place, location: Location, cond: Cond, flag: Option<MoveFlag>) {
+        if cond.is_false() {
             return;
         }
-        self.entries.retain(|existing, _| !existing.is_descendant_of(&path));
-        self.entries.insert(path, MoveState::Moved(location));
+        // A part reassigned since its holder was moved is not covered by that move, nor is what a flag decides
+        if flag.is_none() && matches!(self.most_specific_containing(&path), Some((_, MoveState::Moved(_, _, None)))) {
+            return;
+        }
+        let other_flag = match self.entries.get(&path) {
+            Some(MoveState::Moved(_, _, Some(other))) if flag.is_some() => Some(*other),
+            _ => None,
+        };
+        if cond.is_true() && flag.is_none() {
+            self.entries.retain(|existing, _| !existing.is_descendant_of(&path));
+            self.tentative.retain(|moved| !moved.path.is_within(&path));
+            let order = self.next_order();
+            self.entries.insert(path, MoveState::Moved(location, order, None));
+        } else if cond.is_true() && other_flag.is_none() {
+            let reassigned = |existing: &Place, state: &MoveState| {
+                matches!(state, MoveState::Cleared(..)) && existing.is_descendant_of(&path)
+            };
+            self.entries.retain(|existing, state| !reassigned(existing, state));
+            let order = self.next_order();
+            self.entries.insert(path, MoveState::Moved(location, order, flag));
+        } else if (other_flag.is_none() || other_flag != flag) && !self.tentatively_moved(&path, cond, flag) {
+            let order = self.next_order();
+            self.tentative.push(TentativeMove { path, location, cond, order, flag });
+        }
+    }
+
+    /// True if this move of `path` is already recorded and no part of it was reassigned since
+    fn tentatively_moved(&self, path: &Place, cond: Cond, flag: Option<MoveFlag>) -> bool {
+        self.tentative.iter().any(|moved| {
+            moved.path == *path
+                && moved.cond == cond
+                && moved.flag == flag
+                && !self.entries.iter().any(|(cleared, state)| {
+                    matches!(state, MoveState::Cleared(..))
+                        && state.order() > moved.order
+                        && cleared.is_descendant_of(path)
+                })
+        })
+    }
+
+    /// Forget each move of `place` or of what holds it which a flag decides
+    pub(super) fn forget_flagged_moves_of(&mut self, place: &Place) {
+        let flagged = |state: &MoveState| matches!(state, MoveState::Moved(_, _, Some(_)));
+        self.entries.retain(|path, state| !(flagged(state) && place.is_within(path)));
+        self.tentative.retain(|moved| !(moved.flag.is_some() && place.is_within(&moved.path)));
+    }
+
+    /// Forget each move of `place` or of what holds it
+    pub(super) fn forget_moves_of(&mut self, place: &Place) {
+        let moved = |state: &MoveState| matches!(state, MoveState::Moved(..));
+        self.entries.retain(|path, state| !(moved(state) && place.is_within(path)));
+        self.tentative.retain(|moved| !place.is_within(&moved.path));
+    }
+
+    /// Have `flag`, if any, decide each move of `path` itself
+    pub(super) fn set_flag(&mut self, path: &Place, flag: Option<MoveFlag>) {
+        if let Some(MoveState::Moved(location, ..)) = self.entries.get(path).cloned() {
+            // An unflagged move covers the moves of its parts, so it is recorded again
+            self.entries.remove(path);
+            self.record_move_by(path.clone(), location, Cond::TRUE, flag);
+        }
+        for moved in self.tentative.iter_mut().filter(|moved| moved.path == *path) {
+            moved.flag = flag;
+        }
     }
 
     /// Record each move in the other scope as a move in this scope as well
     pub(super) fn merge_moves(&mut self, other: &MoveScope) {
-        for (path, location) in other.moved_paths() {
-            self.insert_moved(path.clone(), location.clone());
+        for (path, recorded) in other.recorded(|_| true) {
+            if let Recorded::Moved(location, cond, flag) = recorded {
+                self.record_move_by(path.clone(), location.clone(), cond, flag);
+            }
         }
     }
 
-    /// Apply what a scope entered after this one moved and reassigned on top of this one
-    pub(super) fn overlay(&mut self, later: &MoveScope) {
-        for (path, entry) in &later.entries {
-            match entry {
-                MoveState::Moved(location) => self.insert_moved(path.clone(), location.clone()),
-                MoveState::Cleared(tick) => self.insert_cleared(path.clone(), *tick),
-            }
-        }
-        self.mutations.extend(later.mutations.iter().cloned());
+    /// Each path this scope reassigned
+    pub(super) fn reassigned_paths(&self) -> impl Iterator<Item = &Place> {
+        self.entries.iter().filter(|(_, state)| matches!(state, MoveState::Cleared(..))).map(|(path, _)| path)
+    }
+
+    /// This scope with each move of `earlier` recorded before its own
+    pub(super) fn after(self, earlier: &MoveScope) -> MoveScope {
+        let mut scope = MoveScope::default();
+        scope.merge_moves(earlier);
+        self.replay_onto(&mut scope, |_| true);
+        scope.mutations = self.mutations;
+        scope
     }
 
     /// Record that `path` was reassigned at `tick`: drop any finer-grained entries this scope had
     /// for a descendant of `path` (now stale) and mark `path` itself `Cleared`.
     fn insert_cleared(&mut self, path: Place, tick: u32) {
         self.entries.retain(|existing, _| !existing.is_descendant_of(&path));
-        self.entries.insert(path, MoveState::Cleared(tick));
+        self.tentative.retain(|moved| !moved.path.is_within(&path));
+        let order = self.next_order();
+        self.entries.insert(path, MoveState::Cleared(tick, order));
+    }
+
+    /// Everything this scope recorded about the paths to keep, in the order it was recorded
+    fn recorded(&self, keep: impl Fn(&Place) -> bool) -> Vec<(&Place, Recorded<'_>)> {
+        let mut recorded = Vec::new();
+        for (path, state) in self.entries.iter().filter(|(path, _)| keep(path)) {
+            let entry = match state {
+                MoveState::Moved(location, _, flag) => Recorded::Moved(location, Cond::TRUE, *flag),
+                MoveState::Cleared(tick, _) => Recorded::Cleared(*tick),
+            };
+            recorded.push((state.order(), path, entry));
+        }
+        for moved in self.tentative.iter().filter(|moved| keep(&moved.path)) {
+            recorded.push((moved.order, &moved.path, Recorded::Moved(&moved.location, moved.cond, moved.flag)));
+        }
+        if recorded.len() > 1 {
+            recorded.sort_unstable_by_key(|(order, ..)| *order);
+        }
+        mapvec(recorded, |(_, path, entry)| (path, entry))
+    }
+
+    /// Record in `target` what this scope recorded about the paths to keep
+    fn replay_onto(&self, target: &mut MoveScope, keep: impl Fn(&Place) -> bool) {
+        for (path, recorded) in self.recorded(keep) {
+            match recorded {
+                Recorded::Moved(location, cond, flag) => {
+                    target.record_move_by(path.clone(), location.clone(), cond, flag);
+                },
+                Recorded::Cleared(tick) => target.insert_cleared(path.clone(), tick),
+            }
+        }
+    }
+
+    /// This scope with each tentative move kept only if `holds` is true of its condition
+    pub(super) fn settled(&self, mut holds: impl FnMut(Cond) -> bool) -> MoveScope {
+        let mut settled = MoveScope::default();
+        for (path, recorded) in self.recorded(|_| true) {
+            match recorded {
+                Recorded::Moved(location, cond, _) => {
+                    settled.record_move(path.clone(), location.clone(), Cond::from(holds(cond)));
+                },
+                Recorded::Cleared(tick) => settled.insert_cleared(path.clone(), tick),
+            }
+        }
+        settled
     }
 
     /// The most specific entry in this scope that is `key` itself or an ancestor of `key`.
@@ -104,12 +265,47 @@ impl MoveScope {
         }
     }
 
-    /// Every path in this scope currently recorded as moved (excluding cleared ones).
-    pub(super) fn moved_paths(&self) -> impl Iterator<Item = (&Place, &Location)> {
-        self.entries.iter().filter_map(|(path, state)| match state {
-            MoveState::Moved(location) => Some((path, location)),
-            MoveState::Cleared(_) => None,
-        })
+    /// Collect each move in this scope which may have moved `key`, latest first. True if it settles `key`.
+    fn moves_containing(&self, key: &Place, moves: &mut Vec<(Place, Location, Cond)>) -> bool {
+        let state = self.most_specific_containing(key);
+        let after = state.map_or(0, |(_, state)| state.order());
+        for moved in self.tentative.iter().rev() {
+            if moved.order > after && key.is_within(&moved.path) {
+                moves.push((moved.path.clone(), moved.location.clone(), moved.cond));
+            }
+        }
+        match state {
+            Some((path, MoveState::Moved(location, ..))) => {
+                moves.push((path.clone(), location.clone(), Cond::TRUE));
+                true
+            },
+            Some((_, MoveState::Cleared(..))) => true,
+            None => false,
+        }
+    }
+
+    /// Each path this scope recorded as moved, with the condition under which it was
+    pub(super) fn moved_paths(&self) -> impl Iterator<Item = (&Place, &Location, Cond)> {
+        self.moves().map(|(path, location, cond, _)| (path, location, cond))
+    }
+
+    /// Each move a flag decides in the order they were recorded, with whether it may have been made
+    pub(super) fn flagged_moves(&self) -> Vec<(&Place, Cond, MoveFlag)> {
+        let recorded = self.recorded(|_| true).into_iter();
+        let flagged = recorded.filter_map(|(path, recorded)| match recorded {
+            Recorded::Moved(_, cond, Some(flag)) => Some((path, cond, flag)),
+            _ => None,
+        });
+        flagged.collect()
+    }
+
+    /// [Self::moved_paths] along with the flag which decides each move, if any
+    pub(super) fn moves(&self) -> impl Iterator<Item = (&Place, &Location, Cond, Option<MoveFlag>)> {
+        let moved = self.entries.iter().filter_map(|(path, state)| match state {
+            MoveState::Moved(location, _, flag) => Some((path, location, Cond::TRUE, *flag)),
+            MoveState::Cleared(..) => None,
+        });
+        moved.chain(self.tentative.iter().map(|moved| (&moved.path, &moved.location, moved.cond, moved.flag)))
     }
 
     /// Where a mutation in this scope after `since` may have invalidated a reference to `place`
@@ -135,6 +331,8 @@ pub(super) struct MoveTracker {
     scopes: Vec<MoveScope>,
     /// Paths already reported as used after being moved
     pub(super) errored: FxHashSet<Place>,
+    /// Each path reassigned since this was last emptied, if these are being recorded
+    pub(super) assigned: Option<Vec<Place>>,
     /// The tick of the latest mutation
     clock: u32,
     /// Every place mutated so far in the order they were mutated, whichever scope that was in
@@ -143,16 +341,22 @@ pub(super) struct MoveTracker {
 
 impl Default for MoveTracker {
     fn default() -> Self {
-        MoveTracker {
-            scopes: vec![MoveScope::default()],
-            errored: FxHashSet::default(),
-            clock: 0,
-            mutation_log: Vec::new(),
-        }
+        MoveTracker::of(MoveScope::default())
     }
 }
 
 impl MoveTracker {
+    /// A tracker which starts with what the given scope recorded
+    pub(super) fn of(scope: MoveScope) -> Self {
+        MoveTracker {
+            scopes: vec![scope],
+            errored: FxHashSet::default(),
+            assigned: None,
+            clock: 0,
+            mutation_log: Vec::new(),
+        }
+    }
+
     /// The number of scopes being walked
     pub(super) fn scope_count(&self) -> usize {
         self.scopes.len()
@@ -169,6 +373,20 @@ impl MoveTracker {
         state
     }
 
+    /// The state at a jump out of the scopes within scope `base`, including what `base` itself moved
+    pub(super) fn jump_state(&self, base: usize) -> MoveScope {
+        self.state_since(base + 1).after(&self.scopes[base])
+    }
+
+    /// The moves made before scope `base` of the places to keep
+    pub(super) fn moves_before(&self, base: usize, keep: impl Fn(&Place) -> bool) -> MoveScope {
+        let mut state = MoveScope::default();
+        for scope in &self.scopes[..base] {
+            scope.replay_onto(&mut state, &keep);
+        }
+        state
+    }
+
     /// Like [Self::state_since] but without the mutations, for a state which is only queried for
     /// moves. Copying every mutation would make each such state cost as much as all the code before
     /// it.
@@ -181,14 +399,14 @@ impl MoveTracker {
     pub(super) fn moves_since_where(&self, base: usize, keep: impl Fn(&Place) -> bool) -> MoveScope {
         let mut state = MoveScope::default();
         for scope in &self.scopes[base..] {
-            for (path, entry) in scope.entries.iter().filter(|(path, _)| keep(path)) {
-                match entry {
-                    MoveState::Moved(location) => state.insert_moved(path.clone(), location.clone()),
-                    MoveState::Cleared(tick) => state.insert_cleared(path.clone(), *tick),
-                }
-            }
+            scope.replay_onto(&mut state, &keep);
         }
         state
+    }
+
+    /// The moves and reassignments so far of `place`, of what holds it, and of its parts
+    pub(super) fn moves_overlapping(&self, place: &Place) -> MoveScope {
+        self.moves_since_where(0, |path| path.overlaps(place))
     }
 
     /// Push a previously popped scope back on so we can query the state its branch ended in
@@ -208,9 +426,14 @@ impl MoveTracker {
         self.scopes.pop().expect("MoveTracker::pop_scope called with no scope on the stack")
     }
 
-    /// Record that a path has been moved at the given location, in the current scope.
-    pub(super) fn record_move(&mut self, path: Place, location: Location) {
-        self.scopes.last_mut().unwrap().insert_moved(path, location);
+    /// Record in the current scope that a path was moved at the given location if `cond` holds
+    pub(super) fn record_move(&mut self, path: Place, location: Location, cond: Cond) {
+        self.record_move_by(path, location, cond, None);
+    }
+
+    /// [Self::record_move] for a move which `flag`, if any, decides
+    pub(super) fn record_move_by(&mut self, path: Place, location: Location, cond: Cond, flag: Option<MoveFlag>) {
+        self.scopes.last_mut().unwrap().record_move_by(path, location, cond, flag);
     }
 
     /// Record that each of `places` was mutated at `location`, in the current scope.
@@ -243,11 +466,7 @@ impl MoveTracker {
     /// this scope, those moves and mutations need to be visible there as well.
     pub(super) fn merge_jump(&mut self, jump: MoveScope) {
         let scope = self.scopes.last_mut().unwrap();
-        for (path, state) in jump.entries {
-            if let MoveState::Moved(location) = state {
-                scope.insert_moved(path, location);
-            }
-        }
+        scope.merge_moves(&jump);
         scope.mutations.extend(jump.mutations);
     }
 
@@ -262,6 +481,9 @@ impl MoveTracker {
         self.scopes.last_mut().unwrap().insert_cleared(path.clone(), tick);
         self.errored.remove(path);
         self.errored.retain(|p| !p.is_descendant_of(path));
+        if let Some(assigned) = &mut self.assigned {
+            assigned.push(path.clone());
+        }
     }
 
     /// The most specific entry, anywhere in the scope stack, that is `key` itself or an ancestor
@@ -270,6 +492,8 @@ impl MoveTracker {
     /// determines the answer. This means a `Cleared` entry for an ancestor of `key` recorded in
     /// an inner scope correctly shadows a `Moved` entry for `key` (or an ancestor of it) recorded
     /// in an outer scope, without ever mutating that outer scope.
+    ///
+    /// This only sees the moves known to have taken place.
     fn effective_state(&self, key: &Place) -> Option<(&Place, &MoveState)> {
         self.scopes.iter().rev().find_map(|scope| scope.most_specific_containing(key))
     }
@@ -277,7 +501,7 @@ impl MoveTracker {
     /// The tick `path` was last assigned at
     fn assigned_at(&self, path: &Place) -> u32 {
         match self.effective_state(path) {
-            Some((_, MoveState::Cleared(tick))) => *tick,
+            Some((_, MoveState::Cleared(tick, _))) => *tick,
             _ => 0,
         }
     }
@@ -288,52 +512,108 @@ impl MoveTracker {
         entries.iter().find_map(|entry| self.scopes.iter().find_map(|scope| scope.invalidating(entry, since)))
     }
 
-    /// The moved path within or containing `path`, if any, checking ancestors first
+    /// The move known to have taken place within or containing `path`, if any, checking ancestors first
     pub(super) fn moved(&self, path: &Place) -> Option<(&Place, &Location)> {
         match self.effective_state(path) {
-            Some((moved, MoveState::Moved(location))) => Some((moved, location)),
+            Some((moved, MoveState::Moved(location, ..))) => Some((moved, location)),
             _ => self.has_child_moved(path),
         }
+    }
+
+    /// Each part of `path` reassigned since `path` was moved
+    pub(super) fn reassigned_within(&self, path: &Place) -> Vec<Place> {
+        let mut parts: Vec<Place> = Vec::new();
+        for key in self.descendant_keys(path, false) {
+            if let Some((part, MoveState::Cleared(..))) = self.effective_state(key)
+                && part.is_descendant_of(path)
+                && !parts.contains(part)
+            {
+                parts.push(part.clone());
+            }
+        }
+        let outermost = |part: &Place| !parts.iter().any(|other| part.is_descendant_of(other));
+        parts.iter().filter(|part| outermost(part)).cloned().collect()
     }
 
     /// Check if any descendant of this path is currently moved (and not since reassigned).
     /// Returns the first one found, if any. Only meaningful once `path` itself isn't moved.
     fn has_child_moved(&self, path: &Place) -> Option<(&Place, &Location)> {
-        let mut candidates: Vec<&Place> = Vec::new();
-        for scope in &self.scopes {
-            for key in scope.entries.keys() {
-                if key.is_descendant_of(path) && !candidates.contains(&key) {
-                    candidates.push(key);
-                }
-            }
-        }
-        candidates.into_iter().find_map(|key| match self.effective_state(key) {
-            Some((_, MoveState::Moved(location))) => Some((key, location)),
+        self.descendant_keys(path, false).into_iter().find_map(|key| match self.effective_state(key) {
+            Some((_, MoveState::Moved(location, ..))) => Some((key, location)),
             _ => None,
         })
     }
 
+    /// Each descendant of `path` with a move recorded, counting tentative moves if `tentative`
+    fn descendant_keys(&self, path: &Place, tentative: bool) -> Vec<&Place> {
+        let mut keys: Vec<&Place> = Vec::new();
+        for scope in &self.scopes {
+            let tentative = scope.tentative.iter().filter(|_| tentative).map(|moved| &moved.path);
+            for key in scope.entries.keys().chain(tentative) {
+                if key.is_descendant_of(path) && !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+        }
+        keys
+    }
+
+    /// Collect each move which may have moved `key` itself, latest first
+    fn moves_containing(&self, key: &Place, moves: &mut Vec<(Place, Location, Cond)>) {
+        for scope in self.scopes.iter().rev() {
+            if scope.moves_containing(key, moves) {
+                break;
+            }
+        }
+    }
+
+    /// Each move which may have moved `path` or part of it with its condition, moves of `path` itself first
+    pub(super) fn possible_moves(&self, path: &Place) -> Vec<(Place, Location, Cond)> {
+        let mut moves = Vec::new();
+        self.moves_containing(path, &mut moves);
+        if moves.iter().any(|(_, _, cond)| cond.is_true()) {
+            return moves;
+        }
+        for key in self.descendant_keys(path, true) {
+            let mut of_part = Vec::new();
+            self.moves_containing(key, &mut of_part);
+            for moved in of_part {
+                let known = moves.iter().any(|(place, _, cond)| *place == moved.0 && *cond == moved.2);
+                if moved.0.is_descendant_of(path) && !known {
+                    moves.push(moved);
+                }
+            }
+        }
+        moves
+    }
+
     /// Merge each non-diverging branch into the current scope:
-    /// - A path reassigned in every branch is reassigned after the whole `if`/`match`, as of the
-    ///   earliest of those reassignments.
+    /// - A path reassigned in every branch, itself or as part of what holds it, is reassigned after
+    ///   the whole `if`/`match`, as of the earliest of those reassignments.
     /// - A path moved in any branch is moved after the whole `if`/`match`.
     /// - A mutation in any branch is a mutation after the whole `if`/`match`.
     ///
     /// Reassignments are applied first so that a branch which reassigns `x` merged with one
     /// that moves `x` ends with `x` being moved in the parent.
     pub(super) fn merge_branches_into_parent(&mut self, branches: Vec<MoveScope>) {
-        let cleared_in = |scope: &MoveScope, path: &Place| match scope.entries.get(path) {
-            Some(MoveState::Cleared(tick)) => Some(*tick),
+        let cleared_in = |scope: &MoveScope, path: &Place| match scope.most_specific_containing(path) {
+            Some((_, MoveState::Cleared(tick, _))) => Some(*tick),
             _ => None,
         };
 
-        let Some(first) = branches.first() else { return };
-        let cleared = first.entries.keys().filter_map(|path| {
+        if branches.is_empty() {
+            return;
+        }
+        let mut cleared_everywhere: Vec<(Place, u32)> = Vec::new();
+        for path in branches.iter().flat_map(|branch| branch.reassigned_paths()) {
             // `None` sorts first, so this is only `Some` if every branch reassigned `path`
-            let earliest = branches.iter().map(|branch| cleared_in(branch, path)).min()??;
-            Some((path.clone(), earliest))
-        });
-        let cleared_everywhere: Vec<_> = cleared.collect();
+            let earliest = branches.iter().map(|branch| cleared_in(branch, path)).min().flatten();
+            if let Some(earliest) = earliest.filter(|_| !cleared_everywhere.iter().any(|(other, _)| other == path)) {
+                cleared_everywhere.push((path.clone(), earliest));
+            }
+        }
+        // Reassigning a place reassigns its parts
+        cleared_everywhere.sort_by_key(|(path, _)| path.segments.len());
 
         for (path, tick) in &cleared_everywhere {
             self.clear_moves_at(path, *tick);
@@ -341,11 +621,7 @@ impl MoveTracker {
 
         let parent = self.scopes.last_mut().unwrap();
         for branch in branches {
-            for (path, state) in branch.entries {
-                if let MoveState::Moved(location) = state {
-                    parent.insert_moved(path, location);
-                }
-            }
+            parent.merge_moves(&branch);
             parent.mutations.extend(branch.mutations);
         }
     }
@@ -410,12 +686,6 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         }
     }
 
-    /// True if `typ` is a closure environment with more than one capture, all trivially `Copy`
-    pub(super) fn is_trivially_copy_environment_pair(&self, typ: &Type) -> bool {
-        matches!(typ.follow(&self.bindings), Type::Application(constructor, _) if self.is_pair(constructor))
-            && self.is_trivially_copy_environment(typ)
-    }
-
     fn is_pair(&self, constructor: &Type) -> bool {
         match constructor.follow(&self.bindings) {
             Type::UserDefined(Origin::TopLevelDefinition(name)) => *name == self.pair_type(),
@@ -442,11 +712,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         }
         match self.follow_type(typ).clone() {
             // A function is copied by copying what it captured
-            Type::Function(function) => self.type_is_copy_in(&function.environment, location, in_scope),
+            Type::Function(function) => match self.pending_closure_is_copy(&function.environment, &location) {
+                Some(copy) => copy,
+                None => self.type_is_copy_in(&function.environment, location, in_scope),
+            },
             _ => {
-                // Cache the result since we ask about the same types repeatedly: once per value,
-                // again when a `Drop` search falls back to `Copy`, and for each closure
-                // environment holding them
+                // Cache the result since we ask about the same types repeatedly
                 let subject = typ.follow_all(&self.bindings);
                 let reusable = !subject.contains_unbound_variable(&self.bindings)
                     && in_scope.iter().all(|name| !self.name_types[name].contains_unbound_variable(&self.bindings));
@@ -467,37 +738,29 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         }
     }
 
-    /// Request a `Copy` impl for each of an impl's `parameters`, whose types are
-    /// `parameter_types`. Returns only the parameters that actually need one.
-    pub(super) fn request_impl_parameter_copy_impls(
+    /// Each of an impl's `parameters`, of the given types, which isn't trivially `Copy`
+    pub(super) fn impl_parameters_to_copy(
         &mut self, parameters: &[PatternId], parameter_types: &[Type],
     ) -> Vec<PatternId> {
         let unresolved = |typ: &Type| matches!(typ.follow(&self.bindings), Type::Application(constructor, _) if constructor.follow(&self.bindings).is_error());
         let parameters = parameters.iter().zip(parameter_types);
-        let needed = parameters.filter(|(_, typ)| !unresolved(typ) && !self.is_trivially_copy(typ)).collect::<Vec<_>>();
-        mapvec(needed, |(pattern, _)| {
-            self.request_value_impls(Owned::new(OwnedRoot::Pattern(*pattern)), false);
-            *pattern
-        })
+        let needed = parameters.filter(|(_, typ)| !unresolved(typ) && !self.is_trivially_copy(typ));
+        needed.map(|(pattern, _)| *pattern).collect()
     }
 
-    /// Report each parameter of the impl being checked which isn't `Copy`.
-    /// Its impls must already be resolved.
+    /// Report each parameter of the impl being checked which isn't `Copy`
     pub(super) fn check_impl_parameters_are_copy(&mut self) {
         let Some(impl_) = &self.item.impl_ else { return };
+        let scope = impl_.copy_scope.unwrap_or(ScopeId::ROOT);
+        let in_scope = self.scope_implicits(scope);
         for pattern in impl_.copy_parameters.clone() {
-            let typ = &self.pattern_types[&pattern];
-            if !self.copy_impl_found(&Owned::new(OwnedRoot::Pattern(pattern)), typ) {
-                let typ = self.type_to_string(typ);
-                let location = pattern.locate(self);
+            let typ = self.pattern_types[&pattern].clone();
+            let location = pattern.locate(self);
+            if !typ.contains_error(&self.bindings) && !self.type_is_copy_in(&typ, location.clone(), &in_scope) {
+                let typ = self.type_to_string(&typ);
                 self.compiler.accumulate(Diagnostic::ImplParameterNotCopy { typ, location });
             }
         }
-    }
-
-    /// Whether evaluating `expr` of type `typ` copies rather than moves.
-    pub(super) fn expr_is_copy(&self, expr: ExprId, typ: &Type) -> bool {
-        self.copy_impl_found(&self.owned_value(expr), typ)
     }
 
     fn is_trait_or_effect(&self, typ: &Type) -> bool {
@@ -553,7 +816,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             // The borrow checker names some temporaries so that any parts of them that weren't
             // moved out can still be dropped
             _ => {
-                let name = self.current_extended_context().drops().temporary(expr)?;
+                let name = self.temporary(expr)?;
                 Some(PlaceExpr { root: PlaceExprRoot::Temporary(name), fields: Vec::new() })
             },
         }

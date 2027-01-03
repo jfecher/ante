@@ -1,5 +1,5 @@
 // Each unused item of an import warns on its own
-import Std.Collections.HashMap.module, type, drop_hashmap, insert, get
+import Std.Collections.HashMap.module, type, insert, get
 // A module is used by qualifying a path with it
 import Std.Collections.Vec
 import Std.Collections.HashSet
@@ -18,11 +18,11 @@ main () =
 
 // args: --check --no-color
 // expected stderr:
-// examples/nameresolution/unused_imports.an:2:68
+// examples/nameresolution/unused_imports.an:2:54
 // 1 | // Each unused item of an import warns on its own
 //   | // warning: Unused import `Std.Collections.HashMap.get`
-// 2 | import Std.Collections.HashMap.module, type, drop_hashmap, insert, get
-//   |                                                                    ^^^
+// 2 | import Std.Collections.HashMap.module, type, insert, get
+//   |                                                      ^^^
 // 3 | // A module is used by qualifying a path with it
 // 
 // examples/nameresolution/unused_imports.an:5:24

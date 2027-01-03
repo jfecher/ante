@@ -80,31 +80,31 @@ type Dup2 =
 
 main () = ()
 
-impl drop_expr: Drop Expr pure with
+impl drop_expr: Drop Expr with
     drop _ = ()
 
-impl drop_shape: Drop Shape pure with
+impl drop_shape: Drop Shape with
     drop _ = ()
 
-impl drop_expr_lit: Drop Expr.Lit pure with
+impl drop_expr_lit: Drop Expr.Lit with
     drop _ = ()
 
-impl drop_expr_var: Drop Expr.Var pure with
+impl drop_expr_var: Drop Expr.Var with
     drop _ = ()
 
-impl drop_shape_circle: Drop Shape.Circle pure with
+impl drop_shape_circle: Drop Shape.Circle with
     drop _ = ()
 
-impl drop_shape_rectangle: Drop Shape.Rectangle pure with
+impl drop_shape_rectangle: Drop Shape.Rectangle with
     drop _ = ()
 
-impl drop_figure: Drop Figure pure with
+impl drop_figure: Drop Figure with
     drop _ = ()
 
-impl drop_figure_disc: Drop Figure.Disc pure with
+impl drop_figure_disc: Drop Figure.Disc with
     drop _ = ()
 
-impl drop_term: Drop Term pure with
+impl drop_term: Drop Term with
     drop _ = ()
 
 // args: --check --no-color

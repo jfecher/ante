@@ -3,10 +3,9 @@
 // when the body completes.
 type Tag = id: U32
 
-impl drop_tag: Drop Tag Print with
+impl drop_tag: Drop Tag with
     drop tag =
-        print "drop "
-        println tag.id
+        dbg "drop ${tag.id}"
 
 or_default (default: Tag) (f: once fn Unit => Tag can Fail, Print): Tag can Print =
     handle f ()
@@ -20,22 +19,22 @@ fails (): Tag can Fail, Print =
 
 main () =
     succeeded = or_default (Tag 2) (fn () -> Tag 3)
-    println "succeeded"
+    dbg "succeeded"
     failed = or_default (Tag 4) fails
-    println "failed"
+    dbg "failed"
 
     // The handled body may move a value declared outside of it
     moved = Tag 5
     handle
         ignore moved
-        println "body"
-    | fail () -> println "unreachable"
-    println "end"
+        dbg "body"
+    | fail () -> dbg "unreachable"
+    dbg "end"
     ignore failed
     ignore succeeded
 
 // args: --delete-binary --no-color
-// expected stdout:
+// expected stderr:
 // drop 2
 // succeeded
 // drop 1
@@ -45,14 +44,12 @@ main () =
 // end
 // drop 4
 // drop 3
-
-// expected stderr:
-// examples/codegen/drops/handlers.an:32:7
-// 31 |         println "body"
+// examples/codegen/drops/handlers.an:31:7
+// 30 |         dbg "body"
 //    |     // warning: This handles Fail but the handled expression never performs it
-// 32 |     | fail () -> println "unreachable"
+// 31 |     | fail () -> dbg "unreachable"
 //    |       ^^^^
-// 33 |     println "end"
+// 32 |     dbg "end"
 // 
 // Compiled with 1 warning
 

@@ -2,10 +2,9 @@ import Std.Collections.Seq.module, impl, type
 
 type Tag = id: U32
 
-impl drop_tag: Drop Tag Print with
+impl drop_tag: Drop Tag with
     drop (t: Tag) =
-        print "drop "
-        println t.id
+        dbg "drop ${t.id}"
 
 of3 (base: ref Seq I32) (a: I32) (b: I32) (c: I32): Seq I32 =
     push (push (push (clone base) a) b) c
@@ -35,14 +34,14 @@ sets (ints_base: Seq I32) (tags: Seq Tag) (roomy: Seq Tag): Unit can Print, Pani
         expected = if i == 5 then -1 else if i == 150 then -3 else i
         assert <| big.[Usz i].* == expected and big_snapshot.[Usz i].* == i
 
-    println "set exclusive:"
+    dbg "set exclusive:"
     var e = clone tags
     e := push e (Tag 31) |> push (Tag 32) |> push (Tag 33)
     e.[1] := Tag 34                           // drop 32
-    println "dropping e:"
+    dbg "dropping e:"
     drop e                                    // drop 31, drop 34, drop 33
 
-    println "set shared:"
+    dbg "set shared:"
     var a = clone tags
     a := push a (Tag 41) |> push (Tag 42) |> push (Tag 43) |> push (Tag 44)
     var b = clone a
@@ -52,10 +51,10 @@ sets (ints_base: Seq I32) (tags: Seq Tag) (roomy: Seq Tag): Unit can Print, Pani
     assert <| a.[1].id == 42 and a.[2].id == 43 and a.[3].id == 44
     assert <| b.[0].id == 41 and b.[1].id == 47 and b.[2].id == 43 and b.[3].id == 45
     drop a                                    // nothing: b still borrows a's elements
-    println "dropping b:"
+    dbg "dropping b:"
     drop b                                    // drop 47, 45, then 41, 42, 43, 44
 
-    println "set private tail:"
+    dbg "set private tail:"
     var c = roomy
     c := push c (Tag 51) |> push (Tag 52)
     var d = clone c
@@ -64,22 +63,22 @@ sets (ints_base: Seq I32) (tags: Seq Tag) (roomy: Seq Tag): Unit can Print, Pani
     assert <| len d == 2
     c.[0] := Tag 55                           // forks, borrowing 51, 52, 54
     assert <| d.[0].id == 51 and c.[1].id == 52
-    println "dropping c:"
+    dbg "dropping c:"
     drop c                                    // drop 55
-    println "dropping d:"
+    dbg "dropping d:"
     drop d                                    // drop 51, drop 52, drop 54
 
-    println "set after collapse:"
+    dbg "set after collapse:"
     var f = clone tags
     f := push f (Tag 61) |> push (Tag 62) |> push (Tag 63)
     var g = clone f
     g := push g (Tag 64)                      // forks, borrowing 61, 62, 63
     drop f
     g.[1] := Tag 65                           // drop 62, g took over f's elements
-    println "dropping g:"
+    dbg "dropping g:"
     drop g                                    // drop 61, drop 65, drop 63, drop 64
 
-    println "set below fork point:"
+    dbg "set below fork point:"
     var h = clone tags
     h := push h (Tag 71) |> push (Tag 72) |> push (Tag 73) |> push (Tag 74)
     var i = clone h
@@ -87,22 +86,22 @@ sets (ints_base: Seq I32) (tags: Seq Tag) (roomy: Seq Tag): Unit can Print, Pani
     i := remove_last (remove_last (remove_last i))
     i.[0] := Tag 76                           // drop 75
     assert <| h.[0].id == 71 and i.[0].id == 76 and i.[1].id == 72
-    println "dropping i:"
+    dbg "dropping i:"
     drop i                                    // drop 76
-    println "dropping h:"
+    dbg "dropping h:"
     drop h                                    // drop 71, drop 72, drop 73, drop 74
 
-    println "set then collapse:"
+    dbg "set then collapse:"
     var j = clone tags
     j := push j (Tag 81) |> push (Tag 82) |> push (Tag 83)
     var k = clone j
     k.[1] := Tag 84                           // forks, borrowing 81, 82, 83
     drop j
     k := push k (Tag 85)                      // out of room: k takes over 81 and 83, drop 82
-    println "dropping k:"
+    dbg "dropping k:"
     drop k                                    // drop 81, drop 84, drop 83, drop 85
 
-    println "set in a fork of a fork:"
+    dbg "set in a fork of a fork:"
     var m = clone tags
     m := push m (Tag 91) |> push (Tag 92) |> push (Tag 93)
     var n = clone m
@@ -114,7 +113,7 @@ sets (ints_base: Seq I32) (tags: Seq Tag) (roomy: Seq Tag): Unit can Print, Pani
     drop m
     o := push o (Tag 97) |> push (Tag 98)
     o := push o (Tag 99)                      // out of room: o takes over 94 and 93, drop 91, drop 92
-    println "dropping o:"
+    dbg "dropping o:"
     drop o                                    // drop 94, 96, 93, 95, 97, 98, 99
 
 main () =
@@ -123,7 +122,7 @@ main () =
     sets (Seq.empty ()) (Seq.empty ()) (Seq.with_capacity 4)
 
 // args: --delete-binary --no-color
-// expected stdout:
+// expected stderr:
 // set exclusive:
 // drop 32
 // dropping e:

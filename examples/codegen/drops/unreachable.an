@@ -2,45 +2,45 @@
 // never returns.
 type R = x: I32
 
-impl drop_r: Drop R Print with
-    drop (r: R) = println "drop ${r.x}"
+impl drop_r: Drop R with
+    drop (r: R) = dbg "drop ${r.x}"
 
 after_return (b: Bool): I32 can Print =
     _r = R 1
     if b then return 1
     return 2
-    println "unreachable"
+    dbg "unreachable"
     0
 
 after_panic (): I32 can Print, Panic =
     _r = R 3
     panic "unreachable"
-    println "unreachable"
+    dbg "unreachable"
     0
 
 main () =
-    println (after_return true)
-    println (after_return false)
+    dbg (after_return true)
+    dbg (after_return false)
 
     closure = move fn (b: Bool) ->
         _r = R 4
         if b then return 1
         return 2
-        println "unreachable"
+        dbg "unreachable"
         return 3
-    println (closure true)
+    dbg (closure true)
 
     var i = 0
     while i < 2 do
         _r = R (5 + i)
         i += 1
         continue
-        println "unreachable"
+        dbg "unreachable"
     _never_called = after_panic
-    println "end"
+    dbg "end"
 
 // args: --delete-binary --no-color
-// expected stdout:
+// expected stderr:
 // drop 1
 // 1
 // drop 1

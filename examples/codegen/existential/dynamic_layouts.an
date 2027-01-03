@@ -5,24 +5,27 @@ type Either a b =
    | Left a
    | Right b
 
+impl drop_either: Drop (Either a b) with
+    drop _ = ()
+
 type Pair a b =
     first: a
     second: b
 
 // Variants of different sizes, chosen at runtime
-choose (flag: Bool) (x: a) (y: b) {Drop a d} {Drop b d}: Either a b can d =
+choose (flag: Bool) (x: a) (y: b): Either a b =
     if flag then Left x else Right y
 
-describe (e: Either a b) (show_a: fn a [env1] -> String) (show_b: fn b [env2] -> String) {Drop env1 pure} {Drop env2 pure}: String =
+describe (e: Either a b) (show_a: fn a [env1] -> String) (show_b: fn b [env2] -> String): String =
     match e
     | Left a -> "Left ${show_a a}"
     | Right b -> "Right ${show_b b}"
 
 // A branch merging two generic values, then a loop carrying one
-pick (flag: Bool) (x: a) (y: a) {Drop a d}: a can d =
+pick (flag: Bool) (x: a) (y: a): a =
     if flag then x else y
 
-swap_n (n: U32) (x: a) (y: a) {Drop a d}: a can d =
+swap_n (n: U32) (x: a) (y: a): a =
     var current = x
     var other = y
     var i = 0
@@ -34,7 +37,7 @@ swap_n (n: U32) (x: a) (y: a) {Drop a d}: a can d =
     current
 
 // Writing through a reference to a field whose offset depends on the size of `a`
-set_second (p: mut Pair a b) (value: b) {Drop b d}: Unit can d, Mutate 'p =
+set_second (p: mut Pair a b) (value: b): Unit can Mutate 'p =
     p.second := value
 
 main () =
@@ -56,7 +59,7 @@ main () =
     set_second (mut p2) "after"
     println p2.second
 
-impl drop_pair {Drop a d} {Drop b d}: Drop (Pair a b) d with
+impl drop_pair: Drop (Pair a b) with
     drop _ = ()
 
 // args: --delete-binary --no-color

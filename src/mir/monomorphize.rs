@@ -11,7 +11,7 @@ use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use super::{
     Callee, Definition, DefinitionId, Expr, GenericBindings, NamedType, Prim, Program, Type, TypeId, TypeKind, UnaryOp,
-    Value, Var, named::TypeTable,
+    Value, Var, drops::DropGlue, named::TypeTable,
 };
 use crate::mir::{
     builder::{DefinitionKey, lookup_definition_id},
@@ -21,8 +21,9 @@ use crate::mir::{
 impl Program {
     /// This needs the whole program at once since an instantiation of a missing definition cannot
     /// be created later.
-    pub(crate) fn monomorphize(self) -> Program {
+    pub(crate) fn monomorphize(mut self) -> Program {
         let shared = Instances::default();
+        let drops = self.add_drop_glue(Type::evidence(Vec::new()));
 
         let signatures: Signatures = self
             .definitions
@@ -40,7 +41,7 @@ impl Program {
         for root in &roots {
             shared.insert((root.id, Arc::new(Vec::new())), root.id);
         }
-        let original = Original { generic, signatures, types: &self.types };
+        let original = Original { generic, signatures, types: &self.types, drops };
 
         let merge = |mut all: Definitions, more: Definitions| {
             all.extend(more);
@@ -58,6 +59,9 @@ impl Program {
         let mut program = Program { definitions, externals: self.externals, types: TypeTable::default() };
         program.map_value_types(|_, typ| instances.instance_type(typ));
         program.types = instances.table;
+        // Most glue is for types nothing drops
+        // TODO: Only add glue for the types which are dropped
+        program.remove_unreachable_definitions();
         program
     }
 }
@@ -131,6 +135,8 @@ struct Original<'a> {
 
     /// The named types of the program, still applied to their arguments
     types: &'a TypeTable,
+
+    drops: DropGlue,
 }
 
 /// Maps each definition and the types it is instantiated with to the id of that instantiation
@@ -207,6 +213,12 @@ impl<'local> Context<'local> {
 
             match &mut expr {
                 Expr::Let { var, value, .. } => {
+                    if let Prim::DropOf(typ) = value {
+                        let Some((glue, generics)) = self.original.drops.resolve(self.original.types, typ) else {
+                            unreachable!("the drop of `{typ}` is still generic in monomorphization")
+                        };
+                        *value = Prim::Instantiate(glue, Arc::new(generics));
+                    }
                     if let Prim::Instantiate(target, bindings) = value {
                         let new_id = self.instance(*target, bindings.clone());
                         // The variable's type was predicted where the definition is used. The

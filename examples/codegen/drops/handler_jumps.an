@@ -3,10 +3,10 @@
 // with what was moved before it.
 type S = x: I32
 
-impl drop_s: Drop S Print with
-    drop s = println "drop ${s.x}"
+impl drop_s: Drop S with
+    drop s = dbg "drop ${s.x}"
 
-take (s: S) = println "take ${s.x}"
+take (s: S) = dbg "take ${s.x}"
 
 effect Abort =
     abort: fn I32 -> Never
@@ -104,24 +104,24 @@ never_completes (s: S): I32 can Print =
         v
 
 main () =
-    println "${moved_before_one (S 1) 0}"
-    println "${moved_before_one (S 2) 1}"
-    println "${moved_before_one (S 3) 2}"
-    println "${body_local 0}"
-    println "${body_local 1}"
-    println "${returns_unit (S 10) 0}"
-    println "${returns_unit (S 11) 1}"
-    println "${nested (S 20) 0}"
-    println "${nested (S 21) 1}"
-    println "${resumes (S 30)}"
-    println "${through_function (S 60) 0}"
-    println "${through_function (S 61) 1}"
-    println "${in_loop (S 70) 1}"
-    println "${in_loop (S 71) 7}"
-    println "${never_completes (S 80)}"
+    dbg "${moved_before_one (S 1) 0}"
+    dbg "${moved_before_one (S 2) 1}"
+    dbg "${moved_before_one (S 3) 2}"
+    dbg "${body_local 0}"
+    dbg "${body_local 1}"
+    dbg "${returns_unit (S 10) 0}"
+    dbg "${returns_unit (S 11) 1}"
+    dbg "${nested (S 20) 0}"
+    dbg "${nested (S 21) 1}"
+    dbg "${resumes (S 30)}"
+    dbg "${through_function (S 60) 0}"
+    dbg "${through_function (S 61) 1}"
+    dbg "${in_loop (S 70) 1}"
+    dbg "${in_loop (S 71) 7}"
+    dbg "${never_completes (S 80)}"
 
 // args: --delete-binary --no-color
-// expected stdout:
+// expected stderr:
 // take 1
 // drop 1
 // 1

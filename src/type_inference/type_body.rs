@@ -17,7 +17,12 @@ use crate::{
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum TypeBody {
-    Product { type_name: Name, fields: Vec<(Name, Type)> },
+    /// `variant` is the only variant of the union this is the body of, if it is one
+    Product {
+        type_name: Name,
+        fields: Vec<(Name, Type)>,
+        variant: Option<NameId>,
+    },
     Sum(Vec<(NameId, Name, Vec<(Name, Type)>)>),
 }
 
@@ -54,7 +59,7 @@ fn type_body_from_item(
     match &type_definition.body {
         cst::TypeDefinitionBody::Struct(_) if type_definition.kind.is_effect() => {
             let type_name = item_context[type_definition.name].clone();
-            TypeBody::Product { type_name, fields: Vec::new() }
+            TypeBody::Product { type_name, fields: Vec::new(), variant: None }
         },
         cst::TypeDefinitionBody::Struct(fields) => {
             // This'd be easier with an explicit type data field
@@ -68,15 +73,15 @@ fn type_body_from_item(
             });
 
             let type_name = item_context[type_definition.name].clone();
-            TypeBody::Product { type_name, fields }
+            TypeBody::Product { type_name, fields, variant: None }
         },
         cst::TypeDefinitionBody::Enum(variants, _) => {
             let mut variants = mapvec(variants, |(name, cst_fields)| {
                 variant_name_and_fields(*name, cst_fields, arguments, result, item_context)
             });
             if variants.len() == 1 {
-                let (_name_id, type_name, fields) = variants.pop().unwrap();
-                TypeBody::Product { type_name, fields }
+                let (name_id, type_name, fields) = variants.pop().unwrap();
+                TypeBody::Product { type_name, fields, variant: Some(name_id) }
             } else {
                 TypeBody::Sum(variants)
             }
@@ -87,7 +92,7 @@ fn type_body_from_item(
         | cst::TypeDefinitionBody::EffectAlias(_)
         | cst::TypeDefinitionBody::Error => {
             let type_name = item_context[type_definition.name].clone();
-            TypeBody::Product { type_name, fields: Vec::new() }
+            TypeBody::Product { type_name, fields: Vec::new(), variant: None }
         },
     }
 }
@@ -119,7 +124,7 @@ impl TopLevelName {
         let result = TypeCheck(self.top_level_item).get(compiler);
         let (_name_id, type_name, fields) =
             variant_name_and_fields(self.local_name_id, cst_fields, arguments, &result, &item_context);
-        TypeBody::Product { type_name, fields }
+        TypeBody::Product { type_name, fields, variant: None }
     }
 
     /// The fields a value of this type or variant has. A union only has the fields

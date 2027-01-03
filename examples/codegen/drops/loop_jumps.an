@@ -2,10 +2,10 @@
 // of the branch, so nothing is dropped there for what another branch moved.
 type R = x: I32
 
-impl drop_r: Drop R Print with
-    drop (r: R) = println "drop ${r.x}"
+impl drop_r: Drop R with
+    drop (r: R) = dbg "drop ${r.x}"
 
-take (r: R) = println "take ${r.x}"
+take (r: R) = dbg "take ${r.x}"
 
 // The drop's `Print` reaches the rows of the `while`, the `for` around it, and the `handle`
 // which `return` is lowered to
@@ -39,12 +39,12 @@ main () =
         if k == 1 then
             take r
             continue
-        println "kept ${r.x}"
-    println (find 2)
-    println "end"
+        dbg "kept ${r.x}"
+    dbg (find 2)
+    dbg "end"
 
 // args: --delete-binary --no-color
-// expected stdout:
+// expected stderr:
 // take 0
 // drop 0
 // take 1

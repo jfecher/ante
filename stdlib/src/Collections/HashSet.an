@@ -1,5 +1,5 @@
 import Std.Hash.type
-import Std.Collections.HashMap.module, type, clone_hashmap, stream_map, drop_hashmap
+import Std.Collections.HashMap.module, type, clone_hashmap, stream_map
 
 to_unit_tuple s = (s, ())
 
@@ -18,13 +18,13 @@ is_empty (set: ref HashSet k): Bool =
 empty () {Hash k h}: HashSet k h = HashSet (HashMap.empty ())
 
 #pub
-of (stream: s) {Stream s k e} {Hash k h} {Eq k e} {Drop k d}: HashSet k h can Panic, e, d =
+of (stream: s) {Stream s k e} {Hash k h} {Eq k e}: HashSet k h can Panic, e =
     map stream to_unit_tuple
         |> HashMap.of
         |> HashSet
 
 #pub
-clear (set: mut HashSet k) {Drop k d}: Unit can d, Mutate 'set =
+clear (set: mut HashSet k): Unit can Mutate 'set =
     HashMap.clear set.inner
 
 #pub
@@ -35,28 +35,28 @@ contains (set: ref HashSet k) (key: ref k) {Eq k e}: Bool can e =
 /// Returns True if the key is newly inserted
 /// Returns False if the key already existed
 #pub
-insert (set: mut HashSet k) (key: k) {Eq k e} {Drop k d}: Bool can Panic, e, d, Mutate 'set =
+insert (set: mut HashSet k) (key: k) {Eq k e}: Bool can Panic, e, Mutate 'set =
     HashMap.insert set.inner key () is None
 
 /// Remove an element from the HashSet
 /// Returns True if the key existed and was removed
 /// Return False if the key was not present in the HashSet
 #pub
-remove (set: mut HashSet k) (key: ref k) {Eq k e} {Drop k d}: Bool can e, d, Mutate 'set =
+remove (set: mut HashSet k) (key: ref k) {Eq k e}: Bool can e, Mutate 'set =
     HashMap.remove set.inner key is Some _
 
 #pub
-extend (set: mut HashSet k) (stream: s) {Stream s k e} {Eq k e} {Drop k d}: Unit can Panic, e, d, Mutate 'set =
+extend (set: mut HashSet k) (stream: s) {Stream s k e} {Eq k e}: Unit can Panic, e, Mutate 'set =
     result = map stream to_unit_tuple
     HashMap.extend set.inner result
 
 #pub
-retain (set: mut HashSet k) (predicate: fn (ref k) [env] -> Bool) {Drop k d} {Drop env d}: Unit can d, Mutate 'set =
+retain (set: mut HashSet k) (predicate: fn (ref k) => Bool): Unit can Mutate 'set =
     HashMap.retain set.inner fn key _ -> predicate key
 
 /// Insert every key of `src` into `dst`.
 #pub
-merge (dst: mut HashSet k h) (src: HashSet k h) {Eq k e} {Drop k d}: Unit can Panic, e, d, Mutate 'dst =
+merge (dst: mut HashSet k h) (src: HashSet k h) {Eq k e}: Unit can Panic, e, Mutate 'dst =
     HashMap.merge dst.inner src.inner
 
 #pub
@@ -89,7 +89,3 @@ impl print_hashset {Display k e}: Display (HashSet k) e with
         write "["
         iter set print_contents
         write "]"
-
-#pub
-impl drop_hashset {Drop k d}: Drop (HashSet k h) d with
-    drop _ = ()

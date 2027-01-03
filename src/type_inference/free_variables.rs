@@ -1,8 +1,9 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, rc::Rc};
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
 use crate::{
+    diagnostics::Location,
     iterator_extensions::mapvec,
     name_resolution::Origin,
     parser::{
@@ -11,9 +12,8 @@ use crate::{
     },
     shared_arc::Shared,
     type_inference::{
-        TypeChecker,
-        fresh_expr::ExtendedTopLevelContext,
-        types::{PrimitiveType, Type},
+        EnvironmentBindingSite, Locateable, TypeChecker,
+        types::{PrimitiveType, Type, TypeVariableId},
     },
 };
 
@@ -29,9 +29,10 @@ impl TypeChecker<'_, '_> {
     /// them all.
     pub(super) fn check_for_closure(
         &mut self, id: ExprId, expected_environment_type: &Type, self_name: Option<NameId>, is_move: bool,
-        pending: &[PendingImplicit],
+        pending: &[PendingImplicit], site: Option<(TypeVariableId, EnvironmentBindingSite)>,
     ) {
         let mut context = self.lambda_free_vars(id, self_name);
+        let moved = if is_move { BTreeSet::new() } else { self.owned_captures(id, &context.free_vars) };
 
         for implicit in pending {
             if context.exprs.contains(&implicit.source) {
@@ -41,30 +42,8 @@ impl TypeChecker<'_, '_> {
             }
         }
 
-        let is_handle_lambda = self.item.handle_lambdas.contains(&id);
-        // Loop conditions and bodies run once per iteration so they can't own anything they move.
-        // We leave their captures as references so that the borrow checker reports any such move as
-        // a move in a loop.
-        let never_owns = is_move || is_handle_lambda || self.is_loop_part(id);
-        let moved = if never_owns || context.free_vars.is_empty() || self.is_impl_method(id) {
-            BTreeSet::new()
-        } else {
-            self.moved_captures(id, &context.free_vars)
-        };
-
-        // The captures the lambda may drop. These are the ones it captures by value and, for a loop
-        // condition or body, the ones a return within it may drop.
-        let by_value = if is_move { &context.free_vars } else { &moved };
-        let loop_return = self.item.loop_return_captures.get(&id).into_iter().flatten();
-        let dropped = by_value.iter().chain(loop_return).copied().collect::<Vec<_>>();
-        self.capture_drop_impls(&mut context, dropped);
-
-        // The body or a branch of a `handle` may need to capture more once it is borrow checked, so
-        // we leave its environment to [Self::bind_handle_environment]
-        if !is_handle_lambda {
-            let env_type = self.environment_type(id, &context.free_vars, is_move, &moved);
-            self.unify_environment(&env_type, expected_environment_type, id);
-        }
+        let env_type = self.environment_type(id, &context.free_vars, is_move, &moved);
+        self.unify_environment(&env_type, expected_environment_type, id, site);
 
         // Only a closure which owns some of its captures can move them. Whether it does is left
         // for the borrow checker to decide.
@@ -86,42 +65,106 @@ impl TypeChecker<'_, '_> {
         }
     }
 
+    /// What the given lambda captures so far, along with which of these it takes by value
+    pub(super) fn closure_captures(&mut self, lambda: ExprId) -> (BTreeSet<NameId>, BTreeSet<NameId>) {
+        let Some(closure) = self.pending_closure(lambda) else {
+            let context = self.current_extended_context();
+            let captures = context.get_closure_environment(lambda).cloned().unwrap_or_default();
+            let by_value = captures.iter().filter(|name| context.captures_by_value(lambda, **name)).copied().collect();
+            return (captures, by_value);
+        };
+        let (self_name, is_move) = (closure.self_name, closure.is_move);
+        let captures = self.lambda_free_vars(lambda, self_name).free_vars;
+        if is_move {
+            return (captures.clone(), captures);
+        }
+        let owned = self.owned_captures(lambda, &captures);
+        (captures, owned)
+    }
+
+    /// The captures a pending non-`move` lambda takes by value so far
+    fn owned_captures(&self, lambda: ExprId, captures: &BTreeSet<NameId>) -> BTreeSet<NameId> {
+        // A closure borrows its captures until the borrow checker decides otherwise
+        let owned = self.pending_closure(lambda).and_then(|closure| closure.owned.as_deref());
+        let mut owned = owned.cloned().unwrap_or_default();
+        owned.extend(captures.iter().filter(|name| self.is_dictionary(**name)));
+        owned
+    }
+
+    /// Decide that the given lambda takes these captures by value
+    pub(super) fn decide_owned_captures(&mut self, lambda: ExprId, owned: BTreeSet<NameId>) {
+        if let Some(closure) = self.pending_closure_mut(lambda) {
+            closure.owned = Some(Rc::new(owned));
+        }
+    }
+
+    /// Leave what the given lambda takes by value undecided again
+    pub(super) fn forget_owned_captures(&mut self, lambda: ExprId) {
+        if let Some(closure) = self.pending_closure_mut(lambda) {
+            closure.owned = None;
+        }
+    }
+
+    /// True if `typ` holds the environment of a closure which hasn't decided what it takes by value
+    pub(super) fn holds_undecided_captures(&self, typ: &Type) -> bool {
+        let undecided = |id: TypeVariableId| {
+            let closure = self.item.pending_environments.get(&id).map(|index| &self.item.pending_closures[*index]);
+            closure.is_some_and(|closure| closure.captures_undecided())
+        };
+        !self.item.pending_environments.is_empty()
+            && typ.has_unbound_type_variables_besides(&self.bindings, &|id| !undecided(id))
+    }
+
+    /// True if `typ` holds the undecided environment of the given lambda
+    pub(super) fn holds_closure(&self, typ: &Type, lambda: ExprId) -> bool {
+        let Some(closure) = self.pending_closure(lambda) else { return false };
+        let Some(environment) = closure.environment_var else { return false };
+        typ.has_unbound_type_variables_besides(&self.bindings, &|id| id != environment)
+    }
+
+    /// True for a lambda which runs in place or reads its captures from an impl's data
+    pub(super) fn never_owns_captures(&self, lambda: ExprId) -> bool {
+        self.item.handle_lambdas.contains(&lambda) || self.is_loop_part(lambda) || self.is_impl_method(lambda)
+    }
+
+    /// True if `name` holds a `Copy` reference, which a closure copies in rather than borrows
+    pub(super) fn is_copied_reference(&mut self, name: NameId) -> bool {
+        let typ = self.name_types[&name].clone();
+        typ.reference_element(&self.bindings).is_some()
+            && !self.current_extended_context().is_mutable_name(name)
+            && self.type_is_copy(&typ, name.locate(self))
+    }
+
+    /// True if `name` holds a dictionary, which a closure copies in rather than borrows
+    pub(super) fn is_dictionary(&self, name: NameId) -> bool {
+        let dictionary = self.name_types[&name].trait_application(&self.bindings, self.compiler).is_some();
+        dictionary && !self.current_extended_context().is_mutable_name(name)
+    }
+
+    /// Whether each by-value capture of the lambda with this undecided environment is `Copy`
+    pub(super) fn pending_closure_is_copy(&mut self, environment: &Type, location: &Location) -> Option<bool> {
+        let closure = self.pending_closure_of(environment)?;
+        let lambda = closure.lambda;
+        // Not known to be until the borrow checker decides what it captures by value
+        if closure.captures_undecided() || !self.item.copy_queries_in_progress.insert(lambda) {
+            return Some(false);
+        }
+        let implicits =
+            self.pending_closure(lambda).map_or_else(Vec::new, |closure| closure.implicits_in_scope.clone());
+        let (_, by_value) = self.closure_captures(lambda);
+        let copy = self.with_implicits_in_scope(implicits, |this| {
+            by_value.iter().all(|name| {
+                let typ = this.name_types[name].clone();
+                this.type_is_copy(&typ, location.clone())
+            })
+        });
+        self.item.copy_queries_in_progress.remove(&lambda);
+        Some(copy)
+    }
+
     /// True if `id` is the condition or body of a desugared loop
     pub(super) fn is_loop_part(&self, id: ExprId) -> bool {
         matches!(self.resolved_expr(id).as_ref(), cst::Expr::Lambda(lambda) if lambda.is_loop_part())
-    }
-
-    /// A return in the given loop condition or body may drop what the function it returns from
-    /// still owns. A loop part only captures by reference, so we have it capture each local of that
-    /// function in scope which may need to be dropped, along with whatever that function captures.
-    /// We have to do this here since drops are only inserted once the loop part is borrow checked,
-    /// after its environment is decided.
-    pub(super) fn capture_for_loop_return(&mut self, loop_part: ExprId) {
-        if self.item.loop_return_captures.contains_key(&loop_part) {
-            return;
-        }
-        let Some(function) = &self.current_function else { return };
-        let (function, self_name) = (function.lambda, function.self_name);
-
-        let mut patterns = Vec::new();
-        patterns_in_scope_at(self.current_extended_context(), function, loop_part, &mut patterns);
-        let mut locals = FreeVars::default();
-        for pattern in patterns {
-            locals.declare_pattern(pattern, self);
-        }
-
-        let captures = self.lambda_free_vars(function, self_name);
-
-        // The resume of a handle branch around the loop part may only be called there
-        let is_resume = |typ: &Type| match self.follow_type(typ) {
-            Type::Function(function) => function.environment.is_resume_env(&self.bindings),
-            _ => false,
-        };
-        let needs_drop = |typ: &Type| !self.is_trivially_copy(typ) && !is_resume(typ);
-        let names = locals.defined_in_fn.into_iter().chain(captures.free_vars);
-        let names = names.filter(|name| self.name_types.get(name).is_none_or(needs_drop));
-        let names = names.collect();
-        self.item.loop_return_captures.insert(loop_part, names);
     }
 
     /// Returns the environment type of the lambda `id` capturing `free_vars`. A `move` closure
@@ -160,29 +203,6 @@ impl TypeChecker<'_, '_> {
         let Some(last) = captures.next() else { return Type::NO_CLOSURE_ENV };
         let pair = Shared::new(Type::UserDefined(Origin::TopLevelDefinition(self.pair_type())));
         captures.fold(last, |rest, capture| Type::Application(pair.clone(), Shared::new(vec![capture, rest])))
-    }
-
-    /// Capture each local `drop` refers to in the lambda `id`, which is the lambda, `handle` body,
-    /// or `handle` branch that `drop` was inserted into
-    pub(super) fn capture_for_drop(&mut self, id: ExprId, drop: ExprId) {
-        let mut used = FreeVars::default();
-        used.find_free_variables(drop, self);
-        let context = self.current_extended_context();
-        let mut free_vars = context.get_closure_environment(id).cloned().unwrap_or_default();
-        // Temporaries read by a drop are bound where the drop runs, inside the lambda
-        free_vars.extend(used.free_vars.into_iter().filter(|name| !context.drops().names_temporary(*name)));
-        self.current_extended_context_mut().insert_closure_environment(id, free_vars);
-    }
-
-    /// Decide the environment of the lambda `id` (or `handle` body or branch) now that everything
-    /// it captures is known
-    pub(super) fn bind_handle_environment(&mut self, id: ExprId) {
-        let context = self.current_extended_context();
-        let free_vars = context.get_closure_environment(id).cloned().unwrap_or_default();
-        let is_move = context.is_move_closure(id);
-        let Some(Type::Function(function)) = self.expr_types.get(&id).cloned() else { return };
-        let env_type = self.environment_type(id, &free_vars, is_move, &BTreeSet::new());
-        self.unify_environment(&env_type, &function.environment, id);
     }
 
     /// True if `typ` is the type of a number literal that hasn't been resolved to a number type yet
@@ -255,9 +275,6 @@ pub(super) struct FreeVars {
     /// The free variables found
     pub(super) free_vars: BTreeSet<NameId>,
 
-    /// The first expression each free variable is used in
-    pub(super) use_sites: FxHashMap<NameId, ExprId>,
-
     // We don't care about different scopes within the function
     pub(super) defined_in_fn: FxHashSet<NameId>,
 
@@ -312,17 +329,25 @@ impl FreeVars {
                 for parameter in lambda.parameters.iter() {
                     self.declare_pattern(parameter.pattern, checker);
                 }
+                // A flag its drops declare is a local of the lambda wherever it is used
+                for drop in checker.item.lambda_drops.get(&expr).into_iter().flatten() {
+                    if let cst::Expr::Definition(definition) = &checker.current_extended_context()[*drop] {
+                        self.declare_pattern(definition.pattern, checker);
+                    }
+                }
                 let closure = usize::from(lambda.kind != cst::LambdaKind::Handle);
                 self.lambda_depth += 1;
                 self.closure_depth += closure;
                 self.find_free_variables(lambda.body, checker);
                 self.lambda_depth -= 1;
                 self.closure_depth -= closure;
-                // A loop condition or body may capture more than it mentions
-                if let Some(captures) = checker.item.loop_return_captures.get(&expr) {
-                    for name in captures {
-                        self.check_name(*name);
+                // A lambda also captures what its drops refer to
+                if let Some(drops) = checker.item.lambda_drops.get(&expr) {
+                    let resume = self.resume.take();
+                    for drop in drops {
+                        self.find_free_variables(*drop, checker);
                     }
+                    self.resume = resume;
                 }
             },
             cst::Expr::If(if_) => {
@@ -413,8 +438,8 @@ impl FreeVars {
             },
             cst::Pattern::TypeAnnotation(pattern, _) => self.declare_pattern(*pattern, checker),
             cst::Pattern::Or(alts) => {
-                // Each alt binds the same names, so we only need to walk the first.
-                if let Some(alt) = alts.first() {
+                // Each alt binds the same names, but has wildcards of its own
+                for alt in alts {
                     self.declare_pattern(*alt, checker);
                 }
             },
@@ -429,10 +454,11 @@ impl FreeVars {
         if self.is_resume(expr, checker) {
             self.resume_values.push(expr);
         }
+        // A temporary a drop reads is bound where the drop runs
         if let Some(Origin::Local(name)) = checker.path_origin(path)
-            && self.check_name(name)
+            && !checker.current_extended_context().drops().names_temporary(name)
         {
-            self.use_sites.entry(name).or_insert(expr);
+            self.check_name(name);
         }
     }
 
@@ -458,44 +484,4 @@ fn make_env_type(free_vars: impl ExactSizeIterator<Item = Type>) -> Type {
         return Type::Primitive(PrimitiveType::NoClosureEnv);
     }
     Type::Tuple(Shared::new(free_vars.collect()))
-}
-
-/// Push each pattern within the expression whose names are in scope at the target. Returns false
-/// without pushing anything if the target isn't within the expression.
-fn patterns_in_scope_at(
-    context: &ExtendedTopLevelContext, expr: ExprId, target: ExprId, patterns: &mut Vec<PatternId>,
-) -> bool {
-    if expr == target {
-        return true;
-    }
-    let start = patterns.len();
-    let found = match &context[expr] {
-        cst::Expr::Sequence(items) => items.iter().any(|item| {
-            let found = patterns_in_scope_at(context, item.expr, target, patterns);
-            if !found && let cst::Expr::Definition(definition) = &context[item.expr] {
-                patterns.push(definition.pattern);
-            }
-            found
-        }),
-        cst::Expr::Lambda(lambda) => {
-            patterns.extend(lambda.parameters.iter().map(|parameter| parameter.pattern));
-            patterns_in_scope_at(context, lambda.body, target, patterns)
-        },
-        cst::Expr::Match(match_) => {
-            patterns_in_scope_at(context, match_.expression, target, patterns)
-                || match_.cases.iter().any(|(pattern, branch)| {
-                    patterns.push(*pattern);
-                    let found = patterns_in_scope_at(context, *branch, target, patterns);
-                    if !found {
-                        patterns.pop();
-                    }
-                    found
-                })
-        },
-        other => other.children().into_iter().any(|child| patterns_in_scope_at(context, child, target, patterns)),
-    };
-    if !found {
-        patterns.truncate(start);
-    }
-    found
 }

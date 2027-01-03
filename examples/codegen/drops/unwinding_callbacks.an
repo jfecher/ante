@@ -1,0 +1,79 @@
+// A collection stays valid when a function it was given unwinds
+import Std.Collections.Vec
+import Std.Collections.HashMap.module, type
+import Std.Collections.SeqMap.module, type
+
+type S = x: I32
+
+impl drop_s: Drop S with
+    drop s = dbg "drop ${s.x}"
+
+impl clone_s: Clone S with
+    clone s = S s.x
+
+main () =
+    // Short vectors are only insertion sorted, longer ones are merged as well
+    dbg "${count_intact 12 60} of 60"
+    dbg "${count_intact 100 900} of 900"
+
+    hash_map_update ()
+    seq_map_update ()
+
+// How many of the first `limits` comparisons can fail without losing or repeating an element
+count_intact (n: I32) (limits: I32): I32 can Panic =
+    var intact = 0
+    for limit in 1 .. limits + 1 do
+        if sort_failing n limit then intact += 1
+    intact
+
+// Fail the `limit`th comparison of a sort, then check that each element is still there once
+sort_failing (n: I32) (limit: I32): Bool can Panic =
+    var v = Vec.of (map (0 .. n) fn i -> (i * 7) % n)
+    var calls = 0
+    handle sort_by v fn (a: ref I32) (b: ref I32) ->
+        calls += 1
+        if calls == limit then fail ()
+        a < b
+    | fail () -> ()
+
+    sort v
+    var sorted = true
+    for i in 0 .. n do
+        if (trust_me do get_unchecked v (Usz i)) != i then sorted := false
+    sorted
+
+// The old value is moved into `update`, which drops it, and the new one takes its place
+hash_map_update (): Unit can Print, Panic =
+    var map: HashMap I32 S = HashMap.empty ()
+    HashMap.insert map 1 (S 10) |> ignore
+    handle HashMap.insert_with map 1 (S 11) fn (old: S) ->
+        dbg "updating ${old.x}"
+        fail ()
+        old
+    | fail () -> dbg "failed"
+    dbg "len ${HashMap.len map}"
+
+seq_map_update (): Unit can Print, Panic =
+    var map: SeqMap I32 S = SeqMap.empty ()
+    map := SeqMap.insert map 1 (S 20)
+    handle
+        updated = SeqMap.insert_with map 1 (S 21) fn (old: S) ->
+            dbg "updating ${old.x}"
+            fail ()
+            old
+        dbg "len ${SeqMap.len updated}"
+    | fail () -> dbg "failed"
+
+// args: --delete-binary --no-color
+// expected stderr:
+// 60 of 60
+// 900 of 900
+// updating 10
+// failed
+// drop 10
+// len 1
+// drop 11
+// updating 20
+// failed
+// drop 20
+// drop 21

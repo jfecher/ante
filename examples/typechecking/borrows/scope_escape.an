@@ -53,7 +53,7 @@ through_call_drop_temporary (): ref Box =
 
 main () = ()
 
-impl drop_box: Drop Box pure with
+impl drop_box: Drop Box with
     drop _ = ()
 
 // args: --check --no-color

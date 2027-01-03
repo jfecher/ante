@@ -1,0 +1,189 @@
+// Whether a `handle` moved a value is only known at runtime, so its owner checks a flag before dropping it
+type S = x: I32
+
+impl drop_s: Drop S with
+    drop s = dbg "drop ${s.x}"
+
+type Pair = a: S, b: S
+
+take (s: S): Unit can Print =
+    dbg "take ${s.x}"
+    Std.Mem.forget s
+
+effect Abort =
+    abort: fn I32 -> Never
+
+effect Ask =
+    ask: fn Unit -> I32
+
+main () =
+    field_moved_before (Pair (S 1) (S 2)) true
+    field_moved_before (Pair (S 3) (S 4)) false
+
+    reassigned_in_branch 5 true
+    reassigned_in_branch 6 false
+
+    reassigned_in_body 7 true
+    reassigned_in_body 8 false
+
+    moved_in_nested_branch (S 9) true true
+    moved_in_nested_branch (S 10) true false
+    moved_in_nested_branch (S 11) false true
+    moved_in_nested_branch (S 12) false false
+
+    reassigned_after_nested 13 true
+    reassigned_after_nested 14 false
+
+    returns_from_loop (S 15) true false
+    returns_from_loop (S 16) false true
+    returns_from_loop (S 17) false false
+
+    returns_from_handle (S 18) true false
+    returns_from_handle (S 19) false true
+    returns_from_handle (S 20) false false
+
+    quietly fn () -> fails_while_suspended (S 21) true
+    quietly fn () -> fails_while_suspended (S 22) false
+
+quietly (f: once fn Unit => Unit can Fail, Print): Unit can Print =
+    handle f ()
+    | fail () -> dbg "failed"
+
+// A field moved before the handle is not dropped with the rest of the pair
+field_moved_before (p: Pair) (fails: Bool): Unit can Print =
+    take p.b
+    handle
+        if fails then fail ()
+        quietly fn () -> take p.a
+    | fail () -> dbg "failed"
+    dbg "end"
+
+// The branch leaves `v` holding a value, which is moved again after the handle
+reassigned_in_branch (n: I32) (aborts: Bool): Unit can Print =
+    var v = S n
+    handle
+        if aborts then abort 0
+    | abort _ ->
+        take v
+        v := S (n + 100)
+    take v
+
+// The body assigns `v` again after moving it
+reassigned_in_body (n: I32) (fails: Bool): Unit can Print =
+    var v = S n
+    handle
+        take v
+        if fails then fail ()
+        v := S (n + 100)
+    | fail () -> dbg "failed"
+    dbg "end"
+
+// The branch of the inner handle may move `s`, which the function owns
+moved_in_nested_branch (s: S) (aborts: Bool) (fails: Bool): Unit can Print =
+    handle
+        handle
+            if aborts then abort 0
+        | abort _ -> take s
+        if fails then fail ()
+    | fail () -> dbg "failed"
+    dbg "end"
+
+// The body of the outer handle assigns `v` after the inner handle may have moved it
+reassigned_after_nested (n: I32) (aborts: Bool): Unit can Print =
+    var v = S n
+    handle
+        handle
+            if aborts then abort 0
+        | abort _ -> take v
+        v := S (n + 100)
+        if aborts then fail ()
+    | fail () -> dbg "failed"
+    dbg "end"
+
+// The closure owns `s` and returns from within a loop which may have moved it
+returns_from_loop (s: S) (fails: Bool) (takes: Bool): Unit can Print =
+    quietly fn () ->
+        for _ in 0 .. 2 do
+            if fails then fail ()
+            if takes then
+                take s
+                return ()
+    dbg "end"
+
+// The closure owns `s` and returns from within a handle which may have moved it
+returns_from_handle (s: S) (fails: Bool) (aborts: Bool): Unit can Print =
+    quietly fn () ->
+        handle
+            if fails then fail ()
+            if aborts then abort 0
+            take s
+            return ()
+        | abort _ -> dbg "aborted"
+    dbg "end"
+
+// The branch fails while the body is suspended before it moves `s`
+fails_while_suspended (s: S) (fails: Bool): Unit can Print, Fail =
+    handle
+        n = ask ()
+        dbg "asked ${n}"
+        take s
+    | ask () ->
+        if fails then fail ()
+        resume 1
+    dbg "end"
+
+// args: --delete-binary --no-color
+// expected stderr:
+// take 2
+// failed
+// end
+// drop 1
+// take 4
+// take 3
+// end
+// take 5
+// take 105
+// take 6
+// take 7
+// failed
+// end
+// take 8
+// end
+// drop 108
+// take 9
+// failed
+// end
+// take 10
+// end
+// failed
+// end
+// drop 11
+// end
+// drop 12
+// take 13
+// failed
+// end
+// drop 113
+// drop 14
+// end
+// drop 114
+// failed
+// drop 15
+// end
+// take 16
+// end
+// drop 17
+// end
+// failed
+// drop 18
+// end
+// aborted
+// drop 19
+// end
+// take 20
+// end
+// failed
+// drop 21
+// asked 1
+// take 22
+// end

@@ -18,6 +18,13 @@ pub(crate) enum Op {
     Value(Value),
 }
 
+impl Op {
+    /// True if a global can hold it, which the address of another global is as well
+    pub(super) fn is_static(&self) -> bool {
+        matches!(self, Op::Const(_) | Op::Value(Value::Definition(_)))
+    }
+}
+
 impl FunctionBuilder<'_> {
     pub(super) fn binary(&mut self, a: Op, b: Op, fold: fn(u64, u64) -> u64, operator: BinaryOp, typ: Type) -> Op {
         match (a, b) {
@@ -150,7 +157,7 @@ pub(super) fn u64_value(op: Op) -> Value {
     }
 }
 
-/// A word of a type info or type info table, whose type is either `usz` or `u64`
+/// A word of a type info or type info table, whose type is `usz`, `u64`, or a pointer
 pub(super) fn word_value(word: Op, typ: &Type) -> Value {
     if *typ == Type::USZ { usz_value(word) } else { u64_value(word) }
 }

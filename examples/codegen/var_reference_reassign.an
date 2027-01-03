@@ -36,7 +36,7 @@ main () =
     println a
     println b
 
-impl drop_thing: Drop Thing pure with
+impl drop_thing: Drop Thing with
     drop _ = ()
 
 // args: --delete-binary --no-color

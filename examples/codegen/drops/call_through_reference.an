@@ -5,7 +5,7 @@ import Std.Collections.Vec
 apply_twice (f: ref (fn I32 [env] -> I32 can e)) (x: I32): I32 can e =
     f (f x)
 
-run (f: fn I32 [env] -> I32) {Drop env pure}: I32 =
+run (f: fn I32 [env] -> I32): I32 =
     var total = 0
     var i = 0
     while i < 3 do

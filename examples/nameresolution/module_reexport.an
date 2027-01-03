@@ -1,6 +1,5 @@
 // A module named in an export list is re-exported
 import Local.Examples.Nameresolution.ReexportModule.HashSet
-import Std.Collections.HashSet.drop_hashset
 
 export NotImported
 
@@ -11,8 +10,8 @@ main () =
 // args: --check --no-color examples/nameresolution/ReexportModule.an
 // expected exit status: 1
 // expected stderr:
-// examples/nameresolution/module_reexport.an:5:8
-// 5 | export NotImported	// error: `NotImported` is not defined
+// examples/nameresolution/module_reexport.an:4:8
+// 4 | export NotImported	// error: `NotImported` is not defined
 //   |        ^^^^^^^^^^^
 // 
 // Found 1 error and 0 warnings

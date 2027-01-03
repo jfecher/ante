@@ -1,0 +1,40 @@
+// A closure takes a capture by value only if its body moves it
+main () =
+    // Calling a `once fn` moves it, so `relay` owns `consume` and is a `once fn` as well
+    first = R 1
+    consume = fn () -> take first
+    relay = fn () -> consume ()
+    relay ()
+
+    // A closure which only borrows is `Copy`. It can be used again after being given away.
+    second = R 2
+    shows = fn () -> show second
+    call_once shows
+    shows ()
+
+    // Moving a capture in only one branch still takes it by value
+    third = R 3
+    maybe_take = fn (really: Bool) -> if really then take third
+    maybe_take false
+    dbg "end"
+
+type R = x: I32
+
+impl drop_r: Drop R with
+    drop (r: R) = dbg "drop ${r.x}"
+
+show (r: ref R) = dbg "show ${r.x}"
+
+take (r: R) = dbg "take ${r.x}"
+
+call_once (f: once fn Unit => Unit can e): Unit can e = f ()
+
+// args: --delete-binary --no-color
+// expected stderr:
+// take 1
+// drop 1
+// show 2
+// show 2
+// drop 3
+// end
+// drop 2

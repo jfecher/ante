@@ -1,9 +1,8 @@
 type Tag = id: I64
 
-impl drop_tag: Drop Tag Print with
+impl drop_tag: Drop Tag with
     drop (t: Tag) =
-        print "drop "
-        println t.id
+        dbg "drop ${t.id}"
 
 effect Yield =
     once yield: fn Unit -> Unit
@@ -23,24 +22,24 @@ finish (kept: Kept k): Unit can Print =
 // The body completes, and drops what it owns at its end
 completes (): Unit can Print =
     t = Tag 1
-    move handle println "using ${t.id}"
+    move handle dbg "using ${t.id}"
     | yield () -> resume ()
-    println "after completes"
+    dbg "after completes"
 
 // The resume is dropped without being called, which unwinds the body
 abandoned (): Unit can Print =
     t = Tag 2
     kept = move handle
             yield ()
-            println "never ${t.id}"
+            dbg "never ${t.id}"
             Kept.Nothing
         | yield () -> Kept.Later resume
     match kept
     | Later k ->
-        println "dropping resume"
+        dbg "dropping resume"
         drop k
     | Nothing -> ()
-    println "after abandoned"
+    dbg "after abandoned"
 
 // The resume outlives the scope of the tag, which it owns until it finishes
 escapes (): Unit can Print =
@@ -48,11 +47,11 @@ escapes (): Unit can Print =
         t = Tag 3
         move handle
             yield ()
-            println "resumed ${t.id}"
+            dbg "resumed ${t.id}"
             Kept.Nothing
         | yield () -> Kept.Later resume
     else Kept.Nothing
-    println "escaped"
+    dbg "escaped"
     finish kept
 
 // A branch which never resumes unwinds the body
@@ -60,17 +59,20 @@ stops (): Unit can Print =
     t = Tag 4
     move handle
         stop ()
-        println "never ${t.id}"
-    | stop () -> println "stopped"
-    println "after stops"
+        dbg "never ${t.id}"
+    | stop () -> dbg "stopped"
+    dbg "after stops"
 
 // The body moves what it owns, so it doesn't drop it again
 moves (): Unit can Print =
     t = Tag 5
     move handle
         drop t
-        println "moved"
+        dbg "moved"
     | yield () -> resume ()
+
+impl drop_kept: Drop (Kept k) with
+    drop _ = ()
 
 main () =
     completes ()
@@ -80,7 +82,7 @@ main () =
     moves ()
 
 // args: --delete-binary --no-color
-// expected stdout:
+// expected stderr:
 // using 1
 // drop 1
 // after completes
@@ -95,19 +97,17 @@ main () =
 // after stops
 // drop 5
 // moved
-
-// expected stderr:
-// examples/codegen/effects/move_handle.an:27:7
-// 26 |     move handle println "using ${t.id}"
+// examples/codegen/effects/move_handle.an:26:7
+// 25 |     move handle dbg "using ${t.id}"
 //    |     // warning: This handles Yield but the handled expression never performs it
-// 27 |     | yield () -> resume ()
+// 26 |     | yield () -> resume ()
 //    |       ^^^^^
-// 28 |     println "after completes"
+// 27 |     dbg "after completes"
 // 
-// examples/codegen/effects/move_handle.an:73:7
-// 72 |         println "moved"
+// examples/codegen/effects/move_handle.an:72:7
+// 71 |         dbg "moved"
 //    |     // warning: This handles Yield but the handled expression never performs it
-// 73 |     | yield () -> resume ()
+// 72 |     | yield () -> resume ()
 //    |       ^^^^^
 // 
 // Compiled with 2 warnings

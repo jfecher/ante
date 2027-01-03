@@ -156,6 +156,7 @@ fn rewrite_value_type(typ: &Type) -> Type {
         // A plain function's environment, which can still appear as a value in code that is
         // generic over environments
         TypeKind::Primitive(PrimitiveType::NoClosureEnv) => Type::UNIT,
+        TypeKind::Primitive(PrimitiveType::ResumeEnv) => Type::POINTER,
         // A named type's body is rewritten on its own
         TypeKind::Primitive(_) | TypeKind::Generic(_) | TypeKind::U32(_) | TypeKind::Named(_) => *typ,
         TypeKind::Evidence(_) => unreachable!("evidence is lowered before closures"),

@@ -1,50 +1,64 @@
 // A value which is never bound to a name is dropped at the end of the statement it is in
 type Tag = id: U32
 
-impl drop_tag: Drop Tag Print with
+impl drop_tag: Drop Tag with
     drop tag =
-        print "drop "
-        println tag.id
+        dbg "drop ${tag.id}"
 
 type Two = first: Tag, second: Tag
 
-impl drop_two: Drop Two Print with
+impl drop_two: Drop Two with
     drop _ = ()
+
+type Outer = inner: Two, last: Tag
 
 make (id: U32): Tag = Tag id
 
 show (tag: ref Tag): Unit can Print =
-    print "show "
-    println tag.id
+    dbg "show ${tag.id}"
 
 keep (tag: Tag): Unit can Print =
-    print "keep "
-    println tag.id
+    dbg "keep ${tag.id}"
+
+forget_first (tag: Tag) (n: U32): U32 =
+    Std.Mem.forget tag
+    n
+
+// `make 7` was already evaluated for a call which is never made
+returns_in_argument (): U32 =
+    forget_first (make 7) (return 8)
 
 main () =
     // A statement whose value is unused
     make 1
-    println "after statement"
+    dbg "after statement"
 
     // The operand of a reference, here one made to pass an argument by reference
     show (make 2)
-    println "after reference"
+    dbg "after reference"
 
     // A value only part of which is used
     keep (Two (make 3) (make 4)).first
-    println "after field"
+    dbg "after field"
+
+    // A value read through more than one of its fields
+    dbg (Outer (Two (make 9) (make 10)) (make 11)).inner.second.id
+    dbg "after fields"
 
     // A value matched on without binding any of it
-    if (Some (make 5) : Maybe Tag) is Some _ then println "some"
-    println "after match"
+    if (Some (make 5) : Maybe Tag) is Some _ then dbg "some"
+    dbg "after match"
 
     // A temporary a definition borrows lives as long as the definition's name
     borrowed = ref make 6
     show borrowed
-    println "end"
+
+    // An argument evaluated before a later one returns
+    dbg (returns_in_argument ())
+    dbg "end"
 
 // args: --delete-binary --no-color
-// expected stdout:
+// expected stderr:
 // drop 1
 // after statement
 // show 2
@@ -54,22 +68,26 @@ main () =
 // drop 3
 // drop 4
 // after field
+// 10
+// drop 9
+// drop 10
+// drop 11
+// after fields
 // some
 // drop 5
 // after match
 // show 6
+// drop 7
+// 8
 // end
 // drop 6
-
-
-// expected stderr:
-// examples/codegen/drops/temporaries.an:26:5
-// 25 |     // A statement whose value is unused
+// examples/codegen/drops/temporaries.an:33:5
+// 32 |     // A statement whose value is unused
 //    |     // warning: Unused result of type Tag
 //    |     // note: Bind the result to `_` to silence this warning
-// 26 |     make 1
+// 33 |     make 1
 //    |     ^^^^^^
-// 27 |     println "after statement"
+// 34 |     dbg "after statement"
 // 
 // Compiled with 1 warning
 

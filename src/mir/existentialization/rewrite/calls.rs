@@ -1,5 +1,5 @@
-//! Rewriting calls and function values. A call resolves to one of three callees:
-//! a definition called with the direct calling convention, a C function, or a function value.
+//! Rewriting calls and function values. A call resolves to one of four callees: a definition
+//! called with the direct calling convention, a C function, the drop of a type, or a function value.
 
 use crate::mir::TypeKind;
 use crate::{
@@ -25,6 +25,12 @@ impl Rewriter<'_> {
                 self.builder.call_direct(callee, &bindings, args, result_type, destination)
             },
             Target::Extern => self.call_extern(function, arguments, result_type),
+            Target::Drop(dropped) => {
+                let drop = Arg::Address(self.builder.drop_value(&dropped));
+                let function_type = self.old_type(function);
+                let args = mapvec(arguments, |argument| self.arg(argument));
+                self.builder.call_value(drop, &function_type, args, result_type, destination)
+            },
             Target::Value => {
                 if let Some(result) = self.call_known_closure(function, arguments, result_type, destination) {
                     return result;

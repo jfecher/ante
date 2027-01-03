@@ -17,10 +17,6 @@ of (value: t): Atomic t =
     Atomic value
 
 #pub
-impl drop_atomic {Drop t e}: Drop (Atomic t) e with
-    drop _ = ()
-
-#pub
 load (a: ref Atomic t): t =
     atomic_ptr_load a.value
 

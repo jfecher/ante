@@ -18,9 +18,7 @@ empty_minheap: fn {_} -> MinHeap _ _ = empty_maxheap
 
 #pub
 maxheap_with_capacity (capacity: Usz) {cmp: Cmp t c}: MaxHeap t c can Panic =
-    var data = Vec.empty ()
-    Vec.reserve data capacity
-    MaxHeap cmp data
+    MaxHeap cmp (Vec.with_capacity capacity)
 
 #pub
 minheap_with_capacity: fn _ {_} -> MinHeap _ _ = maxheap_with_capacity
@@ -107,7 +105,7 @@ peek (heap: ref MaxHeap t): ref! t can Fail =
 
 /// Remove and drop every element
 #pub
-clear (heap: mut MaxHeap t) {Drop t e}: Unit can e, Mutate 'heap =
+clear (heap: mut MaxHeap t): Unit can Mutate 'heap =
     Vec.clear heap.data
 
 /// The heap's elements in an unspecified order. Does not allocate.
@@ -143,7 +141,3 @@ impl stream_ref_heap: Stream (ref 'h MaxHeap a) (ref 'h.data! a) pure with
 #pub
 impl clone_heap {Clone t}: Clone (MaxHeap t) with
     clone heap = MaxHeap heap.cmp (clone heap.data)
-
-#pub
-impl drop_heap {Drop t e}: Drop (MaxHeap t) e with
-    drop _ = ()

@@ -5,34 +5,32 @@ import Std.Mem.forget
 // instead, without running its own `drop`.
 type Tag = id: U32
 
-impl drop_tag: Drop Tag Print with
+impl drop_tag: Drop Tag with
     drop tag =
-        print "drop "
-        println tag.id
+        dbg "drop ${tag.id}"
 
 type Two = first: Tag, second: Tag
 
-impl drop_two: Drop Two Print with
-    drop _ = println "drop two"
+impl drop_two: Drop Two with
+    drop _ = dbg "drop two"
 
 type Shape =
     | Dot
     | Line Tag Tag
 
-impl drop_shape: Drop Shape Print with
-    drop _ = println "drop shape"
+impl drop_shape: Drop Shape with
+    drop _ = dbg "drop shape"
 
 // This impl takes care of one field itself
 type Kept = kept: Tag, dropped: Tag
 
-impl drop_kept: Drop Kept Print with
+impl drop_kept: Drop Kept with
     drop value =
-        println "drop kept"
+        dbg "drop kept"
         forget value.kept
 
 keep (tag: Tag): Unit can Print =
-    print "keep "
-    println tag.id
+    dbg "keep ${tag.id}"
 
 main () =
     _whole = Two (Tag 1) (Tag 2)
@@ -44,10 +42,10 @@ main () =
     _pair = (Tag 7, Tag 8)
     _maybe = Maybe.Some (Tag 9)
     _kept = Kept (Tag 10) (Tag 11)
-    println "end"
+    dbg "end"
 
 // args: --delete-binary --no-color
-// expected stdout:
+// expected stderr:
 // keep 3
 // drop 3
 // end

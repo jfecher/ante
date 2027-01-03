@@ -36,6 +36,8 @@ pub fn visible_definitions_impl(context: &VisibleDefinitions, db: &DbHandle) -> 
     // included in ExportedDefinitions' errors
     let ast = Parse(context.0).get(db);
 
+    // Each item imported from a module which re-exports it
+    let mut reexported = std::collections::BTreeSet::new();
     for import in &ast.cst.imports {
         // Ignore errors from imported files. We want to only collect errors
         // from this file. Otherwise we'll duplicate errors.
@@ -86,7 +88,12 @@ pub fn visible_definitions_impl(context: &VisibleDefinitions, db: &DbHandle) -> 
                 let second_location = name_location.clone();
                 db.accumulate(Diagnostic::ImportedNameAlreadyInScope { name, first_location, second_location });
             }
+            // An impl may be re-exported by other modules than its own
+            let reexport = exported_id.top_level_item.source_file != import_file_id;
             if let Some(existing) = visible.definitions.get(exported_name) {
+                if by_name.is_none() && existing == exported_id && (reexport || reexported.contains(existing)) {
+                    continue;
+                }
                 // This reports the location the item was defined in, not the location it was imported at.
                 // I could improve this but instead I'll leave it as an exercise for the reader!
                 let first_location = existing.location(db);
@@ -94,6 +101,9 @@ pub fn visible_definitions_impl(context: &VisibleDefinitions, db: &DbHandle) -> 
                 let name = exported_name.clone();
                 db.accumulate(Diagnostic::ImportedNameAlreadyInScope { name, first_location, second_location });
             } else {
+                if reexport {
+                    reexported.insert(*exported_id);
+                }
                 visible.definitions.insert(exported_name.clone(), *exported_id);
             }
         }

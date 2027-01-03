@@ -411,7 +411,7 @@ impl Builder<'_> {
         // C requires a file-scope initializer to be a constant expression. A global that reads
         // another global's value is not constant, so emit it zero-initialized and assign its real
         // value at startup (see `build_c_file`) instead.
-        if constant::is_c_constant(&value, program) {
+        if constant::is_c_constant(&value, program, self.ptr_size) {
             self.write_declarator(&definition.typ, &|this| this.write_mangled_name(&definition.name, definition.id));
             self.write(" = ");
             self.write_constant(&value, definition.id, &mut aux_index, program);
@@ -435,7 +435,7 @@ impl Builder<'_> {
         let statement = std::mem::take(&mut self.current_item);
 
         let mut deps = Vec::new();
-        constant::referenced_globals(&value, program, &mut deps);
+        constant::referenced_globals(&value, program, self.ptr_size, &mut deps);
         self.file.add_global_initializer(cfile::GlobalInitializer { id: definition.id, deps, statement });
     }
 
@@ -463,7 +463,10 @@ impl Builder<'_> {
             ConstantValue::Char(c) => self.write_constant_value(&Value::Char(*c), program),
             ConstantValue::Int(int) => self.write_integer_constant(*int),
             ConstantValue::Float(float) => self.write_float_constant(*float),
-            ConstantValue::Definition(id) => self.write_constant_value(&Value::Definition(*id), program),
+            ConstantValue::Definition(id) => match constant::shared_address(program, *id, self.ptr_size) {
+                Some(address) => self.write_constant(&address, global_id, aux_index, program),
+                None => self.write_constant_value(&Value::Definition(*id), program),
+            },
             ConstantValue::Tuple { fields, .. } => self.write_brace_list(fields, global_id, aux_index, program),
             ConstantValue::Array { elements, .. } => {
                 self.write("{");
@@ -732,7 +735,9 @@ impl Builder<'_> {
                 PrimitiveType::Char => "char",
                 PrimitiveType::Int(kind) => int_kind_c_name(*kind),
                 PrimitiveType::Float(kind) => float_kind_c_name(*kind),
-                PrimitiveType::NoClosureEnv => unreachable!("NoClosureEnv found in C codegen"),
+                PrimitiveType::NoClosureEnv | PrimitiveType::ResumeEnv => {
+                    unreachable!("`{primitive}` found in C codegen")
+                },
             },
             TypeKind::Tuple(elements) => return self.write_cached_tuple_type(*typ, elements),
             TypeKind::U32(n) => {

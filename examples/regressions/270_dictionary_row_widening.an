@@ -27,7 +27,7 @@ main () =
         println "tick"
         resume ()
 
-impl drop_counter: Drop Counter pure with
+impl drop_counter: Drop Counter with
     drop _ = ()
 
 // args: --delete-binary --no-color

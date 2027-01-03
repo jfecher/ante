@@ -3,8 +3,8 @@
 // the same unwind path.
 type Loud = name: String
 
-impl drop_loud: Drop Loud Print with
-    drop loud = println "drop ${loud.name}"
+impl drop_loud: Drop Loud with
+    drop loud = dbg "drop ${loud.name}"
 
 impl eq_loud: Eq Loud pure with
     (==) a b = a.name == b.name
@@ -18,17 +18,17 @@ apply (f: once fn Unit [env] -> a can e): a can e = f ()
 same (key: ref k) {Eq k e}: Bool can e = key == key
 
 // `make` unwinds while `key` is in flight within the closure
-put (key: k) (make: once fn Unit [env] -> v can m) {Eq k e} {Drop k d} {Drop env d}: Unit can e, d, m =
+put (key: k) (make: once fn Unit [env] -> v can m) {Eq k e}: Unit can e, m =
     if same key then
         apply do Std.Mem.forget (Entry key (make ()))
 
 main () =
     handle put (Loud "a") (do stop ())
-    | stop () -> println "stopped"
-    println "done"
+    | stop () -> dbg "stopped"
+    dbg "done"
 
 // args: --delete-binary --no-color
-// expected stdout:
+// expected stderr:
 // stopped
 // drop a
 // done

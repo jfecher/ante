@@ -1,0 +1,53 @@
+import Std.Mem.forget
+
+// A function drops what it owns when a call in it unwinds, so these are all fine
+type Resource = id: I32
+
+close: fn Resource -> Unit = extern "close"
+
+held_across_fail (resource: Resource): Unit can Fail =
+    fail ()
+    close resource
+
+type Loud = id: I32
+
+impl drop_loud: Drop Loud with
+    drop loud = dbg "drop ${loud.id}"
+
+droppable (loud: Loud): Unit can Fail =
+    fail ()
+    forget loud
+
+generic (value: t): t can Fail =
+    fail ()
+    value
+
+called_later (f: once fn Unit => Unit can e): Unit can Fail, e =
+    fail ()
+    f ()
+
+named_environment (f: once fn Unit [env] -> Unit can e): Unit can Fail, e =
+    fail ()
+    f ()
+
+// Nothing is owned by the time `fail` is called
+moved_first (resource: Resource): Unit can Fail =
+    close resource
+    fail ()
+
+// A loop which performs no effects can't unwind
+held_across_loop (resource: Resource): I32 =
+    var sum = 0
+    for i in 0 .. 3 do
+        sum += i
+    close resource
+    sum
+
+// Neither can a call which only mutates
+held_across_mutation (resource: Resource) (count: mut I32): Unit can Mutate 'count =
+    count += 1
+    close resource
+
+main () = ()
+
+// args: --check --no-color

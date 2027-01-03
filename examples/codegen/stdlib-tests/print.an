@@ -2,7 +2,7 @@ import Std.Collections.Vec
 
 type Point = x: I32, y: I32
 
-impl drop_point: Drop Point pure with
+impl drop_point: Drop Point with
     drop _ = ()
 
 impl print_point: Display Point pure with

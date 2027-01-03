@@ -1,4 +1,4 @@
-import Std.Collections.HashMap.module, type, drop_hashmap
+import Std.Collections.HashMap.module, type
 
 // A second way to hash U8 keys
 impl hash_u8_alt: Hash U8 with

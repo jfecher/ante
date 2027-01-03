@@ -1,7 +1,7 @@
 use inc_complete::DbGet;
 
 use crate::{
-    incremental::{GetItem, GetItemRaw, GetTypeBody, TypeCheck},
+    incremental::{DropImpl, GetItem, GetItemRaw, GetTypeBody, TypeCheck},
     iterator_extensions::mapvec,
     mir::{
         BinaryOp, Prim, UnaryOp, Value,
@@ -18,7 +18,7 @@ use crate::{
 
 impl<'local, Db> Context<'local, Db>
 where
-    Db: DbGet<TypeCheck> + DbGet<GetItem> + DbGet<GetItemRaw> + DbGet<GetTypeBody>,
+    Db: DbGet<TypeCheck> + DbGet<GetItem> + DbGet<GetItemRaw> + DbGet<GetTypeBody> + DbGet<DropImpl>,
 {
     pub(super) fn try_lower_intrinsic(&mut self, call: &cst::Call, call_id: ExprId) -> Option<Value> {
         // Function must be the `intrinsic` defined only within the stdlib

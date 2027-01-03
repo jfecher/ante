@@ -21,7 +21,7 @@ field_of_var () =
 
 main () = ()
 
-impl drop_p: Drop (P 'a) pure with
+impl drop_p: Drop (P 'a) with
     drop _ = ()
 
 // args: --check --no-color

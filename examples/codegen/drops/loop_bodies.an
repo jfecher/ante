@@ -1,9 +1,8 @@
 type R = x: I32
 
-impl drop_r: Drop R Print with
+impl drop_r: Drop R with
     drop r =
-        print "drop "
-        println r.x
+        dbg "drop ${r.x}"
 
 effect Log =
     log: fn I32 -> Unit
@@ -28,7 +27,7 @@ jumps_in_handle (): Unit can Print =
         | log x ->
             if x == 3 then break
             resume ()
-        println i
+        dbg i
     for j in 0 .. 3 do
         _d = R (40 + j)
         handle
@@ -43,7 +42,7 @@ named_jumps (): Unit can Print =
         _f = R (60 + j)
         if j == 0 then Std.Stream.(continue) ()
         if j == 2 then (break) ()
-        println j
+        dbg j
 
 // `+=` resolves its implicits late, which discharges the loop body's row a second time. The row
 // must still be open for the drop's `Print` afterward, even though neither the body nor the
@@ -64,7 +63,7 @@ main () =
     delayed_effects ()
 
 // args: --delete-binary --no-color
-// expected stdout:
+// expected stderr:
 // drop 10
 // drop 11
 // drop 21

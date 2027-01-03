@@ -29,7 +29,6 @@ ex2c (a: v) b {Copy v} =
     ex2a a b
 
 // args: -e ast-t --no-color
-// expected exit status: 1
 // expected stdout:
 // (ex1a: fn t _ -> U32 is pure) (a: t) (b: _) =
 //     (_: U32) = (ex1b: fn t _ -> U32 is pure) (a: t) (b: _)
@@ -45,28 +44,14 @@ ex2c (a: v) b {Copy v} =
 // type T2 a ($impl = _) =
 //     trait2: fn a -> Unit
 // 
-// (ex2a: fn t _ {Copy t} -> Unit is pure) (a: t) (b: _) {Copy t} =
-//     (ex2b: fn t _ {Copy t} -> Unit is pure) (a: t) (b: _) {(_: Copy t)}
-//     (error).trait1 (a: t)
+// (ex2a: fn t _ {Copy t} {T1 t} {T2 t} -> Unit is pure) (a: t) (b: _) {Copy t} {implicit7: T1 t} {implicit9: T2 t} =
+//     (ex2b: fn t _ {Copy t} {T2 t} {T1 t} -> Unit is pure) (a: t) (b: _) {(_: Copy t)} {(implicit9: T2 t)} {(implicit7: T1 t)}
+//     (implicit7: T1 t).trait1 (a: t)
 // 
-// (ex2b: fn u _ {Copy u} -> Unit is pure) (a: u) (b: _) {Copy u} =
-//     (ex2c: fn u _ {Copy u} -> Unit is pure) (a: u) (b: _) {(_: Copy u)}
-//     (error).trait2 (a: u)
+// (ex2b: fn u _ {Copy u} {T2 u} {T1 u} -> Unit is pure) (a: u) (b: _) {Copy u} {implicit7: T2 u} {implicit9: T1 u} =
+//     (ex2c: fn u _ {Copy u} {T1 u} {T2 u} -> Unit is pure) (a: u) (b: _) {(_: Copy u)} {(implicit9: T1 u)} {(implicit7: T2 u)}
+//     (implicit7: T2 u).trait2 (a: u)
 // 
-// (ex2c: fn v _ {Copy v} -> Unit is pure) (a: v) (b: _) {Copy v} =
-//     (ex2a: fn v _ {Copy v} -> Unit is pure) (a: v) (b: _) {(_: Copy v)}
-
-
-// expected stderr:
-// examples/typechecking/mutual_recursion_rigid.an:22:5
-// 21 |     ex2b a b
-// 22 |     T1.trait1 a	// error: No implicit found for type T1 t required by trait1
-//    |     ^^^^^^^^^
-// 
-// examples/typechecking/mutual_recursion_rigid.an:26:5
-// 25 |     ex2c a b
-// 26 |     T2.trait2 a	// error: No implicit found for type T2 u required by trait2
-//    |     ^^^^^^^^^
-// 
-// Found 2 errors and 0 warnings
+// (ex2c: fn v _ {Copy v} {T1 v} {T2 v} -> Unit is pure) (a: v) (b: _) {Copy v} {implicit5: T1 v} {implicit7: T2 v} =
+//     (ex2a: fn v _ {Copy v} {T1 v} {T2 v} -> Unit is pure) (a: v) (b: _) {(_: Copy v)} {(implicit5: T1 v)} {(implicit7: T2 v)}
 

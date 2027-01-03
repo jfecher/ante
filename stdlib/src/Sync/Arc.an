@@ -30,7 +30,7 @@ impl clone_arc: Clone (Arc t) with
         deref a
 
 #pub
-impl drop_arc {Drop t e}: Drop (Arc t) e with
+impl drop_arc: Drop (Arc t) with
     drop (a: Arc t) = trust_me do
         inner = ptr_to_ref a.ptr
         previous = fetch_sub_acq_rel inner.count 1

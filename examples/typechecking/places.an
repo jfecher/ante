@@ -14,7 +14,7 @@ main () =
     _z = if true then ref a else ref b
     _w = ref (foo ())
 
-impl drop_pair: Drop Pair pure with
+impl drop_pair: Drop Pair with
     drop _ = ()
 
 // args: -e ast-t --no-color
@@ -35,6 +35,6 @@ impl drop_pair: Drop Pair pure with
 //     (_z: ref '(a, b) I32) = if true then ref (a: I32) else ref (b: I32)
 //     (_w: ref '_29 I32) = ref (foo: fn Unit -> I32 is pure) ()
 // 
-// implicit (drop_pair: Drop Pair pure drop_pair) = Drop Pair pure with
+// implicit (drop_pair: Drop Pair drop_pair) = Drop Pair with
 //     (drop: fn Pair -> Unit is pure) = fn (_: Pair) -> ()
 

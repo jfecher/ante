@@ -11,14 +11,31 @@ use crate::{
     parser::{cst::Name, ids::TopLevelName},
 };
 
-use super::types::{Generic, PrimitiveType, Type, TypeId, TypeKind, next_type_id};
+use super::types::{DefinitionId, Generic, GenericBindings, PrimitiveType, Type, TypeId, TypeKind, next_type_id};
+
+/// The method of a `Drop` impl, and its generics in terms of those of the type it is for
+pub(crate) type DropMethod = (DefinitionId, Arc<GenericBindings>);
+
+/// How a value of a named type is dropped
+#[derive(Clone, Default)]
+pub(crate) enum NamedDrop {
+    /// It owns nothing, as with a dictionary
+    #[default]
+    Nothing,
+    Fields,
+    Method(DropMethod),
+}
 
 /// One named type. Its body is a tuple written in terms of its own generics `'0..generic_count`.
+#[derive(Clone)]
 pub(crate) struct NamedDefinition {
     pub(crate) name: Name,
     pub(crate) generic_count: u32,
     /// The impl whose data this is, so the methods beside it are that impl's, given the same generics
     pub(crate) producer: Option<TopLevelName>,
+
+    /// Set once, since a copy of a type learns its own after it is declared
+    drop: OnceLock<NamedDrop>,
 
     /// The source name of each field of a struct, for readable output. Known once the body is.
     field_names: OnceLock<Option<Arc<[Name]>>>,
@@ -29,8 +46,11 @@ pub(crate) struct NamedDefinition {
 impl NamedDefinition {
     /// This definition with another body and field names
     fn with_body(&self, body: Type, field_names: OnceLock<Option<Arc<[Name]>>>) -> Self {
-        let (name, generic_count, producer) = (self.name.clone(), self.generic_count, self.producer);
-        NamedDefinition { name, generic_count, producer, field_names, body: OnceLock::from(body) }
+        NamedDefinition { field_names, body: OnceLock::from(body), ..self.clone() }
+    }
+
+    pub(crate) fn drop_kind(&self) -> NamedDrop {
+        self.drop.get().cloned().unwrap_or_default()
     }
 
     pub(crate) fn field_names(&self) -> Option<Arc<[Name]>> {
@@ -52,6 +72,12 @@ pub(crate) struct TypeTable {
 
     /// Whether each named type looked at so far is zero-sized
     zero_sized: DashMap<Type, bool, FxBuildHasher>,
+
+    /// The method dropping an `Array n t`, with generics in terms of `n` and `t`
+    array_drop: OnceLock<DropMethod>,
+
+    /// The function dropping the environment of a resume
+    resume_drop: OnceLock<DefinitionId>,
 }
 
 impl TypeTable {
@@ -62,9 +88,50 @@ impl TypeTable {
     pub(crate) fn declare_with_producer(
         &self, id: TypeId, name: Name, generic_count: u32, producer: Option<TopLevelName>,
     ) {
-        let definition =
-            NamedDefinition { name, generic_count, producer, field_names: OnceLock::new(), body: OnceLock::new() };
+        let (drop, field_names, body) = (OnceLock::new(), OnceLock::new(), OnceLock::new());
+        let definition = NamedDefinition { name, generic_count, producer, drop, field_names, body };
         self.definitions.insert(id, Arc::new(definition));
+    }
+
+    pub(crate) fn set_drop(&self, id: TypeId, drop: NamedDrop) {
+        let set = self.definition(id).drop.set(drop);
+        assert!(set.is_ok(), "how {id:?} is dropped is set twice");
+    }
+
+    /// Changes how a type is dropped, once a pass has changed what its drop refers to
+    pub(crate) fn replace_drop(&mut self, id: TypeId, drop: NamedDrop) {
+        let definition = NamedDefinition { drop: OnceLock::from(drop), ..NamedDefinition::clone(&self.definition(id)) };
+        self.definitions.insert(id, Arc::new(definition));
+    }
+
+    pub(crate) fn replace_array_drop(&mut self, method: DropMethod) {
+        self.array_drop = OnceLock::from(method);
+    }
+
+    pub(crate) fn array_drop(&self) -> Option<DropMethod> {
+        self.array_drop.get().cloned()
+    }
+
+    pub(crate) fn set_array_drop(&self, method: DropMethod) {
+        self.array_drop.get_or_init(|| method);
+    }
+
+    pub(crate) fn resume_drop(&self) -> Option<DefinitionId> {
+        self.resume_drop.get().copied()
+    }
+
+    pub(crate) fn set_resume_drop(&self, id: DefinitionId) {
+        self.resume_drop.get_or_init(|| id);
+    }
+
+    /// Each definition which only the drop of a type refers to
+    pub(crate) fn drop_definitions(&self) -> Vec<DefinitionId> {
+        let methods = self.definitions.iter().filter_map(|definition| match definition.drop_kind() {
+            NamedDrop::Method((method, _)) => Some(method),
+            NamedDrop::Nothing | NamedDrop::Fields => None,
+        });
+        let array = self.array_drop().map(|(method, _)| method);
+        methods.chain(array).chain(self.resume_drop()).collect()
     }
 
     /// Field names are known once the body is converted, after the type is declared
@@ -290,21 +357,27 @@ impl TypeTable {
         }
     }
 
-    /// What a union of variants is laid out as once there is no generic left in it. This is its
-    /// largest variant, or aligned words when that variant is less aligned than another.
+    /// What a union is laid out as: a variant whose fields cover every other variant's data, else aligned words
     pub(crate) fn largest_variant(&self, variants: &[Type], ptr_size: u32) -> Type {
         match variants {
             [] => Type::UNIT,
             [variant] => *variant,
             _ => {
                 let layouts = mapvec(variants, |variant| self.layout(variant, ptr_size));
-                let (largest, (size, largest_align)) =
-                    variants.iter().zip(&layouts).max_by_key(|(_, (size, _))| *size).unwrap();
+                let size = layouts.iter().map(|(size, _)| *size).max().unwrap();
                 let align = layouts.iter().map(|(_, align)| *align).max().unwrap();
-                if *largest_align == align {
-                    return *largest;
+                // Copying a value skips its padding, which would lose what another variant keeps there
+                let data = mapvec(variants, |variant| self.data_bytes(variant, ptr_size));
+                let keeps =
+                    |kept: &[bool], other: &[bool]| other.iter().zip(kept).all(|(other, kept)| *kept || !*other);
+                let largest = (0..variants.len()).find(|&index| {
+                    layouts[index] == (size, align) && data.iter().all(|other| keeps(&data[index], other))
+                });
+                if let Some(largest) = largest {
+                    return variants[largest];
                 }
                 let word = match align {
+                    1 => IntegerKind::U8,
                     2 => IntegerKind::U16,
                     4 => IntegerKind::U32,
                     _ => IntegerKind::U64,
@@ -312,6 +385,47 @@ impl TypeTable {
                 Type::tuple(vec![Type::int(word); size.div_ceil(align) as usize])
             },
         }
+    }
+
+    /// Whether each byte of a value of typ holds data rather than padding
+    fn data_bytes(&self, typ: &Type, ptr_size: u32) -> Vec<bool> {
+        let size = self.size_of(typ, ptr_size) as usize;
+        let mut data = vec![false; size];
+        let mut place = |offset: u32, field: Vec<bool>| {
+            let offset = offset as usize;
+            data[offset..offset + field.len()].copy_from_slice(&field);
+        };
+        match typ.kind() {
+            TypeKind::Tuple(fields) => {
+                let offsets = self.field_offsets(fields, ptr_size);
+                for (field, offset) in fields.iter().zip(offsets) {
+                    place(offset, self.data_bytes(field, ptr_size));
+                }
+            },
+            TypeKind::Function(function) => {
+                place(0, vec![true; ptr_size as usize]);
+                if let Some(environment) = function.environment() {
+                    let align = self.layout(environment, ptr_size).1;
+                    place(ptr_size.next_multiple_of(align), self.data_bytes(environment, ptr_size));
+                }
+            },
+            TypeKind::Union(variants) => {
+                let laid_out = self.largest_variant(variants, ptr_size);
+                place(0, self.data_bytes(&laid_out, ptr_size));
+            },
+            TypeKind::Array { length, element } => {
+                let TypeKind::U32(length) = length.kind() else {
+                    panic!("the array type `{typ}` has no constant length")
+                };
+                let stride = self.stride(element, ptr_size);
+                for index in 0..*length {
+                    place(index * stride, self.data_bytes(element, ptr_size));
+                }
+            },
+            TypeKind::Named(_) => return self.data_bytes(&self.unfold(typ), ptr_size),
+            _ => data.fill(true),
+        }
+        data
     }
 
     /// The parameters of a named type which its layout depends on. Those only given to the

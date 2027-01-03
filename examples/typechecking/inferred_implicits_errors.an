@@ -1,0 +1,53 @@
+// No impl makes a `Vec` `Copy`, whatever it holds
+dup (v: Vec t) = v, v
+
+// A signature written in full is left as it is
+double (x: a): a = x + x
+
+// Only an impl for a type of the signature can be a parameter
+trait Make a = make: fn Unit -> a
+
+print_made () = println (make ())
+
+// A function annotated as another type has no signature to infer
+not_a_function: Maybe _ = fn x -> x
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/inferred_implicits_errors.an:2:21
+// 1 | // No impl makes a `Vec` `Copy`, whatever it holds
+//   | // error: Use of moved value v
+//   | // note: v was previously moved here
+// 2 | dup (v: Vec t) = v, v
+//   |                  -  ^
+// 
+// examples/typechecking/inferred_implicits_errors.an:5:22
+// 4 | // A signature written in full is left as it is
+// 5 | double (x: a): a = x + x	// error: No implicit found for type Add a required by +
+//   |                      ^
+// 
+// examples/typechecking/inferred_implicits_errors.an:5:24
+// 4 | // A signature written in full is left as it is
+//   | // error: Use of moved value x
+//   | // note: x was previously moved here
+// 5 | double (x: a): a = x + x
+//   |                    -   ^
+// 
+// examples/typechecking/inferred_implicits_errors.an:10:17
+//    | // error: Ambiguous implicit of type Display _ _ required by println, type annotation required
+// 10 | print_made () = println (make ())
+//    |                 ^^^^^^^
+// 
+// examples/typechecking/inferred_implicits_errors.an:10:26
+//    | // error: No implicit found for type Make (ref _) required by make
+// 10 | print_made () = println (make ())
+//    |                          ^^^^
+// 
+// examples/typechecking/inferred_implicits_errors.an:13:27
+// 12 | // A function annotated as another type has no signature to infer
+// 13 | not_a_function: Maybe _ = fn x -> x	// error: This is a function but a Maybe _ was expected
+//    |                           ^^^^^^^^^
+// 
+// Found 6 errors and 0 warnings
+

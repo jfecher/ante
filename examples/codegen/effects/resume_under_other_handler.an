@@ -15,6 +15,9 @@ type Kept env =
    | Over
    | Later I64 (once fn Unit [env] -> Kept env can Yield)
 
+impl drop_kept: Drop (Kept env) with
+    drop _ = ()
+
 show (g: Generator env): Unit can Print =
     match g
     | Empty -> println "end"

@@ -1,5 +1,5 @@
 import Std.Sync.Thread.spawn
-import Std.Sync.Atomic.module, type, impl
+import Std.Sync.Atomic.module, type
 
 // An unordered load after a join reads the last value stored
 worker (counter: ref Atomic U32): Unit =

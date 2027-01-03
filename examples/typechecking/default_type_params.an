@@ -33,13 +33,13 @@ type Recursive a (b = Recursive a) = x: a
 
 type BadKind (n: U32 = I32) = x: Array n I32
 
-impl drop_foo {Drop a d} {Drop b d}: Drop (Foo a b) d with
+impl drop_foo: Drop (Foo a b) with
     drop _ = ()
 
-impl drop_sized {Drop t d}: Drop (Sized n t) d with
+impl drop_sized: Drop (Sized n t) with
     drop _ = ()
 
-impl drop_wrap {Drop t d}: Drop (Wrap t) d with
+impl drop_wrap: Drop (Wrap t) with
     drop _ = ()
 
 // args: -e ast-t --no-color
@@ -100,14 +100,15 @@ impl drop_wrap {Drop t d}: Drop (Wrap t) d with
 // type BadKind (n: U32 = I32) =
 //     x: Array n I32
 // 
-// implicit (drop_foo: fn {Drop a d _} {Drop b d _} -> Drop (Foo a b) d (drop_foo a d _ b _) is pure) {Drop a d _} {Drop b d _}: Drop (Foo a b) d = Drop (Foo a b) d with
-//     (drop: fn (Foo a b) -> Unit can d) = fn (_: Foo a b) -> ()
+// implicit (drop_foo: Drop (Foo a b) (drop_foo a b)) = Drop (Foo a b) with
+//     (drop: fn (Foo a b) -> Unit is pure) = fn (_: Foo a b) -> ()
 // 
-// implicit (drop_sized: fn {Drop t d _} -> Drop (Sized n t) d (drop_sized t d _ n) is pure) {Drop t d _}: Drop (Sized n t) d = Drop (Sized n t) d with
-//     (drop: fn (Sized n t) -> Unit can d) = fn (_: Sized n t) -> ()
+// implicit (drop_sized: Drop (Sized n t) (drop_sized n t)) = Drop (Sized n t) with
+//     (drop: fn (Sized n t) -> Unit is pure) = fn (_: Sized n t) -> ()
 // 
-// implicit (drop_wrap: fn {Drop t d _} -> Drop (Wrap t) d (drop_wrap t d _) is pure) {Drop t d _}: Drop (Wrap t) d = Drop (Wrap t) d with
-//     (drop: fn (Wrap t) -> Unit can d) = fn (_: Wrap t) -> ()
+// implicit (drop_wrap: Drop (Wrap t) (drop_wrap t)) = Drop (Wrap t) with
+//     (drop: fn (Wrap t) -> Unit is pure) = fn (_: Wrap t) -> ()
+
 
 // expected stderr:
 // examples/typechecking/default_type_params.an:26:19

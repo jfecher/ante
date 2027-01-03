@@ -1,5 +1,5 @@
 import Std.C.malloc, memcpy, free
-import Std.Mem.Type, null, dangling, forget
+import Std.Mem.Type, null, dangling
 
 /// A double-ended queue implemented as a growable ring buffer.
 /// Pushing and popping from either end is O(1) amortized.
@@ -84,7 +84,7 @@ reserve (d: mut Deque t) (additional: Usz): Unit can Panic, Mutate 'd =
     d.head := 0
     d.cap := new_cap
 
-/// Push an element onto the back of the deque
+/// Push an element onto the back of the deque. The element is dropped if resizing panics.
 #pub
 push_back (d: mut Deque t) (elem: t): Unit can Panic, Mutate 'd =
     if d.len == d.cap then
@@ -93,7 +93,7 @@ push_back (d: mut Deque t) (elem: t): Unit can Panic, Mutate 'd =
     trust_me do d.data.[physical_index d d.len] := elem
     d.len += 1
 
-/// Push an element onto the front of the deque
+/// Push an element onto the front of the deque. The element is dropped if resizing panics.
 #pub
 push_front (d: mut Deque t) (elem: t): Unit can Panic, Mutate 'd =
     if d.len == d.cap then
@@ -140,7 +140,7 @@ back (d: ref Deque t): ref! t can Fail =
 
 /// Remove and drop every element. The capacity is unchanged.
 #pub
-clear (d: mut Deque t) {Drop t e}: Unit can e, Mutate 'd =
+clear (d: mut Deque t): Unit can Mutate 'd =
     for i in 0 .. len d do
         drop (trust_me do deref (slot d i))
     d.head := 0
@@ -163,21 +163,20 @@ impl extract_deque: Extract (ref 'd Deque t) Usz (ref 'd! t) Panic with
         slot d i
 
 #pub
-impl insert_deque {Drop t e}: Insert (mut 'd Deque t) Usz t (Panic & Mutate 'd! & e) with
+impl insert_deque: Insert (mut 'd Deque t) Usz t (Panic & Mutate 'd!) with
     (.[]:=) d i e =
         element = get d i ~> panic_on_fail
         element := e
 
 #pub
 impl stream_deque: Stream (Deque a) a pure with
-    stream d =
-        for i in 0 .. d.len do
-            emit (trust_me do deref (slot d i))
-
-        // Every element was moved out, so only the buffer is left to free
-        if d.cap != 0 then
-            deallocate d.data
-        forget d
+    stream (var d) =
+        // Each element leaves the deque before it is emitted, so the rest are dropped with it
+        while d.len != 0 do
+            elem = trust_me do deref d.data.[d.head]
+            d.head := physical_index d 1
+            d.len -= 1
+            emit elem
 
 #pub
 impl stream_ref_deque: Stream (ref 'd Deque a) (ref 'd! a) pure with
@@ -206,7 +205,7 @@ impl clone_deque {Clone t}: Clone (Deque t) with
         result
 
 #pub
-impl drop_deque {Drop t e}: Drop (Deque t) e with
+impl drop_deque: Drop (Deque t) with
     drop (d: Deque t) =
         if d.cap != 0 then
             for i in 0 .. d.len do

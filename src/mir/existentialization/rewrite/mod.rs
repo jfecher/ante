@@ -238,6 +238,11 @@ impl<'a> Rewriter<'a> {
                 let bindings = Bindings::Explicit(bindings.clone());
                 self.builder.definition_value(*target, &bindings, &typ)
             }),
+            // A call of it reads the drop of the type instead, see [Rewriter::call]
+            Prim::DropOf(dropped) => self.materialized.contains(&id).then(|| {
+                let bindings = Bindings::Explicit(std::sync::Arc::new(vec![*dropped]));
+                self.builder.definition_value(self.shared().glue.by_type, &bindings, &typ)
+            }),
             Prim::IndexTuple { tuple, index } => Some(self.index_tuple(tuple, *index, &typ)),
             Prim::MakeTuple(fields) => Some(self.make_tuple(id, fields, &typ)),
             Prim::MakeArray(elements) => Some(self.make_array(id, elements, &typ)),

@@ -297,6 +297,7 @@ impl DefinitionDisplay<'_> {
                 format!("Instantiate {}{bindings}", a(&Value::Definition(*id)))
             },
             Prim::Extern(name) => format!("Extern {name}"),
+            Prim::DropOf(typ) => format!("DropOf {}", t(typ)),
             Prim::SizeOf(typ) => format!("SizeOf {}", t(typ)),
             Prim::ArrayLen(typ) => format!("ArrayLen {}", t(typ)),
             Prim::AtomicLoad { pointer, .. } => format!("AtomicLoad {}", a(pointer)),

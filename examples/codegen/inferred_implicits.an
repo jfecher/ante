@@ -1,0 +1,56 @@
+// Functions without a signature take the impls they need as implicit parameters
+main () =
+    dbg (double 21)
+    dbg (double 1.5)
+    dbg (even_sum 4 1 2)
+    dbg (count_down 3 0.5)
+    print_twice "twice"
+    debug_all ["each", "element"]
+
+    // Only what `left_of` still owns is dropped
+    left = left_of (Two (Loud 1) (Loud 2))
+    dbg "taken"
+    ignore left
+    dbg "end"
+
+double x = x + x
+
+even_sum n x y = if n == 0 then x else odd_sum (n - 1) (x + y) y
+
+odd_sum n x y = if n == 0 then y else even_sum (n - 1) x (x * y)
+
+count_down n x = if n == 0 then x else count_down (n - 1) (x + x)
+
+print_twice x =
+    show = fn () -> dbg x
+    show ()
+    show ()
+
+debug_all xs = for x in xs do dbg x
+
+type Two a b = left: a, right: b
+
+left_of (two: Two a b) = two.left
+
+ignore _x = ()
+
+type Loud = id: I32
+
+impl drop_loud: Drop Loud with
+    drop (loud: Loud) = dbg "drop ${loud.id}"
+
+// args: --delete-binary --no-color
+// expected stderr:
+// 42
+// 3.0
+// 9
+// 4.0
+// twice
+// twice
+// each
+// element
+// drop 2
+// taken
+// drop 1
+// end
+

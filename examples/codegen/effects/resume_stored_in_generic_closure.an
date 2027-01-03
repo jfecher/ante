@@ -9,7 +9,7 @@ take (slot: mut (Maybe t)): Maybe t can Mutate 'slot =
     trust_me do ptr_store (ref_to_ptr slot) None
     old
 
-paused (f: fn Unit [env] -> Unit can e) {Drop env e} = move fn () ->
+paused (f: fn Unit [env] -> Unit can e) = move fn () ->
     var rest = None
     handle
         pause ()

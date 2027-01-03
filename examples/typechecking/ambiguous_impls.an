@@ -33,7 +33,7 @@ ge (a: ref t) (b: ref t) {Cmp t} = not (a < b)
 main () =
     println (ge (ref 1i32) (ref 2i32) {cmp_i32})
 
-impl drop_thing: Drop Thing pure with
+impl drop_thing: Drop Thing with
     drop _ = ()
 
 // args: --check --no-color

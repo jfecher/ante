@@ -1,0 +1,181 @@
+// A value the body or a branch of a `handle` may move is dropped by its owner unless it was moved
+type S = x: I32
+
+impl drop_s: Drop S with
+    drop s = dbg "drop ${s.x}"
+
+take (s: S): Unit can Print =
+    dbg "take ${s.x}"
+    Std.Mem.forget s
+
+effect Ctl =
+    ask: fn Unit -> Unit
+    stop: fn Unit -> Never
+
+main () =
+    without_resuming (S 1) (S 2) true
+    without_resuming (S 3) (S 4) false
+
+    handle unwinds_after_resuming (S 5) (S 6)
+    | fail () -> dbg "failed"
+
+    body_completes (S 7) (S 8) true true
+    body_completes (S 9) (S 10) true false
+    body_completes (S 11) (S 12) false false
+
+    in_one_branch (S 13) false false
+    in_one_branch (S 14) true false
+    in_one_branch (S 15) true true
+
+    each_iteration 3
+
+    fields (Pair (S 20) (S 21)) true false
+    fields (Pair (S 22) (S 23)) false false
+
+    nested (S 24) (S 25) true false
+    nested (S 26) (S 27) false true
+
+    reassigned true
+    reassigned false
+
+// The `ask` branch may finish without resuming the body, which then moves neither
+without_resuming (s: S) (t: S) (resumes: Bool): Unit can Print =
+    handle
+        ask ()
+        take s
+        stop ()
+    | ask () -> if resumes then resume ()
+    | stop () -> take t
+    dbg "after"
+
+// The body completes within `resume`, then the branch unwinds
+unwinds_after_resuming (s: S) (t: S): Unit can Print, Fail =
+    handle
+        ask ()
+        take s
+    | ask () ->
+        resume ()
+        dbg "resumed"
+        fail ()
+    | stop () -> take t
+    dbg "after"
+
+body_completes (s: S) (t: S) (resumes: Bool) (stops: Bool): Unit can Print =
+    handle
+        ask ()
+        take s
+        if stops then stop ()
+    | ask () -> if resumes then resume ()
+    | stop () -> take t
+    dbg "after"
+
+// A branch without the `handle` drops `t` where it ends
+in_one_branch (t: S) (handles: Bool) (stops: Bool): Unit can Print =
+    if handles then
+        handle
+            ask ()
+            if stops then stop ()
+        | ask () -> resume ()
+        | stop () -> take t
+        dbg "handled"
+    dbg "end"
+
+each_iteration (n: I32): Unit can Print =
+    for i in 0 .. n do
+        t = S (100 + i)
+        handle
+            if i == 1 then stop ()
+        | ask () -> resume ()
+        | stop () -> take t
+        dbg "next"
+
+type Pair = a: S, b: S
+
+// The body moves one field and a branch the other
+fields (p: Pair) (resumes: Bool) (stops: Bool): Unit can Print =
+    handle
+        ask ()
+        take p.a
+        if stops then stop ()
+    | ask () -> if resumes then resume ()
+    | stop () -> take p.b
+    dbg "after"
+
+nested (t: S) (u: S) (inner_stops: Bool) (outer_stops: Bool): Unit can Print =
+    handle
+        handle
+            ask ()
+            if inner_stops then stop ()
+        | ask () -> resume ()
+        | stop () -> take t
+        if outer_stops then stop ()
+        dbg "inner done"
+    | ask () -> resume ()
+    | stop () -> take u
+    dbg "after"
+
+// Assigning over a value which may have been moved drops it if it wasn't
+reassigned (stops: Bool): Unit can Print =
+    var t = S 30
+    handle
+        ask ()
+        if stops then stop ()
+    | ask () -> resume ()
+    | stop () -> take t
+    t := S 31
+    dbg "assigned"
+
+// args: --delete-binary --no-color
+// expected stderr:
+// take 1
+// take 2
+// after
+// after
+// drop 4
+// drop 3
+// take 5
+// resumed
+// failed
+// drop 6
+// take 7
+// take 8
+// after
+// take 9
+// after
+// drop 10
+// after
+// drop 12
+// drop 11
+// drop 13
+// end
+// handled
+// drop 14
+// end
+// take 15
+// handled
+// end
+// next
+// drop 100
+// take 101
+// next
+// next
+// drop 102
+// take 20
+// after
+// drop 21
+// after
+// drop 22
+// drop 23
+// take 24
+// inner done
+// after
+// drop 25
+// take 27
+// after
+// drop 26
+// take 30
+// assigned
+// drop 31
+// drop 30
+// assigned
+// drop 31

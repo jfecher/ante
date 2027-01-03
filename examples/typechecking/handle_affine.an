@@ -22,6 +22,28 @@ move_handler_param () =
         consume local
         resume ()
 
+// A branch which resumes may run again, so it may not leave `r` moved
+move_after_assigning () =
+    var r = Resource 4
+    consume r
+    handle emit ()
+    | emit () ->
+        r := Resource 5
+        consume r
+        resume ()
+
+// `r` is still moved the first time the branch runs
+use_before_body_assigns (): Unit can Print =
+    var r = Resource 6
+    consume r
+    handle
+        emit ()
+        r := Resource 7
+        emit ()
+    | emit () ->
+        print r.id
+        resume ()
+
 // The handled expression runs once so moves there are fine
 move_in_expression () =
     r = Resource 3
@@ -30,7 +52,7 @@ move_in_expression () =
 
 main () = ()
 
-impl drop_resource: Drop Resource pure with
+impl drop_resource: Drop Resource with
     drop _ = ()
 
 // args: --check --no-color
@@ -43,11 +65,29 @@ impl drop_resource: Drop Resource pure with
 //    |                 ^
 // 14 |         resume ()
 // 
-// examples/typechecking/handle_affine.an:29:7
-// 28 |     handle consume r
+// examples/typechecking/handle_affine.an:32:17
+// 31 |         r := Resource 5
+//    |         // error: Cannot move r in a handler branch because it may be executed multiple times
+// 32 |         consume r
+//    |                 ^
+// 33 |         resume ()
+// 
+// examples/typechecking/handle_affine.an:44:16
+// 37 |     var r = Resource 6
+// 38 |     consume r	// note: r.id was previously moved here
+//    |             -
+// 39 |     handle
+// .. | 
+// 43 |     | emit () ->
+// 44 |         print r.id	// error: Use of moved value r.id
+//    |                ^^^
+// 45 |         resume ()
+// 
+// examples/typechecking/handle_affine.an:51:7
+// 50 |     handle consume r
 //    |     // warning: This handles Emit Unit but the handled expression never performs it
-// 29 |     | emit () -> resume ()
+// 51 |     | emit () -> resume ()
 //    |       ^^^^
 // 
-// Found 1 error and 1 warning
+// Found 3 errors and 1 warning
 

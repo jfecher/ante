@@ -48,7 +48,7 @@ use_a (x: A): A = x
 
 too_many_args (_x: Pair I32 I32): I32 = 0
 
-impl drop_point: Drop Point pure with
+impl drop_point: Drop Point with
     drop _ = ()
 
 // args: -e ast-t --no-color
@@ -109,7 +109,7 @@ impl drop_point: Drop Point pure with
 // 
 // (too_many_args: fn (error) -> I32 is pure) (_x: (error)): I32 = 0
 // 
-// implicit (drop_point: Drop Point pure drop_point) = Drop Point pure with
+// implicit (drop_point: Drop Point drop_point) = Drop Point with
 //     (drop: fn Point -> Unit is pure) = fn (_: Point) -> ()
 
 // expected stderr:

@@ -1,44 +1,97 @@
 // A pattern owns what it binds unless it matches a `Copy` value, whose parts it only copies.
 type R = x: I32
 
-impl drop_r: Drop R Print with
-    drop (r: R) = println "drop ${r.x}"
+impl drop_r: Drop R with
+    drop (r: R) = dbg "drop ${r.x}"
 
-take (r: R) = println "take ${r.x}"
+take (r: R) = dbg "take ${r.x}"
 
 type E = | A R | B R | C
 
-impl drop_e: Drop E Print with
-    drop (_: E) = println "drop e"
+impl drop_e: Drop E with
+    drop (_: E) = dbg "drop e"
 
 // Each alternative of an or-pattern binds the same variable
 either (e: E) = match e
     | A r | B r -> take r
-    | C -> println "c"
+    | C -> dbg "c"
 
 type F = | One R R | Two R
 
-impl drop_f: Drop F Print with
-    drop (_: F) = println "drop f"
+impl drop_f: Drop F with
+    drop (_: F) = dbg "drop f"
 
-// What a wildcard within an or-pattern matches is not dropped: no other alternative binds it
+// A wildcard in an or-pattern is dropped before the branch runs
 first (f: F) = match f
     | One r _ | Two r -> take r
+
+type G = | Left R R | Right R R
+
+impl drop_g: Drop G with
+    drop (_: G) = dbg "drop g"
+
+// Each alternative drops its own wildcards
+either_side (g: G) = match g
+    | Left r _ | Right _ r -> take r
+
+type H = | Ends R R R | Only R
+
+impl drop_h: Drop H with
+    drop (_: H) = dbg "drop h"
+
+// A wildcard is dropped once its alternative has bound everything else
+middle (h: H) = match h
+    | Ends _ r _ | Only r -> take r
+
+// A case tried once for each variant of an earlier case still drops its wildcards once
+last_is_zero (r: R) (m: Maybe R) (n: Maybe R) = match (r, m, n)
+    | (_, _, Some (R 0)) -> dbg "zero"
+    | (x, Some _, _) | (x, None, _) -> take x
+
+// A pattern binding nothing leaves what it matches whole, to be dropped like any other value
+zero_is_special (r: R) (m: Maybe R) = match (r, m)
+    | (_, Some (R 0)) -> dbg "zero"
+    | (x, _) -> take x
+
+// Matching on what a `Drop` impl is dropping takes it apart
+type Chain = | Link R | End
+
+impl drop_chain: Drop Chain with
+    drop chain = match chain
+        | Link r -> take r
+        | _ -> dbg "drop end"
+
+// A binding within an alias moves its part of the alias, which drops the rest
+first_of (f: F) = match f
+    | _whole @ (One r _) -> take r
+    | Two r -> take r
+
+// A binding which moves part of a variant's field leaves the rest of that field to the alias
+type Span = | Wide Pair | Tagged Pair R | Bare R
+
+start_of (s: Span) = match s
+    | _whole @ (Wide p | Tagged p _) -> take p.a
+    | Bare r -> take r
+
+// The branch which moves nothing drops what the other moved
+start_if (s: Span) (wanted: Bool) = match s
+    | _whole @ (Wide p | Tagged p _) -> if wanted then take p.a
+    | Bare r -> take r
 
 shared type Node = r: R, n: U32
 
 // The parts of a `shared` value stay with it
-peek (Node r n) = println "peek ${r.x} ${n}"
+peek (Node r n) = dbg "peek ${r.x} ${n}"
 
 type Pair = a: R, b: R
 
-impl drop_pair: Drop Pair Print with
-    drop (_: Pair) = println "drop pair"
+impl drop_pair: Drop Pair with
+    drop (_: Pair) = dbg "drop pair"
 
 type Outer = p: Pair, c: R
 
-impl drop_outer: Drop Outer Print with
-    drop (_: Outer) = println "drop outer"
+impl drop_outer: Drop Outer with
+    drop (_: Outer) = dbg "drop outer"
 
 main () =
     either (A (R 1))
@@ -48,6 +101,31 @@ main () =
     first (One (R 3) (R 4))
     first (Two (R 5))
 
+    either_side (Left (R 11) (R 12))
+    either_side (Right (R 13) (R 14))
+
+    middle (Ends (R 15) (R 16) (R 17))
+    middle (Only (R 18))
+
+    last_is_zero (R 19) (Some (R 20)) (Some (R 21))
+    last_is_zero (R 22) None None
+
+    zero_is_special (R 23) (Some (R 0))
+    zero_is_special (R 24) (Some (R 25))
+
+    _link = Chain.Link (R 26)
+    _end = Chain.End
+
+    first_of (One (R 27) (R 28))
+    first_of (Two (R 29))
+
+    start_of (Wide (Pair (R 30) (R 31)))
+    start_of (Tagged (Pair (R 32) (R 33)) (R 34))
+    start_of (Bare (R 35))
+
+    start_if (Wide (Pair (R 36) (R 37))) true
+    start_if (Tagged (Pair (R 38) (R 39)) (R 40)) false
+
     node = Node (R 6) 7
     peek node
     peek node
@@ -56,19 +134,65 @@ main () =
     _whole @ (Outer p _) = Outer (Pair (R 8) (R 9)) (R 10)
     takes_part = move fn () -> take p.a
     takes_part ()
-    println "end"
+    dbg "end"
 
 // args: --delete-binary --no-color
-// expected stdout:
+// expected stderr:
 // take 1
 // drop 1
 // take 2
 // drop 2
 // c
+// drop e
+// drop 4
 // take 3
 // drop 3
 // take 5
 // drop 5
+// drop 12
+// take 11
+// drop 11
+// drop 13
+// take 14
+// drop 14
+// drop 17
+// drop 15
+// take 16
+// drop 16
+// take 18
+// drop 18
+// drop 20
+// drop 21
+// take 19
+// drop 19
+// take 22
+// drop 22
+// zero
+// drop 23
+// drop 0
+// take 24
+// drop 24
+// drop 25
+// take 27
+// drop 27
+// drop 28
+// take 29
+// drop 29
+// take 30
+// drop 30
+// drop 31
+// take 32
+// drop 32
+// drop 33
+// drop 34
+// take 35
+// drop 35
+// take 36
+// drop 36
+// drop 37
+// drop 38
+// drop 39
+// drop 40
 // peek 6 7
 // peek 6 7
 // take 8
@@ -76,4 +200,7 @@ main () =
 // drop 9
 // end
 // drop 10
+// drop end
+// take 26
+// drop 26
 

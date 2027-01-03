@@ -1,0 +1,53 @@
+// A closure is dropped by its captures, which are only known after the call it is passed to is checked
+main () =
+    quiet = Quiet 1
+    loud = Loud 2
+    run (fn () -> ())
+    run (fn () -> borrow loud)
+    run (fn () -> use quiet)
+    run (fn () -> use loud)
+
+type Quiet = id: I32
+type Loud = id: I32
+
+impl drop_quiet: Drop Quiet with
+    drop _ = ()
+
+impl drop_loud: Drop Loud with
+    drop _ = dbg "dropped"
+
+// `run` only drops `f`
+run (_f: once fn Unit [env] -> Unit): Unit = ()
+
+use (_: t): Unit = ()
+
+borrow (_: ref t) = ()
+
+// args: -e ast-t --no-color
+// expected stdout:
+// (main: fn Unit -> Unit is pure) () =
+//     (quiet: Quiet) = (Quiet: fn I32 -> Quiet is pure) 1
+//     (loud: Loud) = (Loud: fn I32 -> Loud is pure) 2
+//     (run: fn (once fn Unit -> Unit is pure) -> Unit is pure) (fn () -> ())
+//     (run: fn (once fn Unit [ref 'loud Loud] -> Unit is pure) -> Unit is pure) (fn () [(loud: Loud)] -> (borrow: fn (ref 'loud Loud) -> Unit is pure) (ref (loud: Loud)))
+//     (run: fn (once fn Unit [Quiet] -> Unit is pure) -> Unit is pure) (fn () [(quiet: Quiet)] -> (use: fn Quiet -> Unit is pure) (quiet: Quiet))
+//     (run: fn (once fn Unit [Loud] -> Unit is pure) -> Unit is pure) (fn () [(loud: Loud)] -> (use: fn Loud -> Unit is pure) (loud: Loud))
+// 
+// type Quiet =
+//     id: I32
+// 
+// type Loud =
+//     id: I32
+// 
+// implicit (drop_quiet: Drop Quiet drop_quiet) = Drop Quiet with
+//     (drop: fn Quiet -> Unit is pure) = fn (_: Quiet) -> ()
+// 
+// implicit (drop_loud: Drop Loud drop_loud) = Drop Loud with
+//     (drop: fn Loud -> Unit is pure) = fn (_: Loud) -> (dbg: fn (ref '_7 String) {Display String pure print_string} -> Unit is pure) (ref "dropped") {(print_string: Display String pure print_string)}
+// 
+// (run: fn (once fn Unit [env] -> Unit can _) -> Unit can _) (_f: once fn Unit [env] -> Unit can _): Unit = ()
+// 
+// (use: fn t -> Unit is pure) (_: t): Unit = ()
+// 
+// (borrow: fn (ref '_ t) -> Unit is pure) (_: ref '_ t) = ()
+

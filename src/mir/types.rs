@@ -308,7 +308,7 @@ static PRIMITIVES: [TypeNode; PRIMITIVE_COUNT] = {
     const fn node(index: usize) -> TypeNode {
         let primitive = PrimitiveType::ALL[index];
         let flags = match primitive {
-            PrimitiveType::NoClosureEnv => HAS_FUNCTION,
+            PrimitiveType::NoClosureEnv | PrimitiveType::ResumeEnv => HAS_FUNCTION,
             _ => 0,
         };
         // Any fixed numbers which differ from each other will do
@@ -333,6 +333,7 @@ static PRIMITIVES: [TypeNode; PRIMITIVE_COUNT] = {
         node(14),
         node(15),
         node(16),
+        node(17),
     ]
 };
 
@@ -428,6 +429,7 @@ impl Type {
     pub const POINTER: Type = Type::primitive(PrimitiveType::Pointer);
     pub const CHAR: Type = Type::primitive(PrimitiveType::Char);
     pub const NO_CLOSURE_ENV: Type = Type::primitive(PrimitiveType::NoClosureEnv);
+    pub const RESUME_ENV: Type = Type::primitive(PrimitiveType::ResumeEnv);
     pub const USZ: Type = Type::primitive(PrimitiveType::Int(IntegerKind::Usz));
 
     /// What this type is. Match on this to look inside a type.
@@ -534,6 +536,17 @@ impl Type {
     pub(crate) fn function_return_type(&self) -> Option<&Type> {
         match self.kind() {
             TypeKind::Function(function) => Some(&function.return_type),
+            _ => None,
+        }
+    }
+
+    /// The variants of a tagged union `(tag, union)`
+    pub(crate) fn tagged_variants(&self) -> Option<&'static [Type]> {
+        match self.kind() {
+            TypeKind::Tuple(fields) if fields.len() == 2 => match fields[1].kind() {
+                TypeKind::Union(variants) => Some(variants),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -726,10 +739,12 @@ pub enum PrimitiveType {
     Int(IntegerKind),
     Float(FloatKind),
     NoClosureEnv,
+    /// The environment of a resume, a pointer to what it resumes
+    ResumeEnv,
 }
 
 impl PrimitiveType {
-    const ALL: [PrimitiveType; 17] = {
+    const ALL: [PrimitiveType; 18] = {
         use FloatKind::*;
         use IntegerKind::*;
         use PrimitiveType::*;
@@ -751,6 +766,7 @@ impl PrimitiveType {
             Int(Usz),
             Float(F32),
             Float(F64),
+            ResumeEnv,
         ]
     };
 
@@ -778,6 +794,7 @@ impl PrimitiveType {
                 FloatKind::F32 => 15,
                 FloatKind::F64 => 16,
             },
+            PrimitiveType::ResumeEnv => 17,
         }
     }
 
@@ -785,7 +802,7 @@ impl PrimitiveType {
         match self {
             PrimitiveType::NoClosureEnv | PrimitiveType::Unit => 0,
             PrimitiveType::Bool => 1,
-            PrimitiveType::Pointer => ptr_size,
+            PrimitiveType::Pointer | PrimitiveType::ResumeEnv => ptr_size,
             PrimitiveType::Char => 1,
             PrimitiveType::Int(kind) => kind.size_in_bytes(ptr_size),
             PrimitiveType::Float(kind) => kind.size_in_bytes(),
@@ -975,6 +992,7 @@ impl Display for PrimitiveType {
             PrimitiveType::Int(kind) => kind.fmt(f),
             PrimitiveType::Float(kind) => kind.fmt(f),
             PrimitiveType::NoClosureEnv => write!(f, "NoClosureEnv"),
+            PrimitiveType::ResumeEnv => write!(f, "ResumeEnv"),
         }
     }
 }

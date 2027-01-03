@@ -12,6 +12,12 @@ type Given env =
    | Done
    | Gave I64 (once fn Unit [env] -> Given env)
 
+// `spawn` drops what it was given if the thread can't be started
+impl drop_given: Drop (Given env) with
+    drop g = match g
+        | Done -> ()
+        | Gave _ rest -> drop rest
+
 type Steps env =
    | Fin
    | Step I64 (once fn Unit [env] -> Steps env can Give)

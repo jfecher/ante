@@ -143,6 +143,8 @@ pub(super) struct Row {
     guard: Option<RowBody>,
     body: RowBody,
     original_body: RowBody,
+    /// The binding of the row which is evaluated last, right before its body
+    last_binding: Option<ExprId>,
     location: Location,
 }
 
@@ -150,7 +152,7 @@ type RowBody = ExprId;
 
 impl Row {
     fn new(columns: Vec<Column>, guard: Option<RowBody>, body: RowBody, location: Location) -> Row {
-        Row { columns, guard, body, original_body: body, location }
+        Row { columns, guard, body, original_body: body, last_binding: None, location }
     }
 }
 
@@ -161,6 +163,25 @@ impl Row {
 }
 
 impl<'local, 'inner> TypeChecker<'local, 'inner> {
+    /// Whether `pattern` binds any part of the value it matches. Wildcards are excluded.
+    pub(super) fn pattern_binds_name(&self, pattern: PatternId) -> bool {
+        match self.pattern_of(pattern).as_ref() {
+            cst::Pattern::Variable(name) => !self.is_wildcard(*name),
+            cst::Pattern::Alias(name, inner) => !self.is_wildcard(*name) || self.pattern_binds_name(*inner),
+            cst::Pattern::Constructor(_, args) => args.iter().any(|arg| self.pattern_binds_name(*arg)),
+            cst::Pattern::ConstructorRest(_, args, name) => {
+                name.is_some() || args.iter().any(|arg| self.pattern_binds_name(*arg))
+            },
+            cst::Pattern::TypeAnnotation(inner, _) => self.pattern_binds_name(*inner),
+            cst::Pattern::Or(alts) => alts.iter().any(|alt| self.pattern_binds_name(*alt)),
+            cst::Pattern::Error | cst::Pattern::Literal(_) => false,
+        }
+    }
+
+    pub(super) fn is_wildcard(&self, name: NameId) -> bool {
+        self.current_extended_context()[name].as_str() == WILDCARD_PATTERN
+    }
+
     /// Creates a decision tree from the given match expression
     pub(super) fn compile_decision_tree(
         &mut self, variable_to_match: PathId, rules: &[(PatternId, ExprId)], pattern_type: Type, location: Location,
@@ -340,9 +361,10 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         (path_id, name_id)
     }
 
-    /// Creates:
-    /// `<variable> = <rhs>; <body>`
-    fn let_binding_with_path(&mut self, variable: NameId, rhs: PathId, body: ExprId) -> ExprId {
+    /// Creates `<variable> = <rhs>; <body>`. `last` is the binding evaluated right before the body.
+    fn let_binding_with_path(
+        &mut self, variable: NameId, rhs: PathId, body: ExprId, last: &mut Option<ExprId>,
+    ) -> ExprId {
         let location = self.current_extended_context().path_location(rhs);
         let rhs_type = self.path_types[&rhs].clone();
         let rhs = self.push_expr(cst::Expr::Variable(rhs), rhs_type.clone(), location.clone());
@@ -357,13 +379,16 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             self.current_extended_context_mut().insert_expr(rhs, dereferenced);
             self.infer_expr(rhs, &shared);
         }
-        self.let_binding_and_body(variable, rhs, body)
-    }
 
-    /// Creates:
-    /// `<variable> = <rhs>; <body>`
-    pub(super) fn let_binding_and_body(&mut self, variable: NameId, rhs: ExprId, body: ExprId) -> ExprId {
         let definition = self.let_binding(variable, rhs);
+        let last = *last.get_or_insert(definition);
+        if self.is_wildcard(variable) {
+            // Copies of a row share the bindings made before it was copied
+            let bindings = self.item.wildcard_bindings.entry(variable).or_default();
+            if !bindings.contains(&last) {
+                bindings.push(last);
+            }
+        }
 
         let seq_item = |expr| cst::SequenceItem { comments: Vec::new(), expr };
         let block = cst::Expr::Sequence(vec![seq_item(definition), seq_item(body)]);
@@ -579,13 +604,15 @@ impl<'tc, 'local, 'db> MatchCompiler<'tc, 'local, 'db> {
                 let (cases, fallback) = self.compile_constructor_cases(rows, branch_var, cases)?;
                 Ok(DecisionTree::Switch(branch_var, cases, fallback))
             },
-            Some(UserDefinedTypeKind::Product(fields)) => {
+            Some(UserDefinedTypeKind::Product(fields, variant)) => {
                 let constructor = Constructor::struct_(typ.clone());
                 let fields = self.checker.fields_through_reference(typ, reference, fields);
                 let field_variables = self.fresh_match_variables(fields.iter(), location.clone());
+                // The whole of a union's only variant has the type of that variant
+                let whole_type = variant.map_or_else(|| typ.clone(), |variant| typ.retarget_user_defined(variant));
                 let whole_type = match reference {
-                    Some(reference) => self.checker.field_through_reference(reference, typ.clone(), false),
-                    None => typ.clone(),
+                    Some(reference) => self.checker.field_through_reference(reference, whole_type, false),
+                    None => whole_type,
                 };
                 let whole_value = rest_variant_indices
                     .contains(&0)
@@ -725,6 +752,7 @@ impl<'tc, 'local, 'db> MatchCompiler<'tc, 'local, 'db> {
                 cols.extend(extra_columns);
                 let mut new_row = Row::new(cols, row.guard, row.body, row.location);
                 new_row.original_body = row.original_body;
+                new_row.last_binding = row.last_binding;
                 cases[idx].3.push(new_row);
             } else {
                 for (_, _, _, rows) in &mut cases {
@@ -812,11 +840,13 @@ impl<'tc, 'local, 'db> MatchCompiler<'tc, 'local, 'db> {
                     let variable_to_match = col.variable_to_match;
                     match col.pattern {
                         Pattern::Binding(name, inner) => {
-                            row.body = self.checker.let_binding_with_path(name, variable_to_match, row.body);
+                            let last = &mut row.last_binding;
+                            row.body = self.checker.let_binding_with_path(name, variable_to_match, row.body, last);
                             col = Column::new(variable_to_match, *inner);
                         },
                         Pattern::Variable(variable) => {
-                            row.body = self.checker.let_binding_with_path(variable, variable_to_match, row.body);
+                            let last = &mut row.last_binding;
+                            row.body = self.checker.let_binding_with_path(variable, variable_to_match, row.body, last);
                             break;
                         },
                         other => {
@@ -1042,7 +1072,7 @@ impl<'tc, 'local, 'db> MatchCompiler<'tc, 'local, 'db> {
             },
             Constructor::Unit => vec![(Constructor::Unit, 0)],
             Constructor::Variant(typ, _) => match self.classify_type(typ) {
-                Some(UserDefinedTypeKind::Product(fields)) => {
+                Some(UserDefinedTypeKind::Product(fields, _)) => {
                     vec![(Constructor::Variant(typ.clone(), 0), fields.len())]
                 },
                 Some(UserDefinedTypeKind::Sum(variants)) => {
@@ -1094,9 +1124,10 @@ impl<'tc, 'local, 'db> MatchCompiler<'tc, 'local, 'db> {
                 let compiler = self.checker.compiler;
                 let body = top_level_name.type_body(Some(arguments), compiler);
                 match body {
-                    TypeBody::Product { type_name: _, fields } => {
+                    TypeBody::Product { type_name: _, fields, variant } => {
                         let fields = mapvec(fields, |(_name, typ)| typ);
-                        Some(UserDefinedTypeKind::Product(fields))
+                        let variant = variant.map(|variant| TopLevelName::new(top_level_name.top_level_item, variant));
+                        Some(UserDefinedTypeKind::Product(fields, variant))
                     },
                     TypeBody::Sum(variants) => Some(UserDefinedTypeKind::Sum(variants)),
                 }
@@ -1119,6 +1150,7 @@ impl<'tc, 'local, 'db> MatchCompiler<'tc, 'local, 'db> {
 /// is meant to classify user-defined types into product types or sum types.
 enum UserDefinedTypeKind {
     NotUserDefined(Type),
-    Product(Vec<Type>),
+    /// The fields, and the variant type if this is a union with only that variant
+    Product(Vec<Type>, Option<TopLevelName>),
     Sum(Vec<(NameId, Name, Vec<(Name, Type)>)>),
 }

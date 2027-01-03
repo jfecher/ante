@@ -19,7 +19,12 @@ use crate::{
         ids::{ExprId, IdStore, NameId, NameStore, PathId, PatternId, TopLevelName},
     },
     shared_arc::Shared,
-    type_inference::{TypeChecker, dictionary_coercions::DictionaryCoercion, patterns::DecisionTree, types::Type},
+    type_inference::{
+        TypeChecker,
+        dictionary_coercions::DictionaryCoercion,
+        patterns::DecisionTree,
+        types::{Type, TypeVariableId},
+    },
 };
 
 /// Extends a [TopLevelContext] with additional expressions, names, and paths
@@ -101,6 +106,9 @@ pub struct ExtendedTopLevelContext {
     /// The captures each other closure moves, which it captures by value
     moved_captures: FxHashMap<ExprId, BTreeSet<NameId>>,
 
+    /// The name each generic of an inferred signature is shown by
+    generic_names: FxHashMap<TypeVariableId, Name>,
+
     /// Function values coerced to a wider effect row, mapped to the function type they were
     /// coerced to. The Mir builder wraps each in a closure of that type capturing the original.
     function_coercions: FxHashMap<ExprId, Type>,
@@ -124,33 +132,22 @@ pub struct ExtendedTopLevelContext {
     entry_point: Option<ExprId>,
 }
 
-/// A trait dictionary the compiler provides for a type that no impl can be written for. The
-/// expression for one has the type of the dictionary, where the impl is whatever the impl data is.
-#[derive(Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A trait dictionary the compiler provides rather than an impl
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BuiltinDictionary {
     /// `Copy t` for a `t` that is copied bit for bit. This is a reference, trait dictionary, or
     /// function whose environment is `Copy`. It has no impl data.
     Copy,
 
-    /// `Drop t e` for a `t` that is `Copy` and so owns nothing to drop. It has no impl data.
-    DropNothing,
-
-    /// `Drop f e` for a function `f`, which only owns its environment. The impl data is the
-    /// environment's `Drop` dictionary, which is also the value of this expression.
-    DropEnvironment(ExprId),
-
-    /// `Drop r e` for the resume r of a handler. Dropping it without calling it gives up the rest
-    /// of the handled computation. It has no impl data.
-    DropResume,
-
-    /// `Drop ResumeEnv e`, for a resume whose environment is dropped as that of any closure,
-    /// such as one stored in a type generic over its environment. It has no impl data.
-    DropResumeEnvironment,
+    /// `Drop t` for any `t`, which is dropped by its type. It has no impl data.
+    Drop,
 }
 
 /// Where a list of drops in [Drops] is run
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DropSlot {
+    /// Before the expression is evaluated
+    Before(ExprId),
     /// After the expression is evaluated, unless it diverged
     After(ExprId),
     /// Before the `return`, `break`, `continue` or [Expr::Fallthrough] jumps
@@ -165,6 +162,21 @@ pub enum DropSlot {
     /// When the call or handle expression unwinds, which happens when a handler case it reached
     /// exits. The function then leaves from here and everything it still owns has to be dropped.
     OnAbort(ExprId),
+}
+
+impl DropSlot {
+    /// The expression the slot is placed at
+    pub fn expr(self) -> ExprId {
+        match self {
+            DropSlot::Before(expr)
+            | DropSlot::After(expr)
+            | DropSlot::BeforeJump(expr)
+            | DropSlot::BeforeStore(expr)
+            | DropSlot::BeforeCall(expr)
+            | DropSlot::Otherwise(expr)
+            | DropSlot::OnAbort(expr) => expr,
+        }
+    }
 }
 
 /// Drops inserted by the borrow checker for values going out of scope. Each drop is an ordinary
@@ -279,6 +291,7 @@ impl ExtendedTopLevelContext {
             move_closures: Default::default(),
             mutable_names: Default::default(),
             moved_captures: Default::default(),
+            generic_names: Default::default(),
             function_coercions: Default::default(),
             dictionary_coercions: Default::default(),
             builtin_dictionaries: Default::default(),
@@ -288,9 +301,18 @@ impl ExtendedTopLevelContext {
         }
     }
 
+    pub(crate) fn set_generic_names(&mut self, names: FxHashMap<TypeVariableId, Name>) {
+        self.generic_names = names;
+    }
+
     /// Inserts an expression with an existing Id, remapping it to a new value
     pub fn insert_expr(&mut self, id: ExprId, expr: Expr) {
         self.more_exprs.insert(id, expr);
+    }
+
+    /// Inserts a pattern with an existing Id, remapping it to a new value
+    pub fn insert_pattern(&mut self, id: PatternId, pattern: Pattern) {
+        self.more_patterns.insert(id, pattern);
     }
 
     /// Return the given expression only if it is extended, and thus not part
@@ -501,11 +523,6 @@ impl ExtendedTopLevelContext {
         self.closure_environments.get(&expr)
     }
 
-    /// Each variable the given closure captures
-    pub(crate) fn closure_captures(&self, closure: ExprId) -> impl Iterator<Item = NameId> + '_ {
-        self.get_closure_environment(closure).into_iter().flatten().copied()
-    }
-
     pub(crate) fn mark_mutable_name(&mut self, name: NameId) {
         self.mutable_names.insert(name);
     }
@@ -524,11 +541,6 @@ impl ExtendedTopLevelContext {
 
     pub(crate) fn insert_moved_captures(&mut self, closure: ExprId, names: BTreeSet<NameId>) {
         self.moved_captures.insert(closure, names);
-    }
-
-    /// The captures of a closure other than a `move` closure that it moves
-    pub(crate) fn moved_captures(&self, closure: ExprId) -> Option<&BTreeSet<NameId>> {
-        self.moved_captures.get(&closure)
     }
 
     /// True if `closure` captures `name` by value rather than by reference
@@ -685,5 +697,9 @@ impl NameStore for ExtendedTopLevelContext {
 
     fn try_get_name(&self, id: NameId) -> Option<&Name> {
         self.more_names.get(&id).or_else(|| self.original.try_get_name(id))
+    }
+
+    fn generic_name(&self, id: TypeVariableId) -> Option<&Name> {
+        self.generic_names.get(&id)
     }
 }

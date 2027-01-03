@@ -163,6 +163,11 @@ impl ParameterType {
     pub fn implicit(typ: Type) -> ParameterType {
         ParameterType { typ, is_implicit: true }
     }
+
+    /// This parameter with another type
+    pub fn with_type(&self, typ: Type) -> ParameterType {
+        ParameterType { typ, ..*self }
+    }
 }
 
 #[derive(Debug, Copy, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -316,6 +321,7 @@ impl Type {
             hidden_environments: HiddenEnvironments::None,
             in_signature: false,
             elided_place: ElidedPlace::Infer,
+            hide_unshared_environments: false,
             optional_args: OptionalArgs::Unbound,
             number_elided: false,
             hide_unknown_effects: false,
@@ -377,11 +383,13 @@ impl Type {
         panic!("Infinite loop in follow_two!")
     }
 
-    /// True if any type variable in this type is still unbound. Row tails of effect and place
-    /// rows are ignored since open rows do not affect which implicits match a type.
-    pub fn has_unbound_type_variables(&self, bindings: &TypeBindings) -> bool {
+    /// True if a type variable is unbound, besides row tails and each one `ignored` returns true for
+    pub fn has_unbound_type_variables_besides(
+        &self, bindings: &TypeBindings, ignored: &dyn Fn(TypeVariableId) -> bool,
+    ) -> bool {
+        let unbound = |typ: &Type| typ.has_unbound_type_variables_besides(bindings, ignored);
         match self.follow(bindings) {
-            Type::Variable(_) => true,
+            Type::Variable(id) => !ignored(*id),
             Type::Primitive(_)
             | Type::Generic(_)
             | Type::UserDefined(_)
@@ -391,17 +399,14 @@ impl Type {
             | Type::Places(_)
             | Type::PlaceProjection(..) => false,
             Type::Function(function) => {
-                function.once.has_unbound_type_variables(bindings)
-                    || function.parameters.iter().any(|param| param.typ.has_unbound_type_variables(bindings))
-                    || function.environment.has_unbound_type_variables(bindings)
-                    || function.return_type.has_unbound_type_variables(bindings)
+                unbound(&function.once)
+                    || function.parameters.iter().any(|param| unbound(&param.typ))
+                    || unbound(&function.environment)
+                    || unbound(&function.return_type)
             },
-            Type::Application(constructor, args) => {
-                constructor.has_unbound_type_variables(bindings)
-                    || args.iter().any(|arg| arg.has_unbound_type_variables(bindings))
-            },
-            Type::Forall(_, typ) => typ.has_unbound_type_variables(bindings),
-            Type::Tuple(elements) => elements.iter().any(|element| element.has_unbound_type_variables(bindings)),
+            Type::Application(constructor, args) => unbound(constructor) || args.iter().any(unbound),
+            Type::Forall(_, typ) => unbound(typ),
+            Type::Tuple(elements) => elements.iter().any(unbound),
         }
     }
 
@@ -426,10 +431,7 @@ impl Type {
             },
             Type::Function(function) => {
                 let parameters = Self::follow_all_each(&function.parameters, |param| {
-                    param
-                        .typ
-                        .follow_all_opt(bindings, more_bindings)
-                        .map(|typ| ParameterType::new(typ, param.is_implicit))
+                    param.typ.follow_all_opt(bindings, more_bindings).map(|typ| param.with_type(typ))
                 });
 
                 let once = function.once.follow_all_opt(bindings, more_bindings);
@@ -523,10 +525,7 @@ impl Type {
             Type::Variable(id) => bindings_to_substitute.get(&Generic::Inferred(*id)).cloned(),
             Type::Function(function) => {
                 let parameters = Self::follow_all_each(&function.parameters, |param| {
-                    param
-                        .typ
-                        .substitute_opt(bindings_to_substitute, bindings_in_scope)
-                        .map(|typ| ParameterType::new(typ, param.is_implicit))
+                    param.typ.substitute_opt(bindings_to_substitute, bindings_in_scope).map(|typ| param.with_type(typ))
                 });
                 let environment = function.environment.substitute_opt(bindings_to_substitute, bindings_in_scope);
                 let return_type = function.return_type.substitute_opt(bindings_to_substitute, bindings_in_scope);
@@ -2145,20 +2144,36 @@ impl Type {
         }
     }
 
+    /// True if this is an effect with no operations, which no handler case can be reached through
+    pub(crate) fn is_empty_effect(&self, bindings: &TypeBindings, db: &impl DbGet<GetItem>) -> bool {
+        let Some((name, _)) = self.definition_head(bindings) else { return false };
+        let (item, _) = GetItem(name.top_level_item).get(db);
+        item.type_definition().is_some_and(|definition| definition.is_empty_effect())
+    }
+
     /// True if calling a function of this type may unwind, which is when a handler case exits the
     /// handle it belongs to instead of returning to the call. The callee can only reach such a case
-    /// by performing an effect, and calling a resume performs the effects of its handle.
+    /// by performing an operation of an effect, and calling a resume performs the effects of its
+    /// handle.
     ///
     /// The borrow checker records what a call drops when it unwinds where this holds, and the
     /// Mir builder only checks for unwinding after such calls.
-    pub(crate) fn call_may_unwind(&self, bindings: &TypeBindings) -> bool {
-        fn is_empty_row(row: &Type, bindings: &TypeBindings) -> bool {
-            let row = row.follow(bindings);
-            matches!(row, Type::Effects(_)) && row.effect_entries().iter().all(|entry| is_empty_row(entry, bindings))
-        }
+    pub(crate) fn call_may_unwind(&self, bindings: &TypeBindings, db: &impl DbGet<GetItem>) -> bool {
         match self.follow(bindings) {
-            Type::Function(function) => !is_empty_row(&function.effects, bindings),
+            Type::Function(function) => function.effects.row_may_unwind(bindings, db, &|_| false),
             _ => true,
+        }
+    }
+
+    /// True if performing this effect row may unwind, where each `is_pure` variable is empty
+    pub(crate) fn row_may_unwind(
+        &self, bindings: &TypeBindings, db: &impl DbGet<GetItem>, is_pure: &impl Fn(TypeVariableId) -> bool,
+    ) -> bool {
+        let row = self.follow(bindings);
+        match row {
+            Type::Effects(_) => row.effect_entries().iter().any(|entry| entry.row_may_unwind(bindings, db, is_pure)),
+            Type::Variable(id) => !is_pure(*id),
+            effect => !effect.is_empty_effect(bindings, db),
         }
     }
 
@@ -2196,6 +2211,8 @@ pub struct TypePrinter<'a, Db, Names> {
     pub(super) in_signature: bool,
     /// What an elided place means where a signature's type is being written
     pub(super) elided_place: ElidedPlace,
+    /// Write `=>` for an environment that is a type variable the type mentions nowhere else
+    hide_unshared_environments: bool,
     /// Which trailing arguments of a type constructor are omitted
     optional_args: OptionalArgs,
     /// Print each [Generic::Elided] with its id rather than as `_`, to tell them apart
@@ -2251,6 +2268,11 @@ impl<'a, Db, Names> TypePrinter<'a, Db, Names> {
         self.in_signature()
     }
 
+    pub fn hiding_unshared_environments(mut self) -> Self {
+        self.hide_unshared_environments = true;
+        self
+    }
+
     pub fn omitting_unknown_args(mut self) -> Self {
         self.optional_args = OptionalArgs::Unknown;
         self
@@ -2288,6 +2310,26 @@ where
     Db: DbGet<GetItem>,
     Names: NameStore,
 {
+    /// True if `typ` is a type variable occurring exactly once in the type being printed
+    fn is_unshared_variable(&self, typ: &Type) -> bool {
+        fn count(typ: &Type, target: &Type, bindings: &TypeBindings, mentions: &mut usize) {
+            typ.for_each_subterm(bindings, &mut |typ, bindings| match typ {
+                Type::Forall(generics, body) => {
+                    *mentions += generics.iter().filter(|generic| generic.as_type() == *target).count();
+                    count(body, target, bindings, mentions);
+                },
+                _ if typ == target => *mentions += 1,
+                _ => (),
+            });
+        }
+
+        let mut mentions = 0;
+        if matches!(typ, Type::Variable(_) | Type::Generic(_)) {
+            count(self.typ, typ, self.bindings, &mut mentions);
+        }
+        mentions == 1
+    }
+
     pub(super) fn fmt_type(&mut self, typ: &Type, parenthesize: bool, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match typ {
             Type::Primitive(PrimitiveType::ImplData(name)) => {
@@ -2297,7 +2339,10 @@ where
             Type::Primitive(primitive_type) => write!(f, "{primitive_type}"),
             Type::UserDefined(origin) => self.fmt_type_origin(*origin, f),
             Type::Generic(Generic::Named(origin)) => self.fmt_type_origin(*origin, f),
-            Type::Generic(Generic::Inferred(id)) => write!(f, "g{id}"),
+            Type::Generic(Generic::Inferred(id)) => match self.names.generic_name(*id) {
+                Some(name) => write!(f, "{name}"),
+                None => write!(f, "g{id}"),
+            },
             Type::Generic(generic @ Generic::Elided(_)) if self.number_elided => write!(f, "{generic}"),
             Type::Generic(Generic::Elided(_)) => write!(f, "{UNKNOWN_TYPE_STRING}"),
             Type::Variable(id) => {
@@ -2337,17 +2382,16 @@ where
                     HiddenEnvironments::None => false,
                     HiddenEnvironments::Inferred => !matches!(environment, Type::Generic(Generic::Named(_))),
                     HiddenEnvironments::All => true,
-                };
+                } || (self.hide_unshared_environments && self.is_unshared_variable(environment));
 
-                if hidden {
-                    write!(f, "{}", if has_env { " => " } else { " -> " })?;
-                } else {
-                    if has_env {
-                        write!(f, " [")?;
-                        self.fmt_type(&function.environment, false, f)?;
-                        write!(f, "]")?;
-                    }
+                if !has_env {
                     write!(f, " -> ")?;
+                } else if hidden {
+                    write!(f, " => ")?;
+                } else {
+                    write!(f, " [")?;
+                    self.fmt_type(environment, false, f)?;
+                    write!(f, "] -> ")?;
                 }
                 let returns_fn = matches!(function.return_type.follow(self.bindings), Type::Function(_));
                 self.fmt_type(&function.return_type, returns_fn, f)?;

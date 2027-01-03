@@ -1,0 +1,259 @@
+// A variable reassigned after a move is only dropped on the paths which reassigned it
+type S = x: I32
+
+impl drop_s: Drop S with
+    drop s = dbg "drop ${s.x}"
+
+type Pair = a: S, b: S
+
+take (s: S): Unit can Print =
+    dbg "take ${s.x}"
+    Std.Mem.forget s
+
+take_both (p: Pair): Unit can Print =
+    take p.a
+    take p.b
+
+effect Abort =
+    abort: fn I32 -> Never
+
+effect Tick =
+    tick: fn Unit -> Unit
+
+main () =
+    in_one_branch true
+    in_one_branch false
+
+    whole_in_one_branch true
+    whole_in_one_branch false
+
+    part_or_whole true
+    part_or_whole false
+
+    part_of_moved ()
+
+    in_loop 0
+    in_loop 2
+
+    moved_again_in_loop 2
+
+    whole_in_loop 2
+
+    in_handler true
+    in_handler false
+
+    before_unwinding true
+    before_unwinding false
+
+    in_loop_in_handler 1
+    in_loop_in_handler 2
+
+    in_handler_in_loop 3
+
+    in_resuming_branch ()
+
+    in_body_and_branch ()
+
+// Only one branch assigns `x` again, so that branch drops it
+in_one_branch (again: Bool): Unit can Print =
+    var x = S 1
+    take x
+    if again then x := S 2
+    dbg "end"
+
+// The branch assigns all of `p` after only `p.a` was moved
+whole_in_one_branch (again: Bool): Unit can Print =
+    var p = Pair (S 3) (S 4)
+    take p.a
+    if again then p := Pair (S 5) (S 6)
+    dbg "end"
+
+// Each branch assigns `p.a` again, one of them as part of `p`
+part_or_whole (part: Bool): Unit can Print =
+    var p = Pair (S 7) (S 8)
+    take p.a
+    if part then p.a := S 9 else p := Pair (S 10) (S 11)
+    dbg "end"
+
+// `p.a` is assigned after all of `p` was moved
+part_of_moved (): Unit can Print =
+    var p = Pair (S 12) (S 13)
+    take_both p
+    p.a := S 14
+    dbg "end"
+
+// `x` was moved before the loop, so each value assigned is dropped at the end of its iteration
+in_loop (n: I32): Unit can Print =
+    var x = S 15
+    take x
+    for i in 0 .. n do
+        x := S (20 + i)
+    dbg "end"
+
+// The body moves what it assigned, which leaves nothing to drop
+moved_again_in_loop (n: I32): Unit can Print =
+    var x = S 16
+    take x
+    for i in 0 .. n do
+        x := S (30 + i)
+        take x
+    dbg "end"
+
+// Only `p.a` was moved before the loop, so `p.b` is still assigned after it
+whole_in_loop (n: I32): Unit can Print =
+    var p = Pair (S 17) (S 18)
+    take p.a
+    for i in 0 .. n do
+        p := Pair (S (40 + i)) (S (50 + i))
+    dbg "end"
+
+// Whether the branch assigned `v` again is only known at runtime
+in_handler (aborts: Bool): Unit can Print =
+    var v = S 60
+    take v
+    handle
+        if aborts then abort 0
+    | abort _ -> v := S 61
+    dbg "end"
+
+// The body unwinds after it assigned `v` again
+before_unwinding (fails: Bool): Unit can Print =
+    var v = S 62
+    take v
+    handle
+        v := S 63
+        if fails then fail ()
+        take v
+    | fail () -> dbg "failed"
+    dbg "end"
+
+// The loop drops what each iteration assigned unless that iteration unwinds
+in_loop_in_handler (n: I32): Unit can Print =
+    var v = S 64
+    take v
+    handle
+        for i in 0 .. n do
+            v := S (70 + i)
+            if i == 1 then fail ()
+    | fail () -> dbg "failed"
+    dbg "end"
+
+// The loop checks the flag of `v` at the end of each iteration
+in_handler_in_loop (n: I32): Unit can Print =
+    var v = S 65
+    take v
+    for i in 0 .. n do
+        handle
+            v := S (80 + i)
+            if i == 1 then fail ()
+            take v
+        | fail () -> dbg "failed"
+    dbg "end"
+
+// A branch which resumes may run again, so whether `v` was assigned is only known at runtime
+in_resuming_branch (): Unit can Print =
+    var v = S 90
+    take v
+    handle
+        tick ()
+        tick ()
+    | tick () ->
+        v := S 91
+        resume ()
+    dbg "end"
+
+// The body and the branch each see the other's assignments to `v`
+in_body_and_branch (): Unit can Print =
+    var v = S 92
+    take v
+    handle
+        tick ()
+        v := S 93
+        tick ()
+        v := S 94
+    | tick () ->
+        v := S 95
+        resume ()
+    dbg "end"
+
+// args: --delete-binary --no-color
+// expected stderr:
+// take 1
+// drop 2
+// end
+// take 1
+// end
+// take 3
+// drop 4
+// drop 5
+// end
+// drop 6
+// take 3
+// end
+// drop 4
+// take 7
+// end
+// drop 9
+// drop 8
+// take 7
+// drop 8
+// end
+// drop 10
+// drop 11
+// take 12
+// take 13
+// end
+// drop 14
+// take 15
+// end
+// take 15
+// drop 20
+// drop 21
+// end
+// take 16
+// take 30
+// take 31
+// end
+// take 17
+// drop 18
+// drop 40
+// drop 50
+// drop 41
+// end
+// drop 51
+// take 60
+// end
+// drop 61
+// take 60
+// end
+// take 62
+// failed
+// end
+// drop 63
+// take 62
+// take 63
+// end
+// take 64
+// drop 70
+// end
+// take 64
+// drop 70
+// failed
+// end
+// drop 71
+// take 65
+// take 80
+// failed
+// drop 81
+// take 82
+// end
+// take 90
+// drop 91
+// end
+// drop 91
+// take 92
+// drop 95
+// drop 93
+// drop 95
+// end
+// drop 94

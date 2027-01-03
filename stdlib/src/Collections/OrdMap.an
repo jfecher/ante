@@ -19,14 +19,14 @@ empty () {cmp: Cmp k c}: OrdMap k v c = OrdMap cmp (null ()) 0
 /// Create a map from the given stream.
 /// Keep the first key and last value for equal keys.
 #pub
-of (pairs: s) {Stream s (k, v) e} {Cmp k c} {Drop k d} {Drop v d}: OrdMap k v c can Panic, e, d =
+of (pairs: s) {Stream s (k, v) e} {Cmp k c}: OrdMap k v c can Panic, e =
     var map = empty ()
     extend map pairs
     map
 
 /// Insert each pair from `pairs`. Replace old values for equal keys.
 #pub
-extend (map: mut OrdMap k v) (pairs: s) {Stream s (k, v) e} {Drop k d} {Drop v d}: Unit can Panic, e, d, Mutate 'map =
+extend (map: mut OrdMap k v) (pairs: s) {Stream s (k, v) e}: Unit can Panic, e, Mutate 'map =
     iter pairs fn (key, value) -> ignore (insert map key value)
 
 /// Returns the number of entries.
@@ -53,7 +53,7 @@ contains (map: ref OrdMap k v) (key: ref k): Bool = find map key != null ()
 /// If the key exists, keep it, replace its value and return the old value.
 /// Returns None for a new key.
 #pub
-insert (map: mut OrdMap k v) (key: k) (value: v) {Drop k d}: Maybe v can Panic, d, Mutate 'map =
+insert (map: mut OrdMap k v) (key: k) (value: v): Maybe v can Panic, Mutate 'map =
     root, previous = insert_node map.root map.cmp key value
     map.root := root
     if previous is None then map.count += 1
@@ -62,7 +62,7 @@ insert (map: mut OrdMap k v) (key: k) (value: v) {Drop k d}: Maybe v can Panic, 
 
 /// Remove the key and return its value. Returns None if the key is missing.
 #pub
-remove (map: mut OrdMap k v) (key: ref k) {Drop k d}: Maybe v can d, Mutate 'map =
+remove (map: mut OrdMap k v) (key: ref k): Maybe v can Mutate 'map =
     root, removed = remove_node map.root map.cmp key
     map.root := root
     if removed == null () then return None
@@ -75,7 +75,7 @@ remove (map: mut OrdMap k v) (key: ref k) {Drop k d}: Maybe v can d, Mutate 'map
 
 /// Remove and drop every entry.
 #pub
-clear (map: mut OrdMap k v) {Drop k d} {Drop v d}: Unit can d, Mutate 'map =
+clear (map: mut OrdMap k v): Unit can Mutate 'map =
     root = map.root
     map.root := null ()
     map.count := 0
@@ -117,7 +117,7 @@ impl stream_ref_ordmap: Stream (ref 'm OrdMap k v) (ref 'm! k, ref 'm! v) pure w
 
 /// Drop all keys and values and free the tree nodes.
 #pub
-impl drop_ordmap {Drop k d} {Drop v d}: Drop (OrdMap k v c) d with
+impl drop_ordmap: Drop (OrdMap k v c) with
     drop map = drop_nodes map.root
 
 type Node k v =
@@ -140,7 +140,7 @@ find (map: ref OrdMap k v) (key: ref k): Ptr (Node k v) =
 
     node
 
-insert_node (node: Ptr (Node k v)) (cmp: Cmp k c) (key: k) (value: v) {Drop k d}: (Ptr (Node k v), Maybe v) can Panic, d =
+insert_node (node: Ptr (Node k v)) (cmp: Cmp k c) (key: k) (value: v): (Ptr (Node k v), Maybe v) can Panic =
     if node == null () then
         new_node = malloc (size_of (MkType: Type (Node k v)))
         if new_node == null () then panic "Ran out of memory while inserting into OrdMap"
@@ -246,16 +246,28 @@ stream_nodes (node: Ptr (Node k v)): Unit can Emit (Ptr (Node k v)) =
     emit node
     stream_nodes entry.right
 
+/// The nodes of a tree which are yet to be consumed
+type Subtree k v =
+    root: Ptr (Node k v)
+
+impl drop_subtree: Drop (Subtree k v) with
+    drop tree = drop_nodes tree.root
+
 consume_nodes (node: Ptr (Node k v)): Unit can Emit (k, v) =
     if node == null () then return ()
 
     entry = trust_me do deref_ptr node
     free node
+    // The remaining entries are dropped if an `emit` unwinds
+    key = entry.key
+    value = entry.value
+    right = Subtree entry.right
     consume_nodes entry.left
-    emit (entry.key, entry.value)
+    emit (key, value)
+    forget right
     consume_nodes entry.right
 
-drop_nodes (node: Ptr (Node k v)) {Drop k d} {Drop v d}: Unit can d =
+drop_nodes (node: Ptr (Node k v)): Unit =
     if node == null () then return ()
 
     entry = trust_me do deref_ptr node

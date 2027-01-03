@@ -6,8 +6,8 @@ use crate::{
     cli::GenericsStrategy,
     find_files::main_function,
     incremental::{
-        AllDefinitions, GetCrateGraph, GetItem, GetItemRaw, GetTypeBody, OverflowChecks, Parse, TargetPointerSize,
-        TypeCheck,
+        AllDefinitions, DropImpl, GetCrateGraph, GetItem, GetItemRaw, GetTypeBody, OverflowChecks, Parse,
+        TargetPointerSize, TypeCheck,
     },
     name_resolution::namespace::CrateId,
     parser::ids::TopLevelId,
@@ -22,6 +22,7 @@ where
         + DbGet<GetItem>
         + DbGet<GetItemRaw>
         + DbGet<GetTypeBody>
+        + DbGet<DropImpl>
         + DbGet<GetCrateGraph>
         + DbGet<AllDefinitions>
         + DbGet<Parse>
@@ -40,6 +41,7 @@ where
             builder::build_program(compiler, mains, true)
         }
     });
+    program.add_resume_drop();
     program.lower_effects(show_time);
     program
 }
@@ -52,6 +54,7 @@ where
         + DbGet<GetItem>
         + DbGet<GetItemRaw>
         + DbGet<GetTypeBody>
+        + DbGet<DropImpl>
         + DbGet<GetCrateGraph>
         + DbGet<AllDefinitions>
         + DbGet<Parse>
@@ -75,7 +78,15 @@ where
             program = pass(program, "lower closures", &Program::lower_closures);
         },
         GenericsStrategy::Existential => {
-            program = pass(program, "existentialize", &|program| program.existentialize(ptr_size));
+            program = pass(program, "existentialize", &|mut program| {
+                let glue = program.add_drop_glue(super::Type::tuple(Vec::new()));
+                program.resolve_drops(&glue);
+                let mut program = program.existentialize(ptr_size, &glue);
+                // Most of the glue is for types no type info drops
+                // TODO: Only add glue for the types which are dropped
+                program.remove_unreachable_definitions();
+                program
+            });
         },
     }
     program = pass(program, "erase zero-sized", &Program::erase_zero_sized);

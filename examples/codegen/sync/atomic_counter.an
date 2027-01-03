@@ -1,5 +1,5 @@
 import Std.Sync.Thread.spawn
-import Std.Sync.Atomic.module, type, impl
+import Std.Sync.Atomic.module, type
 
 // Two threads each increment a shared lock-free atomic 1000 times.
 // The final value should be exactly 2000 with no lost updates.

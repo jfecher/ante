@@ -52,6 +52,12 @@ capture_inner_then_whole () =
         consume whole
         consume _f
 
+// `first` is `whole.a` in one alternative and `whole.b` in the other, so moving it moves neither for certain
+moved_from_either_field () =
+    p = Pair (Resource 12) (Resource 13)
+    match p
+    | _whole @ (Pair first (Resource 0) | Pair _ first) -> consume first
+
 main () = ()
 
 // args: --check --no-color
@@ -101,5 +107,11 @@ main () = ()
 //    |                 ^^^^^
 // 53 |         consume _f
 // 
-// Found 6 errors and 0 warnings
+// examples/typechecking/alias_affine.an:59:68
+// 58 |     match p
+//    |     // error: Cannot move _whole.a because each alternative binds it to a different part of the aliased value
+// 59 |     | _whole @ (Pair first (Resource 0) | Pair _ first) -> consume first
+//    |                                                                    ^^^^^
+// 
+// Found 7 errors and 0 warnings
 

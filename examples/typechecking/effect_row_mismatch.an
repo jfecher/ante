@@ -81,7 +81,7 @@ effect_past_variable (k: fn Unit -> Unit can e) (l: fn Unit -> Unit can Log) =
 
 main () = ()
 
-impl drop_boxed: Drop (Boxed e) pure with
+impl drop_boxed: Drop (Boxed e) with
     drop _ = ()
 
 // args: --check --no-color

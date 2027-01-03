@@ -169,7 +169,7 @@ is_live (d: ref Data k v) (i: U32) (limit: U32): Bool =
     wrapping_sub (load_unordered m.superseded_at) 1 >= limit - 1 and load_unordered m.link < removed_bit
 
 /// Drops whichever of the key and value the entry at log position `i` owns
-drop_entry (d: ref Data k v) (i: U32) {Drop k e} {Drop v e}: Unit can e =
+drop_entry (d: ref Data k v) (i: U32): Unit =
     trust_me do
     entry = entry_at d i
     link = (meta_at d i).link.value
@@ -182,7 +182,7 @@ drop_entry (d: ref Data k v) (i: U32) {Drop k e} {Drop v e}: Unit can e =
         drop (deref entry.key)
 
 /// Drops every entry that `d` owns
-drop_owned (d: ref Data k v) {Drop k e} {Drop v e}: Unit can e =
+drop_owned (d: ref Data k v): Unit =
     iter (d.fork_point .. d.written.value) (drop_entry d _)
 
 free_data (data: Ptr (Data k v)): Unit =
@@ -243,7 +243,7 @@ empty () {hasher: Hash k h}: SeqMap k v h = SeqMap hasher 0 0 (null ())
 /// Create a map with the elements of the given stream.
 /// Any repeated keys in the stream will overwrite their previous values.
 #pub
-of (stream: s) {Stream s (k, v) e} {Hash k h} {Eq k e} {Drop k d} {Drop v d}: SeqMap k v h can e, d =
+of (stream: s) {Stream s (k, v) e} {Hash k h} {Eq k e}: SeqMap k v h can e =
     foldl stream (empty ()) fn acc (key, value) -> insert acc key value
 
 /// Returns the index and contents of the slot for `key`, or of the empty slot where it would go.
@@ -277,7 +277,7 @@ build_index (d: ref Data k v) (hasher: Hash k h) (dense: Bool): Unit =
 
 /// Undoes every entry from log position `len` onward.
 /// Requires that no other map can read those entries.
-rollback (d: ref Data k v) (hasher: Hash k h) (len: U32) (exclusive: Bool) {Drop k e} {Drop v e}: Unit can e =
+rollback (d: ref Data k v) (hasher: Hash k h) (len: U32) (exclusive: Bool): Unit =
     end = peek d.written exclusive
     var i = end
     // Undoing the newest entry first empties slots in the reverse of the order they were filled,
@@ -307,7 +307,7 @@ rollback (d: ref Data k v) (hasher: Hash k h) (len: U32) (exclusive: Bool) {Drop
 
 /// Merges each parent of `child` into it for as long as `child` is that parent's only user.
 /// `child` takes ownership of the entries it borrowed and the parent is freed.
-collapse_parents (child: mut Data k v) {Drop k e} {Drop v e}: Unit can e, Mutate 'child =
+collapse_parents (child: mut Data k v): Unit can Mutate 'child =
     // Another map is already collapsing this Data
     if compare_and_swap_acq_rel child.collapsing 0 1 != 0 then
         return ()
@@ -349,7 +349,7 @@ disown (d: ref Data k v) (i: U32): Unit =
 
 /// Merges the parent of a branch into it. The parent is a branch with the same prefix.
 /// Requires that `child` is the parent's only user.
-adopt_tail (child: mut Data k v) {Drop k e} {Drop v e}: Unit can e, Mutate 'child =
+adopt_tail (child: mut Data k v): Unit can Mutate 'child =
     parent = trust_me do ptr_to_ref child.parent
     iter (child.fork_point .. parent.written.value) (drop_entry parent _)
     grandparent = parent.parent
@@ -360,7 +360,7 @@ adopt_tail (child: mut Data k v) {Drop k e} {Drop v e}: Unit can e, Mutate 'chil
 
 /// Merges a branch and its prefix into `child`, which was copied from that branch.
 /// Returns false if anything else still uses the branch or the prefix.
-adopt_branch (child: mut Data k v) {Drop k e} {Drop v e}: Bool can e, Mutate 'child =
+adopt_branch (child: mut Data k v): Bool can Mutate 'child =
     branch = trust_me do ptr_to_ref child.parent
     collapse_parents branch
     // The branch still borrows from another branch
@@ -392,7 +392,7 @@ adopt_branch (child: mut Data k v) {Drop k e} {Drop v e}: Bool can e, Mutate 'ch
 
 /// Gives up one reference to `data`. A Data with no references left is freed along with its
 /// reference to its parent.
-release (var data: Ptr (Data k v)) {Drop k d} {Drop v d}: Unit can d =
+release (var data: Ptr (Data k v)): Unit =
     while data != null () do
         current = trust_me do ptr_to_ref data
         if fetch_sub_acq_rel current.rc 1 != 1 then break
@@ -404,7 +404,7 @@ release (var data: Ptr (Data k v)) {Drop k d} {Drop v d}: Unit can d =
 
 /// Called when `map` is dropped. If `map` was the leader of a shared log then no other map
 /// can read the entries past `pinned` and they are undone.
-discard_unseen (map: ref SeqMap k v h) {Drop k d} {Drop v d}: Unit can d =
+discard_unseen (map: ref SeqMap k v h): Unit =
     data = trust_me do ptr_to_ref map.data
     if load_acquire data.rc != 1 then
         pinned = load_acquire data.pinned
@@ -412,7 +412,7 @@ discard_unseen (map: ref SeqMap k v h) {Drop k d} {Drop v d}: Unit can d =
             rollback data map.hasher pinned false
 
 /// Moves `map` to a Data that no other map uses. Called when `map` cannot append to its shared log.
-fork (map: SeqMap k v h) {Drop k d} {Drop v d}: SeqMap k v h can d =
+fork (map: SeqMap k v h): SeqMap k v h =
     old = trust_me do ptr_to_ref map.data
     // A branch stays on its prefix until it stores as many entries as the prefix does
     if old.start != 0 then
@@ -436,7 +436,7 @@ branch_off (var map: SeqMap k v h): SeqMap k v h =
 
 /// Moves `map` from one branch to a new branch with the same prefix.
 /// The new branch borrows the entries that the old branch stores itself.
-branch_again (var map: SeqMap k v h) {Drop k d} {Drop v d}: SeqMap k v h can d =
+branch_again (var map: SeqMap k v h): SeqMap k v h =
     old = trust_me do ptr_to_ref map.data
     collapse_parents old
 
@@ -501,7 +501,7 @@ is_visible (map: ref SeqMap k v h) (i: U32): Bool =
     else is_live (trust_me do ptr_to_ref d.prefix) i d.start and not is_hidden map i
 
 /// Moves `map` to a new Data holding only its current entries, which it borrows from the old Data
-copy_live (var map: SeqMap k v h) {Drop k d} {Drop v d}: SeqMap k v h can d =
+copy_live (var map: SeqMap k v h): SeqMap k v h =
     old = trust_me do ptr_to_ref map.data
     collapse_parents old
 
@@ -556,7 +556,7 @@ grow (var map: SeqMap k v h): SeqMap k v h =
 
 /// Makes room for another entry in the full log of `map`.
 /// Requires that `map` is the only user of its Data.
-make_room (var map: SeqMap k v h) {Drop k d} {Drop v d}: SeqMap k v h can d =
+make_room (var map: SeqMap k v h): SeqMap k v h =
     d = trust_me do ptr_to_ref map.data
     collapse_parents d
     // A branch grows until it stores as many entries as its prefix does. A map that is not a
@@ -583,7 +583,7 @@ write_state (map: ref SeqMap k v h): U32 =
     else not_ready
 
 /// Makes `map` the only user of a Data that has room for another entry
-make_ready (var map: SeqMap k v h) {Drop k d} {Drop v d}: SeqMap k v h can d =
+make_ready (var map: SeqMap k v h): SeqMap k v h =
     if map.data == null () then
         map.data := new_data 0 initial_cap
         return map
@@ -612,7 +612,7 @@ publish (var map: SeqMap k v h) (slot_index: U32) (slot: U32) (exclusive: Bool):
 
 /// Replaces the value of the key's newest entry in place. Returns true if that entry was a removal.
 /// Requires that only the caller's map can read the entry.
-overwrite (d: ref Data k v) (slot_index: U32) (slot: U32) (key: k) (value: v) (exclusive: Bool) {Drop k e} {Drop v e}: Bool can e = trust_me do
+overwrite (d: ref Data k v) (slot_index: U32) (slot: U32) (key: k) (value: v) (exclusive: Bool): Bool = trust_me do
     newest = log_position_of d slot
     entry = entry_at d newest
     if band slot d.slot_removed_bit == 0 then
@@ -633,7 +633,7 @@ overwrite (d: ref Data k v) (slot_index: U32) (slot: U32) (key: k) (value: v) (e
 
 /// Turns the key's newest entry into a removal in place.
 /// Requires that only the caller's map can read the entry.
-mark_removed (d: ref Data k v) (slot_index: U32) (slot: U32) (exclusive: Bool) {Drop v e}: Unit can e = trust_me do
+mark_removed (d: ref Data k v) (slot_index: U32) (slot: U32) (exclusive: Bool): Unit = trust_me do
     newest = log_position_of d slot
     m = meta_at d newest
     put m.link (bor m.link.value (bor removed_bit owns_key_bit)) exclusive
@@ -646,7 +646,7 @@ mark_removed (d: ref Data k v) (slot_index: U32) (slot: U32) (exclusive: Bool) {
 /// Runs in roughly O(1) amortized time, though can be O(N) over the shared chain with
 /// worst-case sharing patterns.
 #pub
-insert (var map: SeqMap k v h) (key: k) (value: v) {Eq k e} {Drop k d} {Drop v d}: SeqMap k v h can e, d =
+insert (var map: SeqMap k v h) (key: k) (value: v) {Eq k e}: SeqMap k v h can e =
     if map.data == null () then
         return insert_version map key value
 
@@ -676,7 +676,7 @@ insert (var map: SeqMap k v h) (key: k) (value: v) {Eq k e} {Drop k d} {Drop v d
 
 /// The slow path of `insert`. It handles a shared Data, a full log, a branch and a key whose
 /// newest entry cannot be changed in place.
-insert_version (map: SeqMap k v h) (key: k) (value: v) {Eq k e} {Drop k d} {Drop v d}: SeqMap k v h can e, d =
+insert_version (map: SeqMap k v h) (key: k) (value: v) {Eq k e}: SeqMap k v h can e =
     state = write_state map
     var map = if state == not_ready then make_ready map else map
     exclusive = state != leader
@@ -729,7 +729,7 @@ hide_prefix_entry (d: ref Data k v) (hash: U32) (key: ref k) (exclusive: Bool) {
 /// Runs in roughly O(1) amortized time, though can be O(N) over the shared chain with
 /// worst-case sharing patterns.
 #pub
-insert_with (map: SeqMap k v h) (key: k) (value: v) (update: once fn v -> v can e) {Eq k e} {Clone v} {Drop k d} {Drop v d}: SeqMap k v h can e, d =
+insert_with (map: SeqMap k v h) (key: k) (value: v) (update: once fn v -> v can e) {Eq k e} {Clone v}: SeqMap k v h can e =
     // The value is updated in place when only this map can read the key's newest entry
     if map.data != null () then
         d = trust_me do ptr_to_ref map.data
@@ -739,7 +739,12 @@ insert_with (map: SeqMap k v h) (key: k) (value: v) (update: once fn v -> v can 
             _, slot = find_slot d (hash_of map.hasher key) key exclusive
             if slot != empty_slot and band slot d.slot_removed_bit == 0 and log_position_of d slot >= private then
                 held = ref_to_ptr (entry_at d (log_position_of d slot)).value
-                trust_me do ptr_store held (update (deref_ptr held))
+                // `value` takes the old one's place while `update` runs, in case `update` unwinds
+                old = trust_me do deref_ptr held
+                trust_me do ptr_store held value
+                new_value = update old
+                drop (trust_me do deref_ptr held)
+                trust_me do ptr_store held new_value
                 return map
 
     new_value = match get (ref map) (ref key)
@@ -753,7 +758,7 @@ insert_with (map: SeqMap k v h) (key: k) (value: v) (update: once fn v -> v can 
 /// Runs in roughly O(1) amortized time, though can be O(N) over the shared chain with
 /// worst-case sharing patterns.
 #pub
-remove (var map: SeqMap k v h) (key: ref k) {Eq k e} {Drop k d} {Drop v d}: SeqMap k v h can e, d =
+remove (var map: SeqMap k v h) (key: ref k) {Eq k e}: SeqMap k v h can e =
     if map.data == null () then
         return map
 
@@ -774,7 +779,7 @@ remove (var map: SeqMap k v h) (key: ref k) {Eq k e} {Drop k d} {Drop v d}: SeqM
 
 /// The slow path of `remove`. It handles a shared Data, a branch and a key whose newest entry
 /// cannot be changed in place.
-remove_version (map: SeqMap k v h) (key: ref k) {Eq k e} {Drop k d} {Drop v d}: SeqMap k v h can e, d =
+remove_version (map: SeqMap k v h) (key: ref k) {Eq k e}: SeqMap k v h can e =
     if not contains map key then
         return map
 
@@ -972,7 +977,7 @@ impl clone_seqmap: Clone (SeqMap k v h) with
         SeqMap map.hasher map.log_len (map.count) map.data
 
 #pub
-impl drop_seqmap {Drop k e} {Drop v e}: Drop (SeqMap k v h) e with
+impl drop_seqmap: Drop (SeqMap k v h) with
     drop map =
         if map.data != null () then
             discard_unseen map

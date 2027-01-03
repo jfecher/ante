@@ -379,6 +379,9 @@ struct ModuleContext<'ctx> {
     /// The integer type the size of a pointer, which is costly to look up
     pointer_sized_int: IntType<'ctx>,
 
+    /// The sizes and alignments of the target machine
+    target_data: inkwell::targets::TargetData,
+
     /// Positioned by [Self::entry_alloca] at the start of the current function
     alloca_builder: Builder<'ctx>,
 
@@ -402,6 +405,7 @@ impl<'ctx> ModuleContext<'ctx> {
         let pointer_sized_int = llvm.ptr_sized_int_type(&target_data, None);
         Self {
             pointer_sized_int,
+            target_data,
             llvm,
             module,
             program,
@@ -837,7 +841,9 @@ impl<'ctx> ModuleContext<'ctx> {
             PrimitiveType::Int(kind) => self.convert_integer_kind(kind).into(),
             PrimitiveType::Float(FloatKind::F32) => self.llvm.f32_type().into(),
             PrimitiveType::Float(FloatKind::F64) => self.llvm.f64_type().into(),
-            PrimitiveType::NoClosureEnv => unreachable!("Cannot convert NoClosureEnv"),
+            PrimitiveType::NoClosureEnv | PrimitiveType::ResumeEnv => {
+                unreachable!("Cannot convert `{primitive_type}`")
+            },
         }
     }
 
@@ -1127,6 +1133,7 @@ impl<'ctx> ModuleContext<'ctx> {
                 let struct_llvm_type = self.convert_type(struct_type).into_struct_type();
                 self.builder.build_struct_gep(struct_llvm_type, struct_ptr, *index, "").unwrap().into()
             },
+            Prim::DropOf(_) => unreachable!("DropOf remaining in LLVM codegen"),
             Prim::SizeOf(_) | Prim::ArrayLen(_) => unreachable!("sizes are constants once generics are removed"),
             Prim::AtomicLoad { pointer, ordering } => {
                 let ptr = self.lookup_value(pointer).into_pointer_value();
@@ -1410,7 +1417,12 @@ impl<'ctx> ModuleContext<'ctx> {
             },
             _ => (),
         }
-        let alloca = self.entry_alloca(value.get_type());
+        // The slot fits the larger of the two types, so the load never reads past what was allocated
+        let (from, data) = (value.get_type(), &self.target_data);
+        let slot = if data.get_abi_size(&result_type) > data.get_abi_size(&from) { result_type } else { from };
+        let alloca = self.entry_alloca(slot);
+        let align = data.get_abi_alignment(&result_type).max(data.get_abi_alignment(&from));
+        alloca.as_instruction().unwrap().set_alignment(align).unwrap();
         self.builder.build_store(alloca, value).unwrap();
         self.builder.build_load(result_type, alloca, "").unwrap()
     }

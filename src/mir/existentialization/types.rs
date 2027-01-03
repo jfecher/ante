@@ -125,6 +125,7 @@ impl<'a> Types<'a> {
         }
         let lowered = match typ.kind() {
             TypeKind::Primitive(PrimitiveType::NoClosureEnv) => Type::UNIT,
+            TypeKind::Primitive(PrimitiveType::ResumeEnv) => Type::POINTER,
             TypeKind::Primitive(_) | TypeKind::U32(_) => *typ,
             TypeKind::Tuple(fields) => Type::tuple(mapvec(fields.iter(), |field| self.lower(field))),
             TypeKind::Union(variants) => {

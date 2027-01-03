@@ -133,13 +133,13 @@ reassigned_in_every_branch (cond: Bool) =
 
 main () = ()
 
-impl drop_noncopy: Drop NonCopy pure with
+impl drop_noncopy: Drop NonCopy with
     drop _ = ()
 
-impl drop_resource: Drop Resource pure with
+impl drop_resource: Drop Resource with
     drop _ = ()
 
-impl drop_two {Drop t d}: Drop (Two t) d with
+impl drop_two: Drop (Two t) with
     drop _ = ()
 
 // args: --check --no-color

@@ -51,9 +51,9 @@ close (file: File): Unit can Fs =
     drop file
 
 #pub
-impl drop_file: Drop File Fs with
+impl drop_file: Drop File with
     drop f =
-        _ = fclose f.c_file
+        _ = fclose_on_drop f.c_file
 
 /// Convenience function for using feof with better types
 #pub

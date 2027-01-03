@@ -141,12 +141,6 @@ type Mismatch (n: type) =
 //    |                ^
 // 49 |     extra: n
 // 
-// examples/typechecking/kinds.an:51:16
-//    | // error: _array goes out of scope without being moved, but its type Array n t does not implement Drop
-//    | // note: Move it, implement `Drop` for its type, add a `Drop` constraint, or consume it with `Std.Mem.forget`
-// 51 | bad_fn (x: n) (_array: Array n t) = x
-//    |                ^^^^^^
-// 
 // examples/typechecking/kinds.an:51:30
 //    | // error: Expected a type constructor of kind U32, but found one of kind type
 // 51 | bad_fn (x: n) (_array: Array n t) = x
@@ -158,5 +152,5 @@ type Mismatch (n: type) =
 // 55 |     arr: Array n I32
 //    |                ^
 // 
-// Found 10 errors and 0 warnings
+// Found 9 errors and 0 warnings
 

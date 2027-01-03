@@ -128,7 +128,7 @@ fn desugar_trait_impl(impl_: &TraitImpl, impl_name: TopLevelName, context: &mut 
         context.push_expr(lambda, location)
     };
 
-    let impl_info = Some(Box::new(cst::ImplInfo { name: impl_name, constructor }));
+    let impl_info = Some(Box::new(cst::ImplInfo { name: impl_name }));
     Definition { impl_info, ..Definition::new(true, false, pattern, rhs) }
 }
 
@@ -208,6 +208,11 @@ impl TraitDefinition {
     /// The top-level item defining this trait
     pub fn id(&self) -> TopLevelId {
         self.item.id
+    }
+
+    /// True if the trait is `#coherent`: each type has at most one impl of it
+    pub fn is_coherent(&self) -> bool {
+        self.item.is_coherent()
     }
 
     /// The name of this trait's type, which [Self::get] accepts

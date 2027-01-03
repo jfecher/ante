@@ -2,7 +2,7 @@
 // may not refer to anything the branch owns
 type Box = value: I32
 
-impl drop_box: Drop Box pure with
+impl drop_box: Drop Box with
     drop _ = ()
 
 effect Ask =

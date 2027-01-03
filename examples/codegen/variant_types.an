@@ -80,28 +80,28 @@ main () =
     set_loc (mut e)
     println (loc e)
 
-impl drop_expr: Drop Expr pure with
+impl drop_expr: Drop Expr with
     drop _ = ()
 
-impl drop_pair: Drop Pair pure with
+impl drop_pair: Drop Pair with
     drop _ = ()
 
-impl drop_shape: Drop Shape pure with
+impl drop_shape: Drop Shape with
     drop _ = ()
 
-impl drop_expr_pair2: Drop Expr.Pair2 pure with
+impl drop_expr_pair2: Drop Expr.Pair2 with
     drop _ = ()
 
-impl drop_expr_var: Drop Expr.Var pure with
+impl drop_expr_var: Drop Expr.Var with
     drop _ = ()
 
-impl drop_pair_two: Drop Pair.Two pure with
+impl drop_pair_two: Drop Pair.Two with
     drop _ = ()
 
-impl drop_shape_circle: Drop Shape.Circle pure with
+impl drop_shape_circle: Drop Shape.Circle with
     drop _ = ()
 
-impl drop_shape_square: Drop Shape.Square pure with
+impl drop_shape_square: Drop Shape.Square with
     drop _ = ()
 
 // args: --delete-binary --no-color

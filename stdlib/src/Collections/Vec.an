@@ -20,6 +20,13 @@ len (v: ref Vec a) = v.len
 #pub
 capacity (v: ref Vec a) = v.cap
 
+/// Create an empty Vec with space for `capacity` elements
+#pub
+with_capacity (capacity: Usz): Vec t can Panic =
+    var v = empty ()
+    reserve v capacity
+    v
+
 /// Create a new Vec with the elements from the given stream
 #pub
 of (stream: s) {Stream s t e}: Vec t can Panic, e =
@@ -56,7 +63,7 @@ deallocate (data: Ptr t): Unit =
         free data
 
 /// Push an element onto the end of the vector.
-/// Resizes if necessary.
+/// Resizes if necessary. The element is dropped if resizing panics.
 #pub
 push (v: mut Vec t) (elem: t): Unit can Panic, Mutate 'v =
     if v.len >= v.cap then
@@ -187,7 +194,7 @@ swap (v: mut Vec t) (i: Usz) (j: Usz): Unit can Fail, Mutate 'v! = trust_me do
     v.data.[j] := tmp
 
 /// Insert `elem` at `idx`, shifting elements at `[idx, len)` one position right.
-/// Fails if `idx > len`.
+/// Fails if `idx > len`, dropping the element.
 #pub
 insert (v: mut Vec t) (idx: Usz) (elem: t): Unit can Fail, Panic, Mutate 'v = trust_me do
     if idx > v.len then fail ()
@@ -215,7 +222,7 @@ dedup (v: mut Vec t) {Eq t e} {Copy t}: Unit can e, Mutate 'v = trust_me do
 /// Shrink the vector to at most `new_len` elements, dropping any tail.
 /// Does nothing if `new_len >= len v`.
 #pub
-truncate (v: mut Vec t) (new_len: Usz) {Drop t e}: Unit can e, Mutate 'v =
+truncate (v: mut Vec t) (new_len: Usz): Unit can Mutate 'v =
     if new_len >= v.len then return ()
     for i in new_len .. v.len do
         drop (trust_me do deref v.data.[i])
@@ -224,19 +231,28 @@ truncate (v: mut Vec t) (new_len: Usz) {Drop t e}: Unit can e, Mutate 'v =
 /// Remove and drop every element.
 /// After being cleared, a Vec's length will be zero, but its capacity will be unchanged.
 #pub
-clear (v: mut Vec t) {Drop t e}: Unit can e, Mutate 'v =
+clear (v: mut Vec t): Unit can Mutate 'v =
     truncate v 0
 
-insertion_sort (var data: Ptr t) (start: Usz) (end: Usz) (cmp: ref (fn (ref t) (ref t) [env] -> Bool can e)): Unit can e = trust_me do
-    for i in (start + 1) .. end do
-        elem = deref data.[i]
-        var j = i
-        while j > start and cmp (ref elem) data.[j - 1] do
-            data.[j] := deref data.[j - 1]
-            j -= 1
-        data.[j] := elem
+// An element taken out of `data`, which goes back in at `pos` when dropped
+type Hole t =
+    data: Ptr t
+    pos: Usz
+    elem: t
 
-merge_runs (src: Ptr t) (var dst: Ptr t) (lo: Usz) (mid: Usz) (hi: Usz) (cmp: ref (fn (ref t) (ref t) [env] -> Bool can e)): Unit can e = trust_me do
+impl drop_hole: Drop (Hole t) with
+    drop (hole: Hole t) = trust_me do
+        var data = hole.data
+        data.[hole.pos] := hole.elem
+
+insertion_sort (var data: Ptr t) (start: Usz) (end: Usz) (cmp: ref (fn (ref t) (ref t) => Bool can e)): Unit can e = trust_me do
+    for i in (start + 1) .. end do
+        var hole = Hole data i (deref data.[i])
+        while hole.pos > start and cmp (ref hole.elem) data.[hole.pos - 1] do
+            data.[hole.pos] := deref data.[hole.pos - 1]
+            hole.pos -= 1
+
+merge_runs (src: Ptr t) (var dst: Ptr t) (lo: Usz) (mid: Usz) (hi: Usz) (cmp: ref (fn (ref t) (ref t) => Bool can e)): Unit can e = trust_me do
     elem_size = size_of (MkType: Type t)
     var left = lo
     var right = mid
@@ -252,7 +268,20 @@ merge_runs (src: Ptr t) (var dst: Ptr t) (lo: Usz) (mid: Usz) (hi: Usz) (cmp: re
     memcpy (offset dst out) (offset src left) ((mid - left) * elem_size)
     memcpy (offset dst (out + mid - left)) (offset src right) ((hi - right) * elem_size)
 
-merge_sort (data: Ptr t) (n: Usz) (cmp: fn (ref t) (ref t) [env] -> Bool) {Drop env pure}: Unit =
+// `src` holds every element between passes, and is copied back to `data` when dropped
+type Passes t =
+    data: Ptr t
+    buffer: Ptr t
+    src: Ptr t
+    len: Usz
+
+impl drop_passes: Drop (Passes t) with
+    drop (passes: Passes t) =
+        if passes.src != passes.data then
+            memcpy passes.data passes.src (passes.len * size_of (MkType: Type t))
+        deallocate passes.buffer
+
+merge_sort (data: Ptr t) (n: Usz) (cmp: fn (ref t) (ref t) => Bool): Unit =
     run_len = 16usz
     var run_start = 0usz
     while run_start < n do
@@ -262,30 +291,22 @@ merge_sort (data: Ptr t) (n: Usz) (cmp: fn (ref t) (ref t) [env] -> Bool) {Drop 
 
     if n <= run_len then return ()
 
-    elem_size = size_of (MkType: Type t)
-    buffer: Ptr t = allocate n
-    var src = data
-    var dst = buffer
+    var passes = Passes data (allocate n) data n
     var width = run_len
     while width < n do
+        dst = if passes.src == data then passes.buffer else data
         var lo = 0usz
         while lo < n do
             mid = if n - lo < width then n else lo + width
             hi = if n - mid < width then n else mid + width
-            merge_runs src dst lo mid hi cmp
+            merge_runs passes.src dst lo mid hi cmp
             lo := hi
-        tmp = src
-        src := dst
-        dst := tmp
+        passes.src := dst
         width *= 2
-
-    if src != data then
-        memcpy data src (n * elem_size)
-    deallocate buffer
 
 /// Sort the vector in place using `cmp` to compare elements.
 #pub
-sort_by (v: mut Vec t) (cmp: fn (ref t) (ref t) [env] -> Bool) {Drop env pure}: Unit can Mutate 'v! =
+sort_by (v: mut Vec t) (cmp: fn (ref t) (ref t) => Bool): Unit can Mutate 'v! =
     merge_sort v.data v.len cmp
 
 /// Sort the vector in place using the `Cmp` ordering.
@@ -374,21 +395,31 @@ impl extract_vec: Extract (ref 'v Vec t) Usz (ref 'v! t) Panic with
 /// element after to the right. This `Insert` implementation will instead
 /// directly mutate the element at the given index to the new element.
 #pub
-impl insert_vec {Drop t e}: Insert (mut 'v Vec t) Usz t (Panic & Mutate 'v! & e) with
+impl insert_vec: Insert (mut 'v Vec t) Usz t (Panic & Mutate 'v!) with
     (.[]:=) v i e =
         slot = get v i ~> panic_on_fail
         slot := e
 
+/// The elements of a vector from `next` on, which are yet to be streamed
+type Rest t =
+    data: Ptr t
+    next: Usz
+    len: Usz
+    cap: Usz
+
+impl drop_rest: Drop (Rest t) with
+    drop (rest: Rest t) = drop_elements rest.data rest.next rest.len rest.cap
+
 #pub
 impl stream_vec: Stream (Vec a) a pure with
     stream vec =
-        for i in 0 .. vec.len do
-            emit (trust_me do deref (get_unchecked vec i))
-
-        // Every element was moved out, so only the buffer is left to free
-        if vec.cap != 0 then
-            deallocate vec.data
+        // Each element leaves `rest` before it is emitted, so the others are dropped with it
+        var rest = Rest vec.data 0 vec.len vec.cap
         forget vec
+        while rest.next < rest.len do
+            elem = trust_me do deref rest.data.[rest.next]
+            rest.next += 1
+            emit elem
 
 #pub
 impl stream_ref_vec: Stream (ref 'v Vec a) (ref 'v! a) pure with
@@ -408,12 +439,15 @@ impl clone_vec {Clone t}: Clone (Vec t) with
         Vec data v.len v.len
 
 #pub
-impl drop_vec {Drop t e}: Drop (Vec t) e with
-    drop (v: Vec t) =
-        if v.cap != 0 then
-            for i in 0 .. v.len do
-                drop (trust_me do deref v.data.[i])
-            deallocate v.data
+impl drop_vec: Drop (Vec t) with
+    drop (v: Vec t) = drop_elements v.data 0 v.len v.cap
+
+// Drop the elements from `start` up to `len` of a buffer with room for `cap`, then free it
+drop_elements (data: Ptr t) (start: Usz) (len: Usz) (cap: Usz): Unit =
+    if cap != 0 then
+        for i in start .. len do
+            drop (trust_me do deref data.[i])
+        deallocate data
 
 #pub
 impl eq_vec {Eq t e}: Eq (Vec t) e with

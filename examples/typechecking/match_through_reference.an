@@ -83,7 +83,9 @@ main () =
 // (nested: fn (ref 'm (Maybe (I32, String))) -> ref 'm! String can Panic) (m: ref 'm (Maybe (I32, String))): ref 'm! String can Panic =
 //     (match_var11: (error)) = (m: ref 'm (Maybe (I32, String)))
 //     switch (match_var11: ref 'm (Maybe (I32, String)))
-//     | 0 -> (panic: fn String -> Never can Panic) "none"
+//     | 0 -> 
+//             (_: ref 'm (Maybe (I32, String))) = (match_var11: ref 'm (Maybe (I32, String)))
+//             (panic: fn String -> Never can Panic) "none"
 //     | 1, (match_var12: ref 'm! (I32, String)) -> switch (match_var12: ref 'm! (I32, String))
 //         | 0, (match_var13: ref 'm! I32), (match_var14: ref 'm! String) -> 
 //                 (y: ref 'm! String) = (match_var14: ref 'm! String)
@@ -112,7 +114,9 @@ main () =
 // (whole_variant: fn (ref 'm (Maybe I32)) -> ref 'm! (Maybe.Some I32) can Panic) (m: ref 'm (Maybe I32)) =
 //     (match_var6: (error)) = (m: ref 'm (Maybe I32))
 //     switch (match_var6: ref 'm (Maybe I32))
-//     | 0 -> (panic: fn String -> Never can Panic) ""
+//     | 0 -> 
+//             (_: ref 'm (Maybe I32)) = (match_var6: ref 'm (Maybe I32))
+//             (panic: fn String -> Never can Panic) ""
 //     | 1, (match_var7: ref 'm! I32) -> 
 //             (c: ref 'm! (Maybe.Some I32)) = (match_var8: ref 'm! (Maybe.Some I32))
 //             (c: ref 'm! (Maybe.Some I32))
@@ -120,7 +124,9 @@ main () =
 // (alias: fn (ref 'm (Maybe I32)) -> (ref 'm (Maybe I32)), (ref 'm! I32) can Panic) (m: ref 'm (Maybe I32)) =
 //     (match_var8: (error)) = (m: ref 'm (Maybe I32))
 //     switch (match_var8: ref 'm (Maybe I32))
-//     | 0 -> (panic: fn String -> Never can Panic) ""
+//     | 0 -> 
+//             (_: ref 'm (Maybe I32)) = (match_var8: ref 'm (Maybe I32))
+//             (panic: fn String -> Never can Panic) ""
 //     | 1, (match_var9: ref 'm! I32) -> 
 //             (x: ref 'm! I32) = (match_var9: ref 'm! I32)
 //             
@@ -140,7 +146,9 @@ main () =
 // (inferred: fn (ref 'm (Maybe String)) (ref 'default String) -> ref '(default, m!) String is pure) (m: ref 'm (Maybe String)) (default: ref 'default String) =
 //     (match_var8: (error)) = (m: ref 'm (Maybe String))
 //     switch (match_var8: ref 'm (Maybe String))
-//     | 0 -> (default: ref 'default String)
+//     | 0 -> 
+//             (_: ref 'm (Maybe String)) = (match_var8: ref 'm (Maybe String))
+//             (default: ref 'default String)
 //     | 1, (match_var9: ref 'm! String) -> 
 //             (s: ref 'm! String) = (match_var9: ref 'm! String)
 //             (s: ref 'm! String)

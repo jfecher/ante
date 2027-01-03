@@ -14,7 +14,7 @@ use inc_complete::DbGet;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
-    incremental::{GetItem, GetItemRaw, GetTypeBody, OverflowChecks, RawItem, TypeCheck},
+    incremental::{DropImpl, GetItem, GetItemRaw, GetTypeBody, OverflowChecks, RawItem, TypeCheck},
     iterator_extensions::mapvec,
     lexer::token::{FloatKind, Integer, IntegerKind},
     mir::{
@@ -71,6 +71,15 @@ pub(crate) type SharedIdsMap = DashMap<DefinitionKey, DefinitionId>;
 /// Shared between the items being built concurrently.
 static NAME_IDS: LazyLock<SharedIdsMap> = LazyLock::new(DashMap::new);
 
+/// The id of the definition of `key`, noting that its item is referred to
+fn definition_id(
+    ids: &SharedIdsMap, referenced: &std::cell::RefCell<FxHashSet<TopLevelId>>, key: DefinitionKey,
+) -> DefinitionId {
+    let (DefinitionKey::Name(name) | DefinitionKey::ImplMethod(name, _) | DefinitionKey::EntryPoint(name)) = key;
+    referenced.borrow_mut().insert(name.top_level_item);
+    *ids.entry(key).or_insert_with(next_definition_id)
+}
+
 /// Look up the Mir definition of the given key, if any item referred to it
 pub(crate) fn lookup_definition_id(key: DefinitionKey) -> Option<DefinitionId> {
     NAME_IDS.get(&key).map(|entry| *entry.value())
@@ -79,7 +88,12 @@ pub(crate) fn lookup_definition_id(key: DefinitionKey) -> Option<DefinitionId> {
 /// Builds a single item on its own, with the default shared global [SharedIdsMap]
 pub fn build_item<T>(compiler: &T, item_id: TopLevelId) -> Option<crate::mir::Program>
 where
-    T: DbGet<TypeCheck> + DbGet<GetItem> + DbGet<GetItemRaw> + DbGet<GetTypeBody> + DbGet<OverflowChecks>,
+    T: DbGet<TypeCheck>
+        + DbGet<GetItem>
+        + DbGet<GetItemRaw>
+        + DbGet<GetTypeBody>
+        + DbGet<DropImpl>
+        + DbGet<OverflowChecks>,
 {
     let named = types::NamedTypes::default();
     let (flat, _) = build_flat_item(compiler, &NAME_IDS, &named, item_id)?;
@@ -89,7 +103,13 @@ where
 /// Builds `roots` and, if asked to, all they refer to, with the default shared global [SharedIdsMap]
 pub(crate) fn build_program<T>(compiler: &T, roots: Vec<TopLevelId>, follow_references: bool) -> crate::mir::Program
 where
-    T: DbGet<TypeCheck> + DbGet<GetItem> + DbGet<GetItemRaw> + DbGet<GetTypeBody> + DbGet<OverflowChecks> + Sync,
+    T: DbGet<TypeCheck>
+        + DbGet<GetItem>
+        + DbGet<GetItemRaw>
+        + DbGet<GetTypeBody>
+        + DbGet<DropImpl>
+        + DbGet<OverflowChecks>
+        + Sync,
 {
     use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
     let named = types::NamedTypes::default();
@@ -120,7 +140,12 @@ fn build_flat_item<T>(
     compiler: &T, ids: &SharedIdsMap, named: &types::NamedTypes, item_id: TopLevelId,
 ) -> Option<(FlatProgram, Vec<TopLevelId>)>
 where
-    T: DbGet<TypeCheck> + DbGet<GetItem> + DbGet<GetItemRaw> + DbGet<GetTypeBody> + DbGet<OverflowChecks>,
+    T: DbGet<TypeCheck>
+        + DbGet<GetItem>
+        + DbGet<GetItemRaw>
+        + DbGet<GetTypeBody>
+        + DbGet<DropImpl>
+        + DbGet<OverflowChecks>,
 {
     let types = TypeCheck(item_id).get(compiler);
     let (item, _) = GetItem(item_id).get(compiler);
@@ -128,7 +153,7 @@ where
 
     match &item.kind {
         cst::TopLevelItemKind::Definition(definition) => {
-            match definition.impl_info.as_deref().filter(|impl_info| context.impl_trait(impl_info).is_some()) {
+            match definition.impl_info.as_deref().filter(|_| context.impl_trait(definition).is_some()) {
                 Some(impl_info) => context.impl_definition(definition, impl_info),
                 None => {
                     context.definition(definition, true);
@@ -145,7 +170,7 @@ where
         cst::TopLevelItemKind::TraitImpl(_) => unreachable!("TraitImpls should be desugared to definitions"),
         cst::TopLevelItemKind::Comptime(_) => return None,
     }
-    let referenced = context.referenced_items.drain().filter(|item| *item != item_id).collect();
+    let referenced = context.referenced_items.take().into_iter().filter(|item| *item != item_id).collect();
     Some((context.finish(), referenced))
 }
 
@@ -278,9 +303,8 @@ struct Context<'local, Db> {
     global_variables: FxHashMap<Origin, Value>,
     scope: Scope,
 
-    /// Cache of methods already built for each [BuiltinDictionary]. These are keyed on the method
-    /// type, impl data type, and number of generics in scope since each combination needs its own method.
-    builtin_methods: FxHashMap<(std::mem::Discriminant<BuiltinDictionary>, Type, Type, u32), DefinitionId>,
+    /// Cache of the methods built for each [BuiltinDictionary], by method type and number of generics in scope
+    builtin_methods: FxHashMap<(BuiltinDictionary, Type, u32), DefinitionId>,
 
     /// Every local captured by reference in some closure. This is computed lazily the first time
     /// a local is bound.
@@ -290,7 +314,7 @@ struct Context<'local, Db> {
     name_to_id: &'local SharedIdsMap,
 
     /// Each item with a definition which was referred to, so that only those are built
-    referenced_items: FxHashSet<TopLevelId>,
+    referenced_items: std::cell::RefCell<FxHashSet<TopLevelId>>,
 
     /// Any external items will have their name & type stored here
     external: FxHashMap<DefinitionId, super::Extern>,
@@ -361,7 +385,7 @@ impl<'local, Db> Context<'local, Db> {
 
 impl<'local, Db> Context<'local, Db>
 where
-    Db: DbGet<TypeCheck> + DbGet<GetItem> + DbGet<GetItemRaw> + DbGet<GetTypeBody>,
+    Db: DbGet<TypeCheck> + DbGet<GetItem> + DbGet<GetItemRaw> + DbGet<GetTypeBody> + DbGet<DropImpl>,
 {
     fn is_terminated(&mut self) -> bool {
         self.current_block().terminator.is_some()
@@ -490,10 +514,8 @@ where
         self.definition_id(DefinitionKey::ImplMethod(impl_name, field_index))
     }
 
-    fn definition_id(&mut self, key: DefinitionKey) -> DefinitionId {
-        let (DefinitionKey::Name(name) | DefinitionKey::ImplMethod(name, _) | DefinitionKey::EntryPoint(name)) = key;
-        self.referenced_items.insert(name.top_level_item);
-        *self.name_to_id.entry(key).or_insert_with(next_definition_id)
+    fn definition_id(&self, key: DefinitionKey) -> DefinitionId {
+        definition_id(self.name_to_id, &self.referenced_items, key)
     }
 
     fn get_definition_name(&self, name: &TopLevelName) -> Name {
@@ -515,6 +537,7 @@ where
     }
 
     fn expression(&mut self, expr: ExprId) -> Value {
+        self.run_drops_before(expr);
         let value = self.expression_without_drops(expr);
         self.bind_temporary(expr, value);
         self.run_drops_at(DropSlot::After(expr));
@@ -530,6 +553,13 @@ where
 
     fn run_drops_at(&mut self, slot: DropSlot) {
         self.run_drops(self.context().drops().get(slot));
+    }
+
+    /// Run what the borrow checker placed before `expr`, unless the code is unreachable
+    fn run_drops_before(&mut self, expr: ExprId) {
+        if !self.is_terminated() {
+            self.run_drops_at(DropSlot::Before(expr));
+        }
     }
 
     /// Evaluate each of `drops`. The borrow checker only records drops in reachable code, so the
@@ -736,7 +766,7 @@ where
             let generic_count = self.generics_in_scope.len() as u32;
             // Extern globals hold C-shaped function values: no evidence parameter.
             let pattern_type = &self.types.result.maps.pattern_types[&definition.pattern];
-            let typ = match self.rhs_is_extern(definition.rhs) {
+            let typ = match definition.is_extern(self.context()) {
                 true => self.convert_context().convert_c_function_type(pattern_type),
                 false => self.convert_pattern_type(definition.pattern),
             };
@@ -747,6 +777,9 @@ where
         let value = match &self.context()[definition.rhs] {
             cst::Expr::Lambda(lambda) => {
                 let name = self.try_find_name(definition.pattern).map(|(name, _)| name);
+                if !is_global {
+                    self.run_drops_before(definition.rhs);
+                }
                 self.lambda(lambda, name_id, name, definition.rhs, is_global, LambdaKind::Closure)
             },
             _ => self.expression(definition.rhs),
@@ -862,7 +895,7 @@ where
         };
         if passes_capabilities || resumes {
             debug_assert!(
-                self.types.result.maps.expr_types[&callee_expr].call_may_unwind(&self.types.bindings),
+                self.types.result.maps.expr_types[&callee_expr].call_may_unwind(&self.types.bindings, self.compiler),
                 "the borrow checker recorded no drops for a call which is checked for unwinding"
             );
             self.check_unwinding(site);
@@ -1003,7 +1036,15 @@ where
             return (self.expression(callee), None, None);
         };
         let members = self.convert_context().trait_members(&dictionary_type);
-        let effects = self.function_effects(&types::trait_fields(&members)[index as usize].1);
+        let member = &types::trait_fields(&members)[index as usize].1;
+        let effects = self.function_effects(member);
+
+        // Any type is dropped by its type alone, without a dictionary
+        if self.context().builtin_dictionary(object) == Some(BuiltinDictionary::Drop) {
+            let drop_type = self.convert_type(member, None);
+            let TypeKind::Function(drop) = drop_type.kind() else { unreachable!("`drop` is a function") };
+            return (self.push(Prim::DropOf(drop.parameters[0]), drop_type), None, effects);
+        }
 
         let (method, data) = self.trait_method(object, index, &dictionary_type, through_reference);
         (method, Some(data), effects)
@@ -1172,27 +1213,10 @@ where
         self.make_definition_value(id, name, uniform_type)
     }
 
-    /// Whether an expression is (an annotation of) an `extern` declaration.
-    fn rhs_is_extern(&self, expr: ExprId) -> bool {
-        match &self.context()[expr] {
-            cst::Expr::Extern(_) => true,
-            cst::Expr::TypeAnnotation(annotation) => self.rhs_is_extern(annotation.lhs),
-            _ => false,
-        }
-    }
-
     /// Whether a top-level name is defined as an `extern` symbol.
     fn name_is_extern(&self, name: &TopLevelName) -> bool {
         let (item, context) = GetItem(name.top_level_item).get(self.compiler);
-        let cst::TopLevelItemKind::Definition(definition) = &item.kind else { return false };
-        let mut expr = definition.rhs;
-        loop {
-            match &context[expr] {
-                cst::Expr::Extern(_) => return true,
-                cst::Expr::TypeAnnotation(annotation) => expr = annotation.lhs,
-                _ => return false,
-            }
-        }
+        matches!(&item.kind, cst::TopLevelItemKind::Definition(definition) if definition.is_extern(&*context))
     }
 
     /// The callee's type as type inference solved it at this call site, after any coercion of the callee value.
@@ -1331,65 +1355,34 @@ where
         let return_type = method.return_type;
         let environment_type = method.environment().cloned();
 
-        let impl_data = match builtin {
-            BuiltinDictionary::DropEnvironment(dictionary) => self.expression(dictionary),
-            BuiltinDictionary::Copy
-            | BuiltinDictionary::DropNothing
-            | BuiltinDictionary::DropResume
-            | BuiltinDictionary::DropResumeEnvironment => Value::Unit,
-        };
-        let impl_data_type = self.type_of_value(&impl_data);
-
         let name = Arc::new("builtin_method".to_string());
         let generics_count = self.generics_in_scope.len() as u32;
 
-        // The method depends on its own type and the impl data's type, so we cache one for each
-        let key = (std::mem::discriminant(&builtin), method_type, impl_data_type, generics_count);
-        if let Some(id) = self.builtin_methods.get(&key).copied() {
-            let method = self.instantiate_in_scope(id, name, method_type);
-            return self.push(Prim::MakeTuple(vec![method, impl_data]), target);
+        // The method depends on its own type, so we cache one for each
+        let key = (builtin, method_type, generics_count);
+        let existing = self.builtin_methods.get(&key).copied();
+        let id = existing.unwrap_or_else(next_definition_id);
+        if existing.is_none() {
+            self.builtin_methods.insert(key, id);
+            self.new_isolated_definition(id, name.clone(), generics_count, method_type, |this| {
+                // Parameters are a pointer to the impl data, the method's own parameter, then its evidence
+                let params = this.push_parameters(&parameters);
+                if let Some(environment_type) = environment_type {
+                    this.push_parameter(environment_type);
+                }
+                let result = match builtin {
+                    BuiltinDictionary::Copy => this.push(Prim::Unary(UnaryOp::Deref, params[1]), return_type),
+                    BuiltinDictionary::Drop => {
+                        let drop_type = Type::function(parameters[1..].to_vec(), return_type);
+                        let drop = this.push(Prim::DropOf(parameters[1]), drop_type);
+                        this.push_call(Callee::Function(drop), params[1..].to_vec(), return_type)
+                    },
+                };
+                this.terminate_block(Terminator::Return(result));
+            });
         }
-        let id = next_definition_id();
-        self.builtin_methods.insert(key, id);
-        self.new_isolated_definition(id, name.clone(), generics_count, method_type, |this| {
-            // Parameters are a pointer to the impl data, the method's own parameter, then its evidence
-            let params = this.push_parameters(&parameters);
-            if let Some(environment_type) = environment_type {
-                this.push_parameter(environment_type);
-            }
-            let result = match builtin {
-                BuiltinDictionary::Copy => this.push(Prim::Unary(UnaryOp::Deref, params[1]), return_type),
-                BuiltinDictionary::DropNothing => Value::Unit,
-                // The environment of resume points to what it resumes
-                BuiltinDictionary::DropResume | BuiltinDictionary::DropResumeEnvironment => {
-                    let environment = match builtin {
-                        BuiltinDictionary::DropResume => this.push(Prim::ClosureEnvironment(params[1]), Type::POINTER),
-                        _ => params[1],
-                    };
-                    // What resume points to starts with the code which abandons it
-                    let drop_type = Type::function(vec![Type::POINTER], Type::UNIT);
-                    let drop = this.push(Prim::Unary(UnaryOp::Deref, environment), drop_type);
-                    this.push_call(Callee::Function(drop), vec![environment], Type::UNIT)
-                },
-                BuiltinDictionary::DropEnvironment(_) => {
-                    let TypeKind::Function(function) = &parameters[1].kind() else {
-                        panic!("`{}` is dropped as a function", parameters[1])
-                    };
-                    let environment = Prim::ClosureEnvironment(params[1]);
-                    let environment = this.push(environment, function.environment);
-
-                    // The impl data here is the dictionary used to drop the environment
-                    let drop_type = this.tuple_field_type(&impl_data_type, 0);
-                    let (drop, data) = this.method_through_pointer(params[0], &impl_data_type, 0, drop_type);
-                    let mut arguments = vec![data, environment];
-                    arguments.extend_from_slice(&params[2..]);
-                    this.call_value(drop, arguments, return_type)
-                },
-            };
-            this.terminate_block(Terminator::Return(result));
-        });
         let method = self.instantiate_in_scope(id, name, method_type);
-        self.push(Prim::MakeTuple(vec![method, impl_data]), target)
+        self.push(Prim::MakeTuple(vec![method, Value::Unit]), target)
     }
 
     /// Builds a function of the wider `target` type calling `callee`, a method of the type
@@ -2222,19 +2215,32 @@ where
             self.terminate_block(Terminator::jump(end, result));
         }
 
-        let else_block = self.push_block_no_params();
-        self.switch_to_block(else_block);
-        let terminator = match else_ {
-            Some(else_) => {
-                let result = self.decision_tree(*else_, match_expr);
-                Terminator::jump(end, result)
-            },
-            None => Terminator::Unreachable,
-        };
-        self.terminate_block(terminator);
+        // A `Bool` with a case for each of its values has no other value to fall back on
+        let is_bool = self.type_of_value(&int_value) == Type::BOOL;
+        let else_block = (!is_bool || case_blocks.len() < 2).then(|| {
+            let else_block = self.push_block_no_params();
+            self.switch_to_block(else_block);
+            let terminator = match else_ {
+                Some(else_) => {
+                    let result = self.decision_tree(*else_, match_expr);
+                    Terminator::jump(end, result)
+                },
+                None => Terminator::Unreachable,
+            };
+            self.terminate_block(terminator);
+            else_block
+        });
 
         self.switch_to_block(start);
-        self.terminate_block(Terminator::Switch { value: int_value, cases: case_blocks, default: else_block, end });
+        let terminator = if is_bool {
+            let block_of = |key| case_blocks.iter().find(|(case, _)| *case == key).map(|(_, block)| *block);
+            let block_of = |key| block_of(key).or(else_block).expect("a `Bool` case or a fallback");
+            Terminator::if_(int_value, block_of(1), block_of(0), end)
+        } else {
+            let default = else_block.expect("only a `Bool` has no fallback");
+            Terminator::Switch { value: int_value, cases: case_blocks, default, end }
+        };
+        self.terminate_block(terminator);
         self.switch_to_block(end);
         self.block_parameter(end)
     }
@@ -2280,14 +2286,15 @@ where
     }
 
     fn extract_tag_value(&mut self, matched: &Matched) -> Value {
-        match self.matched_layout(matched).kind() {
+        let layout = self.matched_layout(matched);
+        match layout.kind() {
             TypeKind::Primitive(PrimitiveType::Unit) => tag_value(0),
             TypeKind::Primitive(_) => self.load_matched(matched.clone()),
-            TypeKind::Tuple(fields) => {
+            TypeKind::Tuple(_) => {
                 // Tagged unions have the form `(u8_tag, Union[...])`. Product types such as pairs,
                 // structs, and enums with one fieldless variant always have exactly one case, so
                 // return a constant 0 for the switch to select.
-                if fields.len() == 2 && matches!(fields[1].kind(), TypeKind::Union(_)) {
+                if layout.tagged_variants().is_some() {
                     let tag = self.matched_field(matched, 0);
                     self.load_matched(tag)
                 } else {
@@ -2352,7 +2359,14 @@ where
         &mut self, variant: &Matched, outer: &Matched, own_count: usize, with_field_count: usize, target_path: PathId,
     ) -> Value {
         if with_field_count == 0 {
-            return variant.value;
+            // A variant held by value is only its fields so far, not yet the variant's own type
+            return match variant.pointee {
+                Some(_) => variant.value,
+                None => {
+                    let target_type = self.convert_path_type(target_path);
+                    self.push(Prim::Unary(UnaryOp::Transmute, variant.value), target_type)
+                },
+            };
         }
         debug_assert!(
             matches!(self.matched_layout(outer).kind(), TypeKind::Tuple(fields) if fields.len() > with_field_count)
@@ -2615,7 +2629,7 @@ where
         let cst::Expr::Lambda(lambda) = &self.context()[definition.rhs] else {
             let typ = self.convert_pattern_type(definition.pattern);
             self.new_definition(id, name, generic_count, typ, |this| {
-                let dictionary = this.impl_constructor(impl_info, data_type, &[], &[]);
+                let dictionary = this.impl_constructor(definition, impl_info, data_type, &[], &[]);
                 this.terminate_block(Terminator::Result(dictionary));
             });
             return;
@@ -2625,7 +2639,7 @@ where
         self.new_definition(id, name, generic_count, signature.function_type, |this| {
             let values = this.bind_lambda_parameters(&lambda.parameters, &signature.parameter_types);
             this.bind_own_evidence(signature.evidence_type);
-            let dictionary = this.impl_constructor(impl_info, data_type, &lambda.parameters, &values);
+            let dictionary = this.impl_constructor(definition, impl_info, data_type, &lambda.parameters, &values);
             this.terminate_block(Terminator::Return(dictionary));
         });
     }
@@ -2635,15 +2649,16 @@ where
     /// Each method is lowered to a function taking a pointer to the impl's data as its first
     /// parameter.
     fn impl_constructor(
-        &mut self, impl_info: &cst::ImplInfo, data_type: Type, parameters: &[cst::Parameter], values: &[Value],
+        &mut self, definition: &cst::Definition, impl_info: &cst::ImplInfo, data_type: Type,
+        parameters: &[cst::Parameter], values: &[Value],
     ) -> Value {
-        let expr = impl_info.constructor;
+        let expr = definition.impl_constructor(self.context());
         let cst::Expr::Constructor(constructor) = &self.context()[expr] else {
             unreachable!("an impl's constructor is always a constructor expression")
         };
         let impl_ = ImplContext { info: impl_info, parameters, data_type };
         let methods =
-            self.impl_trait(impl_info).map_or_else(Default::default, |trait_| trait_.method_flags(self.compiler));
+            self.impl_trait(definition).map_or_else(Default::default, |trait_| trait_.method_flags(self.compiler));
 
         let mut field_values = self.constructor_fields(constructor, expr, |this, name, field, index| {
             if methods.get(index as usize) == Some(true) {
@@ -2660,8 +2675,8 @@ where
 
     /// The trait an impl implements, if it is an impl of a trait. An impl of any other type is an
     /// ordinary definition.
-    fn impl_trait(&self, impl_info: &cst::ImplInfo) -> Option<TraitDefinition> {
-        let typ = self.types.result.maps.expr_types.get(&impl_info.constructor)?;
+    fn impl_trait(&self, definition: &cst::Definition) -> Option<TraitDefinition> {
+        let typ = self.types.result.maps.expr_types.get(&definition.impl_constructor(self.context()))?;
         typ.trait_application(&self.types.bindings, self.compiler).map(|(trait_, _)| trait_)
     }
 

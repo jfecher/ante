@@ -1,4 +1,4 @@
-import Std.Collections.HashMap.module, type, drop_hashmap
+import Std.Collections.HashMap.module, type
 
 main () =
     map: HashMap U8 I32 = HashMap.empty ()

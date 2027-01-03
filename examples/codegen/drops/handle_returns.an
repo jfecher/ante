@@ -2,10 +2,10 @@
 // what it owns like any other `return`
 type S = x: I32
 
-impl drop_s: Drop S Print with
-    drop s = println "drop ${s.x}"
+impl drop_s: Drop S with
+    drop s = dbg "drop ${s.x}"
 
-take (s: S) = println "take ${s.x}"
+take (s: S) = dbg "take ${s.x}"
 
 effect Abort =
     abort: fn I32 -> Never
@@ -22,7 +22,7 @@ from_body (s: S) (n: I32): I32 can Print =
             return 1
         2
     | abort v -> v
-    println "after"
+    dbg "after"
     x
 
 // The body diverges, so the branch decides the type of the `handle`
@@ -98,24 +98,24 @@ branch_loop (s: S) (n: I32): I32 can Print =
     0
 
 main () =
-    println "${from_body (S 1) 1}"
-    println "${from_body (S 2) 2}"
-    println "${from_branch (S 3) 1}"
-    println "${from_branch (S 4) 2}"
-    println "${from_resuming_branch 1}"
-    println "${from_resuming_branch 2}"
-    println "${temporary_outside 1}"
-    println "${temporary_outside 2}"
-    println "${nested (S 5) 1}"
-    println "${nested (S 6) 7}"
-    println "${in_loop 1}"
-    println "${closure (S 7) (S 8) 1}"
-    println "${closure (S 9) (S 10) 2}"
-    println "${branch_loop (S 11) 3}"
-    println "${branch_loop (S 12) 9}"
+    dbg "${from_body (S 1) 1}"
+    dbg "${from_body (S 2) 2}"
+    dbg "${from_branch (S 3) 1}"
+    dbg "${from_branch (S 4) 2}"
+    dbg "${from_resuming_branch 1}"
+    dbg "${from_resuming_branch 2}"
+    dbg "${temporary_outside 1}"
+    dbg "${temporary_outside 2}"
+    dbg "${nested (S 5) 1}"
+    dbg "${nested (S 6) 7}"
+    dbg "${in_loop 1}"
+    dbg "${closure (S 7) (S 8) 1}"
+    dbg "${closure (S 9) (S 10) 2}"
+    dbg "${branch_loop (S 11) 3}"
+    dbg "${branch_loop (S 12) 9}"
 
 // args: --delete-binary --no-color
-// expected stdout:
+// expected stderr:
 // take 1
 // drop 1
 // drop 10
@@ -163,14 +163,12 @@ main () =
 // 12
 // drop 12
 // 0
-
-// expected stderr:
 // examples/codegen/drops/handle_returns.an:24:7
 // 23 |         2
 //    |     // warning: This handles Abort but the handled expression never performs it
 // 24 |     | abort v -> v
 //    |       ^^^^^
-// 25 |     println "after"
+// 25 |     dbg "after"
 // 
 // examples/codegen/drops/handle_returns.an:52:61
 // 51 | temporary_outside (n: I32): I32 can Print =

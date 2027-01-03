@@ -308,6 +308,26 @@ pub enum Diagnostic {
         location: Location,
         suggestions: Vec<ImportSuggestion>,
     },
+    /// An impl of a `#coherent` trait which isn't for every instance of a type
+    CoherentImplNotGeneral {
+        trait_name: String,
+        location: Location,
+    },
+    /// An impl of a `#coherent` trait outside the module of its trait and of its type
+    CoherentImplMisplaced {
+        trait_name: String,
+        location: Location,
+    },
+    /// A second impl of a `#coherent` trait for a type
+    DuplicateCoherentImpl {
+        trait_name: String,
+        first_location: Location,
+        location: Location,
+    },
+    /// An impl of `Drop` which takes parameters
+    DropImplWithParameters {
+        location: Location,
+    },
     ImplicitNotAVariable {
         location: Location,
     },
@@ -352,6 +372,10 @@ pub enum Diagnostic {
         context: RepeatedContext,
         location: Location,
     },
+    MoveOfAmbiguousBinding {
+        name: String,
+        location: Location,
+    },
     MoveOutOfReferenceCapture {
         name: String,
         location: Location,
@@ -364,21 +388,6 @@ pub enum Diagnostic {
     },
     CallOfUnownedOnceFn {
         holder: UnownedHolder,
-        location: Location,
-    },
-    MissingDrop {
-        name: String,
-        typ: String,
-        /// True if the value is a function. Dropping a function drops its environment.
-        is_function: bool,
-        location: Location,
-        /// `Drop` impls for this type that exist but aren't imported
-        suggestions: Vec<ImportSuggestion>,
-    },
-    DropEffectNotAllowed {
-        name: String,
-        typ: String,
-        effects: String,
         location: Location,
     },
     ReferenceToMovedValue {
@@ -911,6 +920,25 @@ impl Diagnostic {
                 let of_function = function.as_deref().unwrap_or("call");
                 format!("No implicit found for type {} required by {of_function}", color_type(type_string),)
             },
+            Diagnostic::CoherentImplNotGeneral { trait_name, .. } => {
+                let trait_name = color_type(trait_name);
+                format!(
+                    "{trait_name} is coherent, so an impl of it must be for a type whose arguments are all distinct generics"
+                )
+            },
+            Diagnostic::CoherentImplMisplaced { trait_name, .. } => {
+                let trait_name = color_type(trait_name);
+                format!(
+                    "{trait_name} is coherent, so an impl of it must be in the module defining {trait_name} or the type it is for"
+                )
+            },
+            Diagnostic::DuplicateCoherentImpl { trait_name, .. } => {
+                let trait_name = color_type(trait_name);
+                format!("{trait_name} is coherent, but this is a second impl of it for the same type")
+            },
+            Diagnostic::DropImplWithParameters { .. } => {
+                format!("An impl of {} cannot take parameters", color_type("Drop"))
+            },
             Diagnostic::ImplicitNotAVariable { location: _ } => {
                 "Implicits must be a simple variable, more complex patterns are not supported".to_string()
             },
@@ -972,6 +1000,12 @@ impl Diagnostic {
             Diagnostic::UseOfMovedValue { name, location: _, moved_in: _ } => {
                 format!("Use of moved value {}", color_name(name))
             },
+            Diagnostic::MoveOfAmbiguousBinding { name, location: _ } => {
+                format!(
+                    "Cannot move {} because each alternative binds it to a different part of the aliased value",
+                    color_name(name)
+                )
+            },
             Diagnostic::MoveInRepeatedContext { name, context, location: _ } => {
                 format!(
                     "Cannot move {} in {} because it may be executed multiple times",
@@ -1000,22 +1034,6 @@ impl Diagnostic {
                     UnownedHolder::Global => "it is a global",
                 };
                 format!("Calling a {} moves it, but {holder} so it cannot be moved", color_keyword("once fn"))
-            },
-            Diagnostic::MissingDrop { name, typ, location: _, suggestions: _, is_function: _ } => {
-                format!(
-                    "{} goes out of scope without being moved, but its type {} does not implement {}",
-                    color_name(name),
-                    color_type(typ),
-                    color_type("Drop")
-                )
-            },
-            Diagnostic::DropEffectNotAllowed { name, typ, effects, location: _ } => {
-                format!(
-                    "{} is dropped when it goes out of scope, but dropping a {} performs {} which this function cannot",
-                    color_name(name),
-                    color_type(typ),
-                    color_type(effects)
-                )
             },
             Diagnostic::ReferenceToMovedValue { name, location: _, moved_in: _ } => {
                 format!("This reference may refer to {} which has already been moved", color_name(name))
@@ -1240,6 +1258,10 @@ impl Diagnostic {
             | Diagnostic::OrInIrrefutablePattern { location }
             | Diagnostic::TypeMustBeKnownMemberAccess { location }
             | Diagnostic::ConstructorExpectedFoundType { location, .. }
+            | Diagnostic::CoherentImplNotGeneral { location, .. }
+            | Diagnostic::CoherentImplMisplaced { location, .. }
+            | Diagnostic::DuplicateCoherentImpl { location, .. }
+            | Diagnostic::DropImplWithParameters { location }
             | Diagnostic::ImplicitNotAVariable { location }
             | Diagnostic::NoImplicitFound { location, .. }
             | Diagnostic::MultipleImplicitsFound { location, .. }
@@ -1255,11 +1277,10 @@ impl Diagnostic {
             | Diagnostic::NotAType { location, .. }
             | Diagnostic::UseOfMovedValue { location, .. }
             | Diagnostic::MoveInRepeatedContext { location, .. }
+            | Diagnostic::MoveOfAmbiguousBinding { location, .. }
             | Diagnostic::MoveOutOfReferenceCapture { location, .. }
             | Diagnostic::MoveOutOfFn { location, .. }
             | Diagnostic::CallOfUnownedOnceFn { location, .. }
-            | Diagnostic::MissingDrop { location, .. }
-            | Diagnostic::DropEffectNotAllowed { location, .. }
             | Diagnostic::ReferenceToMovedValue { location, .. }
             | Diagnostic::UseOfInvalidatedReference { location, .. }
             | Diagnostic::InvalidatedInRepeatedContext { location, .. }
@@ -1298,6 +1319,9 @@ impl Diagnostic {
     pub fn note(&self) -> Option<(&Location, String)> {
         match self {
             Diagnostic::ParserExpected { location, hint: Some(hint), .. } => Some((location, hint.to_string())),
+            Diagnostic::DuplicateCoherentImpl { first_location, .. } => {
+                Some((first_location, "the first impl is here".to_string()))
+            },
             Diagnostic::PubWithArguments { location } => Some((location, Hint::PubOnOwnLine.to_string())),
             Diagnostic::UseOfMovedValue { name, location: _, moved_in }
             | Diagnostic::ReferenceToMovedValue { name, location: _, moved_in } => {
@@ -1310,18 +1334,6 @@ impl Diagnostic {
                     CaptureExit::Unwind(location) => (location, "this, which may unwind"),
                 };
                 Some((location, format!("{} must be assigned again before {exit}", color_name(name))))
-            },
-            Diagnostic::MissingDrop { suggestions, .. } if !suggestions.is_empty() => {
-                let impl_ = color_name(&suggestions[0].qualified_path);
-                Some((&suggestions[0].location, format!("did you mean to import {impl_}?")))
-            },
-            Diagnostic::MissingDrop { location, is_function: true, .. } => {
-                let message = "A function is dropped by dropping what it captured. Name its environment and add a `Drop` constraint for it as in `(f: fn a [env] -> b) {Drop env e}`, or make it a `once fn` if it is called exactly once";
-                Some((location, message.to_string()))
-            },
-            Diagnostic::MissingDrop { location, .. } => {
-                let message = "Move it, implement `Drop` for its type, add a `Drop` constraint, or consume it with `Std.Mem.forget`";
-                Some((location, message.to_string()))
             },
             Diagnostic::UseOfInvalidatedReference { name, location: _, invalidated_at }
             | Diagnostic::InvalidatedInRepeatedContext { name, location: _, invalidated_at, .. } => {

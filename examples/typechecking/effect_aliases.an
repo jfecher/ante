@@ -47,7 +47,7 @@ use_a (): Unit can A = ()
 // 
 // (with_log: fn Unit -> Unit can Log, View) (): Unit can WithLog View =
 //     (log: fn String -> Unit can Log) "reading"
-//     (ignore: fn String {Drop String pure drop_string} -> Unit is pure) ((view: fn Unit -> String can View) ()) {(drop_string: Drop String pure drop_string)}
+//     (ignore: fn String -> Unit is pure) ((view: fn Unit -> String can View) ())
 // 
 // effect A = B
 // 

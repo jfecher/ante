@@ -7,6 +7,7 @@ use crate::{
     incremental::{DbHandle, Parse},
     name_resolution::namespace::SourceFileId,
     parser::cst::Name,
+    type_inference::types::TypeVariableId,
     vecmap::VecMap,
 };
 
@@ -256,6 +257,11 @@ pub trait IdStore: NameStore {
 pub trait NameStore {
     fn get_name(&self, id: NameId) -> &Name;
     fn try_get_name(&self, id: NameId) -> Option<&Name>;
+
+    /// The name an inferred generic is shown by, if it was given one
+    fn generic_name(&self, _id: TypeVariableId) -> Option<&Name> {
+        None
+    }
 }
 
 impl NameStore for VecMap<NameId, Name> {

@@ -2,41 +2,39 @@
 // either moved or dropped by the time the branches join.
 type Tag = id: U32
 
-impl drop_tag: Drop Tag Print with
+impl drop_tag: Drop Tag with
     drop tag =
-        print "drop "
-        println tag.id
+        dbg "drop ${tag.id}"
 
 keep (tag: Tag): Unit can Print =
-    print "keep "
-    println tag.id
+    dbg "keep ${tag.id}"
 
 if_else (flag: Bool): Unit can Print =
     tag = Tag 1
-    if flag then keep tag else println "not kept"
-    println "after if"
+    if flag then keep tag else dbg "not kept"
+    dbg "after if"
 
 // The missing `else` drops the value instead
 if_only (flag: Bool): Unit can Print =
     tag = Tag 2
     if flag then keep tag
-    println "after if"
+    dbg "after if"
 
 match_arms (choice: U32): Unit can Print =
     tag = Tag 3
     match choice
     | 0 -> keep tag
-    | 1 -> println "one"
-    | _ -> println "other"
-    println "after match"
+    | 1 -> dbg "one"
+    | _ -> dbg "other"
+    dbg "after match"
 
 // A pattern which binds part of a value moves the value, and each binding is dropped
 // where its case ends unless it was moved first
 payloads (value: Maybe Tag) (flag: Bool): Unit can Print =
     match value
     | Some tag -> if flag then keep tag
-    | None -> println "none"
-    println "after match"
+    | None -> dbg "none"
+    dbg "after match"
 
 main () =
     if_else true
@@ -50,7 +48,7 @@ main () =
     payloads None false
 
 // args: --delete-binary --no-color
-// expected stdout:
+// expected stderr:
 // keep 1
 // drop 1
 // after if

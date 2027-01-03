@@ -14,7 +14,7 @@ bar (v: Maybe T): I32 =
     | T.C2 _ -> 1
     | _ -> 2
 
-impl drop_t: Drop T pure with
+impl drop_t: Drop T with
     drop _ = ()
 
 // args: --check --no-color

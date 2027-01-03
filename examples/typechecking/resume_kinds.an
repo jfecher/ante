@@ -4,7 +4,7 @@ effect Plain =
 effect Stored =
     once yield: fn I32 -> Unit
 
-apply (f: once fn Unit [env] -> a can e) {Drop env e}: a can e = f ()
+apply (f: once fn Unit [env] -> a can e): a can e = f ()
 
 use_plain (): I32 can Plain = ask () + 1
 use_stored (): Unit can Stored = yield 1

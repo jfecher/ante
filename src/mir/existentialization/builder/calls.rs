@@ -9,7 +9,7 @@ use crate::{
             Shared,
             analysis::Kind,
             builder::{Arg, At, FunctionBuilder, Op, arithmetic::word_value},
-            convention::{arity, existential_function_type, type_info_type_fields},
+            convention::{arity, existential_function_type, type_info_type, type_info_type_fields},
             resolve::Bindings,
         },
     },
@@ -33,9 +33,9 @@ impl<'a> FunctionBuilder<'a> {
         let mut fields = shared.types.function_value_fields(function);
         fields.truncate(shared.types.reserved(arity) + 1);
 
-        // The type infos within a function value form a type info table without any precomputed layouts
+        // The type infos within a function value form a table without precomputed layouts
         if !this.needed.is_empty() {
-            let offset = this.offsets(&Type::tuple(fields.clone()))[1];
+            let offset = this.offsets(&Type::tuple(vec![Type::POINTER, type_info_type()]))[1];
             let infos = this.offset_at(At::Prologue, value, offset);
             this.set_metadata(infos, &[]);
         }
@@ -126,8 +126,11 @@ impl FunctionBuilder<'_> {
 
         if !self.indirect(value_type) {
             let mut fields = vec![code];
-            fields.extend(mapvec(needed, |generic| self.type_info(&bindings.get(*generic))));
-            let zero = self.type_info(&Type::NO_CLOSURE_ENV);
+            fields.extend(mapvec(needed, |generic| {
+                let drops = self.shared.needs_drop(target, *generic);
+                self.type_info(&bindings.get(*generic), drops)
+            }));
+            let zero = self.type_info(&Type::NO_CLOSURE_ENV, false);
             fields.resize(reserved + 1, zero);
             fields.push(self.direct(environment.0, &environment.1));
             let lowered = self.shared.types.lower(value_type);
@@ -143,7 +146,8 @@ impl FunctionBuilder<'_> {
         // The code only reads the type infos the target needs, so the rest of those reserved are
         // left unset
         for (index, generic) in needed.iter().enumerate() {
-            let words = self.type_info_ops(&bindings.get(*generic));
+            let drops = self.shared.needs_drop(target, *generic);
+            let words = self.type_info_ops(&bindings.get(*generic), drops);
             for ((word, typ), info_offset) in words.into_iter().zip(&info_fields).zip(&info_offsets) {
                 let offset = self.add(offsets[index + 1], Op::Const(*info_offset as u64));
                 self.store_word(slot, offset, word_value(word, typ));

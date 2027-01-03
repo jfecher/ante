@@ -1,0 +1,15 @@
+// This is imported by examples/typechecking/coherent_traits.an
+export Describe, describe, Thing, Foreign
+
+#coherent
+trait Describe t =
+    describe: fn t -> String
+
+type Thing = id: I32
+
+type Foreign = id: I32
+
+impl describe_thing: Describe Thing with
+    describe _ = "thing"
+
+// args: --check --no-color

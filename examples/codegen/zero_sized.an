@@ -1,5 +1,5 @@
 import Std.Collections.Vec
-import Std.Collections.Deque.module, impl
+import Std.Collections.Deque.module
 import Std.Collections.HashMap.Entry
 import Std.Mem.Type, forget
 
@@ -70,9 +70,11 @@ main () =
     println (size_of (MkType: Type (Entry U8 Unit)))
 
     w = Wrap 1 () MkEmpty 2
-    println (w.before + 1)
-    println (w.after + 1)
+    before = w.before
+    after = w.after
     forget w
+    println (before + 1)
+    println (after + 1)
 
     nothing ()
     u = ()
@@ -110,7 +112,7 @@ main () =
     iter (ref structs) print_mytype
     println (size_of (MkType: Type MyType))
 
-impl drop_mytype: Drop MyType pure with
+impl drop_mytype: Drop MyType with
     drop _ = ()
 
 // args: --delete-binary --no-color

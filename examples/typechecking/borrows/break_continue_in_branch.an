@@ -74,6 +74,14 @@ move_then_return (): Unit can Panic =
             return ()
     consume v
 
+// The jump leaves `v` moved even though the rest of the body assigns it again
+reassign_after_continue (): Unit can Panic =
+    var v = Vec.of [1, 2]
+    while cond () do
+        consume v
+        if cond () then continue
+        v := Vec.of [3]
+
 main () = ()
 
 // args: --check --no-color
@@ -128,5 +136,12 @@ main () = ()
 // 58 |     use elem	// error: elem may have been invalidated by an earlier mutation
 //    |         ^^^^
 // 
-// Found 6 errors and 0 warnings
+// examples/typechecking/borrows/break_continue_in_branch.an:81:17
+// 80 |     while cond () do
+//    |         // error: Cannot move v in a while loop because it may be executed multiple times
+// 81 |         consume v
+//    |                 ^
+// 82 |         if cond () then continue
+// 
+// Found 7 errors and 0 warnings
 

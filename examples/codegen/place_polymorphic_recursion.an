@@ -8,7 +8,7 @@ type Tree =
     | Leaf I32
     | Node (Vec Tree)
 
-impl drop_tree: Drop Tree pure with drop _ = ()
+impl drop_tree: Drop Tree with drop _ = ()
 
 depth (t: ref Tree) (sum: mut I32): I32 can Panic, Mutate 'sum =
     match t

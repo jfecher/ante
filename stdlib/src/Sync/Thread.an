@@ -1,7 +1,8 @@
 import Std.C
 import Std.C.malloc, free, VoidPtr
 import Std.String.c_string_view
-import Std.Mem.Type, null, forget
+import Std.Mem.Type, null, forget, ref_to_ptr, ptr_to_ref
+import Std.Sync.Atomic.module, type
 
 pthread_create: fn VoidPtr VoidPtr (fn VoidPtr -> VoidPtr) VoidPtr -> I32 = extern "pthread_create"
 pthread_join: fn VoidPtr (Ptr VoidPtr) -> I32 = extern "pthread_join"
@@ -11,59 +12,110 @@ pthread_detach: fn VoidPtr -> I32 = extern "pthread_detach"
 // TODO: Remove hard-coded sizes
 pthread_t_size: Usz = 8
 
-#pub
-type Thread a = raw: VoidPtr
+// The result of a thread, shared by the thread and its handle. The last to release it drops it.
+type Packet a =
+    holders: Atomic U32
+    result: a
 
-/// Spawn a new OS thread running `f`. The returned thread must be joined or detached.
+#pub
+type Thread a =
+    raw: VoidPtr
+    packet: Ptr (Packet a)
+
+// What a new thread is started with. `thread_entry` calls the first field.
+type Start e a =
+    run: fn VoidPtr -> VoidPtr is pure
+    thunk: once fn Unit [e] -> a is pure
+    packet: Ptr (Packet a)
+
+/// Spawn a new OS thread running `f`. Unchecked: join it before anything `f` refers to goes out of scope.
 #pub
 spawn (f: once fn Unit [e] -> a is pure): Thread a can Panic =
-    // `run` can't be a closure function for `thread_entry` to be able to call it
+    // `run` must capture nothing for `thread_entry` to call it
     run: fn VoidPtr -> VoidPtr is pure = fn payload ->
         trust_me do
-        pair = transmute payload : Ptr (fn VoidPtr -> VoidPtr is pure, once fn Unit [e] -> a is pure)
-        _, thunk = deref_ptr pair
-        free pair
-        out = malloc (size_of (MkType: Type a))
-        ptr_store out (thunk ())
-        transmute out
+        start = transmute payload : Ptr (Start e a)
+        started = deref_ptr start
+        free start
+        thunk = started.thunk
+        packet = started.packet
+        ptr_store (ref_to_ptr (ptr_to_ref packet).result) (thunk ())
+        release packet
+        null ()
 
-    pair = malloc (size_of (MkType: Type (fn VoidPtr -> VoidPtr is pure, once fn Unit [e] -> a is pure)))
-    trust_me do ptr_store pair (run, f)
+    packet: Ptr (Packet a) = malloc (size_of (MkType: Type (Packet a)))
+    trust_me do ptr_store (ref_to_ptr (ptr_to_ref packet).holders) (Atomic.of 2)
+    start: Ptr (Start e a) = malloc (size_of (MkType: Type (Start e a)))
+    trust_me do ptr_store start (Start run f packet)
     raw = malloc pthread_t_size
-    check (pthread_create raw (null ()) thread_entry (trust_me do transmute pair)) "Thread.spawn: could not start a thread"
-    Thread raw
+    error = pthread_create raw (null ()) thread_entry (trust_me do transmute start)
+    if error != 0 then
+        // The thread never ran, so `f` still has to be dropped
+        _unused = trust_me do (deref_ptr start).thunk
+        free start
+        free packet
+        free raw
+        failed error "Thread.spawn: could not start a thread"
+    Thread raw packet
 
 /// Panic with `item` and the error's message if a pthread call failed
 check (error: I32) (item: String): Unit can Panic =
-    if error != 0 then
-        message = trust_me do c_string_view (C.strerror error)
-        panic "${item}: ${message}"
+    if error != 0 then failed error item
+
+failed (error: I32) (item: String): Never can Panic =
+    message = trust_me do c_string_view (C.strerror error)
+    panic "${item}: ${message}"
 
 /// pthread_create needs a free function, so this takes a pointer whose first field is the closure to run
 thread_entry (payload: VoidPtr): VoidPtr =
     run = trust_me do deref_ptr (transmute payload : Ptr (fn VoidPtr -> VoidPtr is pure))
     run payload
 
+// Release a thread's result, dropping it if this is the last holder
+release (packet: Ptr (Packet a)): Unit = trust_me do
+    slot = ptr_to_ref packet
+    if fetch_sub_acq_rel slot.holders 1 == 1 then
+        result = deref_ptr (ref_to_ptr slot.result)
+        free packet
+        drop result
+
 /// Block until the thread finishes and return its result.
 #pub
 join (t: Thread a): a can Panic = trust_me do
     var ret = null ()
 
-    tid = deref_ptr (transmute t.raw : Ptr VoidPtr)
-    // TODO: this can mangle ret with PTHREAD_CANCELED
-    check (pthread_join tid (transmute (mut ret))) "Thread.join: could not join the thread"
-    result = deref_ptr ret
-    free ret
-    free t.raw
+    raw = t.raw
+    packet = t.packet
     forget t
+    tid = deref_ptr (transmute raw : Ptr VoidPtr)
+    // TODO: this can mangle ret with PTHREAD_CANCELED
+    error = pthread_join tid (transmute (mut ret))
+    free raw
+    if error != 0 then
+        // The thread may still be running, in which case it drops its own result
+        release packet
+        failed error "Thread.join: could not join the thread"
+    result = deref_ptr (ref_to_ptr (ptr_to_ref packet).result)
+    free packet
     result
 
-/// Detach the thread so its resources are reclaimed automatically on exit.
-/// The result value is leaked; use `join` if you need it.
+/// A dropped thread keeps running. Its result is dropped once it finishes.
+#pub
+impl drop_thread: Drop (Thread a) with
+    drop t = trust_me do
+        tid = deref_ptr (transmute t.raw : Ptr VoidPtr)
+        _ = pthread_detach tid
+        free t.raw
+        release t.packet
+
+/// Let the thread run on, reporting if it couldn't be detached. Its result is dropped once it finishes.
 #pub
 detach (t: Thread a): Unit can Panic = trust_me do
-    tid = deref_ptr (transmute t.raw : Ptr VoidPtr)
-    check (pthread_detach tid) "Thread.detach: could not detach the thread"
-    free t.raw
+    raw = t.raw
+    packet = t.packet
     forget t
-
+    tid = deref_ptr (transmute raw : Ptr VoidPtr)
+    error = pthread_detach tid
+    free raw
+    release packet
+    check error "Thread.detach: could not detach the thread"

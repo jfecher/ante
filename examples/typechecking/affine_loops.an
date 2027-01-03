@@ -57,7 +57,7 @@ move_in_while_condition (r: Resource) =
 
 main () = ()
 
-impl drop_resource: Drop Resource pure with
+impl drop_resource: Drop Resource with
     drop _ = ()
 
 // args: --check --no-color

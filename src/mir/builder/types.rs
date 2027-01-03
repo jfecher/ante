@@ -1,22 +1,22 @@
 use crate::mir::TypeKind;
-use std::sync::Arc;
+use std::{cell::RefCell, sync::Arc};
 
 use dashmap::{DashMap, mapref::entry::Entry};
 use inc_complete::DbGet;
-use rustc_hash::{FxBuildHasher, FxHashMap};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use crate::{
-    definition_collection::kind_of_generic_param,
-    incremental::{GetItem, GetItemRaw, GetTypeBody, RawItem, TypeCheck},
+    definition_collection::{kind_of_generic_param, visible_implicits::TypeKey},
+    incremental::{DropImpl, GetItem, GetItemRaw, GetTypeBody, RawItem, TypeCheck},
     iterator_extensions::mapvec,
     mir::{
-        builder::Context,
-        named::TypeTable,
+        builder::{Context, DefinitionKey, SharedIdsMap},
+        named::{DropMethod, NamedDrop, TypeTable},
         types::{EffectKey, EffectName, EvidenceEntry, FunctionType, Generic, Type, TypeId, next_type_id},
     },
     name_resolution::{Origin, builtin::Builtin},
     parser::{
-        cst::{Name, TopLevelItemKind, TypeDefinition, TypeDefinitionBody},
+        cst::{Name, TopLevelItemKind},
         get_item::TraitDefinition,
         ids::{PathId, PatternId, TopLevelId, TopLevelName},
     },
@@ -29,7 +29,7 @@ use crate::{
 
 impl<'local, Db> Context<'local, Db>
 where
-    Db: DbGet<TypeCheck> + DbGet<GetItem> + DbGet<GetItemRaw> + DbGet<GetTypeBody>,
+    Db: DbGet<TypeCheck> + DbGet<GetItem> + DbGet<GetItemRaw> + DbGet<GetTypeBody> + DbGet<DropImpl>,
 {
     pub(super) fn convert_path_type(&self, path: PathId) -> Type {
         let typ = &self.types.result.maps.path_types[&path];
@@ -47,6 +47,8 @@ where
             type_bindings: &self.types.bindings,
             generics_in_scope: &self.generics_in_scope,
             named: self.named_types,
+            ids: self.name_to_id,
+            referenced: &self.referenced_items,
         }
     }
 
@@ -87,6 +89,8 @@ pub(super) struct ConvertTypeContext<'a, Db> {
     type_bindings: &'a TypeBindings,
     generics_in_scope: &'a GenericsInScope,
     named: &'a NamedTypes,
+    ids: &'a SharedIdsMap,
+    referenced: &'a RefCell<FxHashSet<TopLevelId>>,
 }
 
 /// The named type of each type definition and of each impl's data, along with its body. Shared by
@@ -132,7 +136,7 @@ pub(super) enum RowItem {
 
 impl<Db> ConvertTypeContext<'_, Db>
 where
-    Db: DbGet<TypeCheck> + DbGet<GetItem> + DbGet<GetItemRaw> + DbGet<GetTypeBody>,
+    Db: DbGet<TypeCheck> + DbGet<GetItem> + DbGet<GetItemRaw> + DbGet<GetTypeBody> + DbGet<DropImpl>,
 {
     /// TODO: Converting types separately from the builder's own context ended up being unnecessary.
     pub(super) fn convert_type(&self, typ: &TCType, args: Option<&[TCType]>) -> Type {
@@ -256,22 +260,9 @@ where
             TCType::Variable(_) => (),
             other if other.is_error() => (),
             // No reason to carry capabilities for effects with no operations
-            effect if self.effect_has_no_operations(effect) => (),
+            effect if effect.is_empty_effect(self.type_bindings, self.compiler) => (),
             effect => items.push(RowItem::Effect(effect.clone())),
         }
-    }
-
-    /// True if `effect` refers to an effect definition with zero operations.
-    fn effect_has_no_operations(&self, effect: &TCType) -> bool {
-        let Some((name, _)) = effect.definition_head(self.type_bindings) else { return false };
-        let (item, _) = GetItem(name.top_level_item).get(self.compiler);
-        matches!(item.type_definition(), Some(definition) if Self::is_empty_effect(definition))
-    }
-
-    /// A desugared effect's fields are its operations
-    fn is_empty_effect(definition: &TypeDefinition) -> bool {
-        definition.kind.is_effect()
-            && matches!(&definition.body, TypeDefinitionBody::Struct(fields) if fields.is_empty())
     }
 
     /// The data of the impl `name` applied to its generics, a named type holding the impl's parameters
@@ -451,6 +442,12 @@ where
         assert_eq!(new_args.len(), 2, "Array applied to wrong arity; kind-checking should reject this");
         let length_type = new_args[0].follow(self.type_bindings);
         let elem = self.convert_type(&new_args[1], None);
+        let array = TypeKey::Primitive(crate::type_inference::types::PrimitiveType::Array);
+        if self.named.table.array_drop().is_none()
+            && let Some(impl_name) = DropImpl(array).get(self.compiler)
+        {
+            self.named.table.set_array_drop(self.drop_method(impl_name));
+        }
         let length = match length_type {
             TCType::U32(n) => Type::u32(*n),
             TCType::Generic(generic) => match self.generics_in_scope.get(generic) {
@@ -473,7 +470,7 @@ where
                     }
                     // An effect used as a type is the evidence of the row holding just that effect
                     if definition.kind.is_effect() {
-                        if Self::is_empty_effect(definition) {
+                        if definition.is_empty_effect() {
                             return Type::evidence(Vec::new());
                         }
                         let capability = self.effect_capability_tuple_type(id, args);
@@ -524,6 +521,13 @@ where
         if let Some(existing) = self.declare_once(name, &declared, None) {
             return existing;
         }
+        let key = TypeKey::UserDefined(Origin::TopLevelDefinition(name));
+        let drop = match DropImpl(key).get(self.compiler) {
+            _ if definition.kind.is_ability() => NamedDrop::Nothing,
+            Some(impl_name) => NamedDrop::Method(self.drop_method(impl_name)),
+            None => NamedDrop::Fields,
+        };
+        self.named.table.set_drop(id, drop);
 
         // The body is in terms of the definition's own generics, in the order it declares them
         let own = mapvec(&definition.generics, |parameter| {
@@ -536,6 +540,26 @@ where
         self.named.table.set_field_names(id, field_names);
         self.named.table.define(id, body);
         declared
+    }
+
+    /// The method of a `Drop` impl, with its generics in terms of the arguments of the type it is for
+    fn drop_method(&self, impl_name: TopLevelName) -> DropMethod {
+        let id = super::definition_id(self.ids, self.referenced, DefinitionKey::ImplMethod(impl_name, 0));
+
+        let impl_type = TypeCheck(impl_name.top_level_item).get(self.compiler).get_generalized(impl_name.local_name_id);
+        let TCType::Forall(generics, body) = &impl_type else { return (id, Arc::new(Vec::new())) };
+        let subject_args = match body.as_ref() {
+            TCType::Application(_, args) => match args.first() {
+                Some(TCType::Application(_, subject_args)) => subject_args.as_slice(),
+                _ => &[],
+            },
+            _ => &[],
+        };
+        let bindings = mapvec(generics.iter(), |generic| {
+            let position = subject_args.iter().position(|arg| matches!(arg, TCType::Generic(arg) if arg == generic));
+            position.map_or(Type::UNIT, |position| Type::generic(position as u32))
+        });
+        (id, Arc::new(bindings))
     }
 
     /// Look through `Type::Application` and `Type::UserDefined` to find a top-level type
@@ -595,7 +619,7 @@ where
     /// of the union into an outer tuple: `(common_fields.., (tag, Union[variant_tuples...]))`.
     fn convert_type_body(&self, body: &TypeBody, common_field_count: usize) -> Type {
         match body {
-            TypeBody::Product { type_name: _, fields } => {
+            TypeBody::Product { fields, .. } => {
                 Type::tuple(mapvec(fields, |(_, field)| self.convert_type(field, None)))
             },
             TypeBody::Sum(variants) => {
@@ -653,7 +677,7 @@ where
                 unreachable!("bare Array reached Mir; applied form is handled in convert_type")
             },
             crate::type_inference::types::PrimitiveType::NoClosureEnv => Type::NO_CLOSURE_ENV,
-            crate::type_inference::types::PrimitiveType::ResumeEnv => Type::POINTER,
+            crate::type_inference::types::PrimitiveType::ResumeEnv => Type::RESUME_ENV,
             crate::type_inference::types::PrimitiveType::Once | crate::type_inference::types::PrimitiveType::Many => {
                 unreachable!("only found in a function type's `once`, which is not converted")
             },

@@ -5,7 +5,7 @@ effect Emit a =
     emit: fn a -> Unit
 
 // Counts what `f` emits and keeps the last value, generic in what is emitted
-collect (f: once fn Unit => Unit can Emit a, e) {Drop a d}: (U32, Maybe a) can e, d =
+collect (f: once fn Unit => Unit can Emit a, e): (U32, Maybe a) can e =
     var count = 0
     var last = Maybe.None
     handle f ()

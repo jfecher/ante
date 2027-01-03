@@ -40,7 +40,7 @@ implicit_call () =
     implicit make_string {Bool} = ""
     requires_string ()
 
-impl drop_box: Drop (Box a) pure with
+impl drop_box: Drop (Box a) with
     drop x = Std.Mem.forget x
 
 // args: -e ast-t --no-color
@@ -94,7 +94,7 @@ impl drop_box: Drop (Box a) pure with
 //     implicit (make_string: fn {Bool} -> String can _) {Bool} = ""
 //     (requires_string: fn {String} Unit -> Unit is pure) {(make_string: fn {Bool} -> String can _) {(false_: Bool)}} ()
 // 
-// implicit (drop_box: Drop (Box a) pure (drop_box a)) = Drop (Box a) pure with
+// implicit (drop_box: Drop (Box a) (drop_box a)) = Drop (Box a) with
 //     (drop: fn (Box a) -> Unit is pure) = fn (x: Box a) -> (Std.Mem.forget: fn (Box a) -> Unit is pure) (x: Box a)
 
 // expected stderr:

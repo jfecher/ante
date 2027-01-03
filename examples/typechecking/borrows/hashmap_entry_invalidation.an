@@ -1,4 +1,4 @@
-import Std.Collections.HashMap.module, impl, entry, or_insert
+import Std.Collections.HashMap.module, entry, or_insert
 
 main () =
     var m = HashMap.of [(1, 10)]

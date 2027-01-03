@@ -1,0 +1,78 @@
+import Local.Examples.Typechecking.CoherentTraits.Describe, describe, Thing, Foreign
+
+// A coherent trait has one impl per type, so `describe_thing` is found without importing it
+main () =
+    _ = describe (Thing 1)
+    _ = describe (Here 2)
+
+type Here = id: I32
+
+type Pair a b = first: a, second: b
+
+type Holder t = held: t
+
+// An impl is written in the module of its type or of its trait
+impl describe_here: Describe Here with
+    describe _ = "here"
+
+impl describe_foreign: Describe Foreign with
+    describe _ = "foreign"
+
+// A type has only one impl
+impl describe_here_again: Describe Here with
+    describe _ = "here again"
+
+// An impl is for every instance of its type
+impl describe_pair: Describe (Pair I32 b) with
+    describe _ = "pair"
+
+impl describe_same: Describe (Pair a a) with
+    describe _ = "same"
+
+// A value is dropped by its type alone, so an impl of `Drop` takes no parameters
+impl drop_holder {Describe t}: Drop (Holder t) with
+    drop _ = ()
+
+// args: --check --no-color examples/typechecking/CoherentTraits.an
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/coherent_traits.an:18:6
+//    | // error: Describe is coherent, so an impl of it must be in the module defining Describe or the type it is for
+// 18 | impl describe_foreign: Describe Foreign with
+//    |      ^^^^^^^^^^^^^^^^
+// 19 |     describe _ = "foreign"
+// 
+// examples/typechecking/coherent_traits.an:22:6
+// 14 | // An impl is written in the module of its type or of its trait
+// 15 | impl describe_here: Describe Here with	// note: the first impl is here
+//    |      -------------
+// 16 |     describe _ = "here"
+// .. | 
+// 21 | // A type has only one impl
+//    | // error: Describe is coherent, but this is a second impl of it for the same type
+// 22 | impl describe_here_again: Describe Here with
+//    |      ^^^^^^^^^^^^^^^^^^^
+// 23 |     describe _ = "here again"
+// 
+// examples/typechecking/coherent_traits.an:26:6
+// 25 | // An impl is for every instance of its type
+//    | // error: Describe is coherent, so an impl of it must be for a type whose arguments are all distinct generics
+// 26 | impl describe_pair: Describe (Pair I32 b) with
+//    |      ^^^^^^^^^^^^^
+// 27 |     describe _ = "pair"
+// 
+// examples/typechecking/coherent_traits.an:29:6
+//    | // error: Describe is coherent, so an impl of it must be for a type whose arguments are all distinct generics
+// 29 | impl describe_same: Describe (Pair a a) with
+//    |      ^^^^^^^^^^^^^
+// 30 |     describe _ = "same"
+// 
+// examples/typechecking/coherent_traits.an:33:6
+// 32 | // A value is dropped by its type alone, so an impl of `Drop` takes no parameters
+//    | // error: An impl of Drop cannot take parameters
+// 33 | impl drop_holder {Describe t}: Drop (Holder t) with
+//    |      ^^^^^^^^^^^
+// 34 |     drop _ = ()
+// 
+// Found 5 errors and 0 warnings
+

@@ -26,11 +26,15 @@ read_file_bytes (path: String): Vec U8 can Fs, Fail =
         len += fread (trust_me do offset data len) 1 (capacity - len) file.c_file
         if len < capacity then break
         capacity *= 2
-        data := realloc data capacity
+        grown = realloc data capacity
+        if grown == null () then free data
+        data := grown
 
     read_error = data == null () or ferror file.c_file != 0
     close file
-    fail_if read_error
+    if read_error then
+        free data
+        fail ()
     Vec data len capacity
 
 /// Read the entire file at `path` into a String.

@@ -41,7 +41,7 @@ impl copy_ping: Copy Ping with
 impl copy_pong: Copy Pong with
     (.*) x = trust_me do deref x
 
-impl drop_countdown: Drop Countdown pure with
+impl drop_countdown: Drop Countdown with
     drop _ = ()
 
 // args: --delete-binary --no-color

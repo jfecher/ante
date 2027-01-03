@@ -5,7 +5,7 @@ type List t 'p =
     | Cons t (Rc (List t p) p)
 
 // A cyclic list is never freed
-impl drop_list: Drop (List t p) pure with
+impl drop_list: Drop (List t p) with
     drop list = Std.Mem.forget list
 
 walk (list: ref Rc (List Bool p) p) (count: U32): Unit can Print =

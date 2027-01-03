@@ -14,7 +14,7 @@ filter (stream: fn Unit => Unit can Emit a) (predicate: fn a => Bool can e) {Cop
             emit x
         resume ()
 
-for_ (stream: once fn Unit => Unit can Emit a) (f: fn a [env] -> Unit) {Drop env e} =
+for_ (stream: once fn Unit => Unit can Emit a) (f: fn a [env] -> Unit) =
     handle stream ()
     | emit x ->
         f x
@@ -43,7 +43,7 @@ main () =
 //             (emit: fn a -> Unit can Emit a) (x: a)
 //         (resume: once fn Unit [ResumeEnv] -> Unit can Emit a, e) ()
 // 
-// (for_: fn (once fn Unit [_] -> Unit can Emit a) (fn a [env] -> Unit can _) {Drop env e} -> Unit can e, _) (stream: once fn Unit [_] -> Unit can Emit a) (f: fn a [env] -> Unit can _) {Drop env e} =
+// (for_: fn (once fn Unit [_] -> Unit can Emit a) (fn a [env] -> Unit can _) -> Unit can _) (stream: once fn Unit [_] -> Unit can Emit a) (f: fn a [env] -> Unit can _) =
 //     handle fn () [(stream: once fn Unit [_] -> Unit can Emit a)] -> (stream: once fn Unit [_] -> Unit can Emit a) ()
 //     | (emit: fn a -> Unit can Emit a) (x: a) -> fn (x: a) (resume: once fn Unit [ResumeEnv] -> Unit can _) [(f: fn a [env] -> Unit can _)] ->
 //         (f: fn a [env] -> Unit can _) (x: a)
@@ -51,5 +51,5 @@ main () =
 // 
 // (main: fn Unit -> Unit can Print) () =
 //     (stream: fn Unit [(fn Unit -> Unit can Emit U32), (fn U32 -> Bool is pure)] -> Unit can Emit U32) = (filter: fn (fn Unit -> Unit can Emit U32) (fn U32 -> Bool is pure) {Copy U32 copy_u32} -> (fn Unit [(fn Unit -> Unit can Emit U32), (fn U32 -> Bool is pure)] -> Unit can Emit U32) is pure) (fn (_: Unit) -> (iota: fn U32 -> Unit can Emit U32) 10) (fn (_1: U32) -> (%%: fn U32 U32 {Mod U32 mod_u32} {Eq U32 pure eq_u32} {Cast U8 U32 pure cast_u8_u32} {Copy U32 copy_u32} -> Bool is pure) (_1: U32) 2 {(mod_u32: Mod U32 mod_u32)} {(eq_u32: Eq U32 pure eq_u32)} {(cast_u8_u32: Cast U8 U32 pure cast_u8_u32)} {(copy_u32: Copy U32 copy_u32)}) {(copy_u32: Copy U32 copy_u32)}
-//     (for_: fn (once fn Unit [once fn Unit [(fn Unit -> Unit can Emit U32), (fn U32 -> Bool is pure)] -> Unit can Emit U32] -> Unit can Emit U32) (fn U32 -> Unit can Print) {Drop NoClosureEnv pure Unit} -> Unit can Print) (stream: fn Unit [(fn Unit -> Unit can Emit U32), (fn U32 -> Bool is pure)] -> Unit can Emit U32) (fn (_1: U32) -> (println: fn (ref '_1 U32) {Display U32 pure print_u32} -> Unit can Print) (ref (_1: U32)) {(print_u32: Display U32 pure print_u32)}) {()}
+//     (for_: fn (once fn Unit [once fn Unit [(fn Unit -> Unit can Emit U32), (fn U32 -> Bool is pure)] -> Unit can Emit U32] -> Unit can Emit U32) (fn U32 -> Unit can Print) -> Unit can Print) (stream: fn Unit [(fn Unit -> Unit can Emit U32), (fn U32 -> Bool is pure)] -> Unit can Emit U32) (fn (_1: U32) -> (println: fn (ref '_1 U32) {Display U32 pure print_u32} -> Unit can Print) (ref (_1: U32)) {(print_u32: Display U32 pure print_u32)})
 

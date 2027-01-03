@@ -9,7 +9,7 @@ main () =
     increment counter
     println counter.value
 
-impl drop_counter: Drop Counter pure with
+impl drop_counter: Drop Counter with
     drop _ = ()
 
 // args: --check --no-color

@@ -34,7 +34,7 @@ _ = bar "four" "five"
 // implicit (bar4: Bar I32 F64 bar4) = Bar I32 F64 with
 //     (bar: fn I32 I32 -> F64 is pure) = fn (_: I32) (_: I32) -> 23.2
 // 
-// (foo: fn _ _ -> _ is pure) (a: _) (b: _) = (error).bar (a: _) (b: _)
+// (foo: fn a a {Bar a b} -> b is pure) (a: a) (b: a) {implicit3: Bar a b} = (implicit3: Bar a b).bar (a: a) (b: a)
 // 
 // (baz: fn String String -> _ is pure) (x: String) (y: String) = (error).bar (x: String) (y: String)
 // 
@@ -42,12 +42,8 @@ _ = bar "four" "five"
 // 
 // (_: _) = (error).bar "four" "five"
 
+
 // expected stderr:
-// examples/typechecking/trait_impls.an:15:11
-//    | // error: Ambiguous implicit of type Bar _ _ required by bar, type annotation required
-// 15 | foo a b = bar a b
-//    |           ^^^
-// 
 // examples/typechecking/trait_impls.an:17:21
 //    | // error: No implicit found for type Bar String _ required by bar
 // 17 | baz (x: String) y = bar x y
@@ -68,5 +64,5 @@ _ = bar "four" "five"
 // 20 | _ = bar "four" "five"	// error: No implicit found for type Bar String _ required by bar
 //    |     ^^^
 // 
-// Found 4 errors and 1 warning
+// Found 3 errors and 1 warning
 

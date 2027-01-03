@@ -61,7 +61,7 @@ aliasing () =
 // be instantiated to in monomorphization.
 
 // Performs its own effects in the order of its type parameters
-own (x: a) (y: b): Unit can Give a, Give b =
+own (x: a) (y: b) {Copy b}: Unit can Give a, Give b =
     give x
     give y
 

@@ -1,19 +1,11 @@
 type Tag = id: I64
 
-impl drop_tag: Drop Tag Print with
+impl drop_tag: Drop Tag with
     drop tag =
-        print "drop "
-        println tag.id
+        dbg "drop ${tag.id}"
 
 effect Flip =
     once flip: fn Unit -> Bool
-
-effect Tick =
-    once tick: fn Unit -> I64
-    once note: fn I64 -> Unit
-
-effect Log =
-    once log: fn I64 -> Unit
 
 effect Yield =
     once yield: fn I64 -> Unit
@@ -34,7 +26,7 @@ effect Mix =
 effect Stop =
     stop: fn I64 -> Unit
 
-apply (f: once fn Unit [env] -> a can e) {Drop env e}: a can e = f ()
+apply (f: once fn Unit [env] -> a can e): a can e = f ()
 
 call_once (f: once fn Unit => I64): I64 = f ()
 
@@ -63,7 +55,7 @@ tally (n: I64) (acc: I64): I64 can Flip =
     else tally (n - 1) acc
 
 show (x: I64): I64 can Print =
-    println x
+    dbg x
     x + 1
 
 // What is defined after the operation, and the calls after it, share the code dropping what
@@ -88,75 +80,18 @@ resumes_into_exit (): I64 can Fail, Print =
     handle work ()
     | flip () ->
         x = call_once fn () -> resume true
-        println "unreachable"
+        dbg "unreachable"
         x + 1
 
 // Nothing in the type of `f` says it holds a `resume`
-after (f: once fn Unit [env] -> I64 can e) {Drop env e}: I64 can e, Print =
+after (f: once fn Unit [env] -> I64 can e): I64 can e, Print =
     x = f ()
-    println "unreachable"
+    dbg "unreachable"
     x + 1
 
 resumes_through_generic (): I64 can Fail, Print =
     handle work ()
     | flip () -> after fn () -> resume true
-
-type Noted = id: I64
-type Logged = id: I64
-
-impl drop_noted: Drop Noted Tick with
-    drop noted = note noted.id
-
-impl drop_logged: Drop Logged Log with
-    drop logged = log logged.id
-
-noting (): I64 can Flip, Tick =
-    _a = Noted 1
-    a = if flip () then 1 else 2
-    _b = Noted 2
-    a + tick ()
-
-logging (): I64 can Flip, Tick, Log =
-    _a = Logged 3
-    a = if flip () then 1 else 2
-    _b = Logged 4
-    a + tick ()
-
-// `tick` never resumes, so the body is unwound. Its drops perform an operation which is handled
-// by the same `handle`, by one further out, or by one further in.
-same (): I64 can Print =
-    handle
-        handle noting ()
-        | flip () -> apply fn () -> resume true
-    | tick () -> 7
-    | note x ->
-        print "same "
-        println x
-        apply fn () -> resume ()
-
-outer (): I64 can Print =
-    handle
-        handle
-            handle logging ()
-            | flip () -> apply fn () -> resume true
-        | tick () -> 7
-        | note _ -> 0
-    | log x ->
-        print "outer "
-        println x
-        apply fn () -> resume ()
-
-within (): I64 can Print =
-    handle
-        handle
-            handle logging ()
-            | flip () -> apply fn () -> resume true
-        | log x ->
-            print "within "
-            println x
-            apply fn () -> resume ()
-    | tick () -> 7
-    | note _ -> 0
 
 // An operation performed from inside the `handle` of another effect which keeps `resume`
 inner (): I64 can Flip, Use I64, Print =
@@ -188,7 +123,7 @@ sum (a: I64) (g: Generator env): I64 can Print =
     | Thunk v f -> sum (v + a) (f ())
 
 // Dropping `resume` instead of calling it ends the body
-first (g: Generator env) {Drop env Print}: I64 can Print =
+first (g: Generator env): I64 can Print =
     match g
     | Empty -> 0
     | Thunk v _ -> v
@@ -289,33 +224,30 @@ mixed (): I64 =
 main () =
     counted = handle counter ()
         | flip () -> apply fn () -> resume true
-    println counted
+    dbg counted
 
     used = handle (handle both () | take () -> apply fn () -> resume 2) | take () -> resume true
-    println used
+    dbg used
 
     widened = handle wide ()
         | flip () -> apply fn () -> resume false
-    println widened
+    dbg widened
 
     // Holds `resume` as a value on one path and resumes in tail position on the other
     tallied = handle tally 1000 0
         | flip () -> if false then apply (fn () -> resume false) else resume true
-    println tallied
+    dbg tallied
 
-    println (run false)
-    println (run true)
+    dbg (run false)
+    dbg (run true)
     exited = handle resumes_into_exit ()
         | fail () -> 0
-    println exited
+    dbg exited
     exited = handle resumes_through_generic ()
         | fail () -> 1
-    println exited
+    dbg exited
 
-    println (same ())
-    println (outer ())
-    println (within ())
-    println (nested ())
+    dbg (nested ())
 
     // `resume` outlives the `handle` it belongs to. The handled code prints, so it stays
     // within the code whose handler that uses.
@@ -324,29 +256,29 @@ main () =
             | flip () -> apply fn () -> resume true
             Generator.Empty
         | yield x -> Generator.Thunk x resume
-    println (sum 0 every)
+    dbg (sum 0 every)
 
     some = handle
             handle count 3
             | flip () -> apply fn () -> resume true
             Generator.Empty
         | yield x -> Generator.Thunk x resume
-    println (first some)
+    dbg (first some)
 
-    println (all 1000000)
-    println (until 500000 1000000)
+    dbg (all 1000000)
+    dbg (until 500000 1000000)
     stopped = handle stopping 1000000 | stop total -> total + 1
-    println stopped
+    dbg stopped
 
-    println (paths 6)
-    println (paths 9)
-    println (owning 3)
-    println (owning 5)
-    println (total 1000000)
-    println (mixed ())
+    dbg (paths 6)
+    dbg (paths 9)
+    dbg (owning 3)
+    dbg (owning 5)
+    dbg (total 1000000)
+    dbg (mixed ())
 
 // args: --delete-binary --no-color
-// expected stdout:
+// expected stderr:
 // 11
 // 2
 // 2
@@ -360,15 +292,6 @@ main () =
 // 5
 // 0
 // 1
-// same 2
-// same 1
-// 7
-// outer 4
-// outer 3
-// 7
-// within 4
-// within 3
-// 7
 // drop 3
 // 111
 // drop 4

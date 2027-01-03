@@ -36,10 +36,10 @@ main () =
     pr.n := 3
     println plain.n
 
-impl drop_plain: Drop Plain pure with
+impl drop_plain: Drop Plain with
     drop _ = ()
 
-impl drop_q: Drop (Q 'a) pure with
+impl drop_q: Drop (Q 'a) with
     drop _ = ()
 
 // args: --delete-binary --no-color

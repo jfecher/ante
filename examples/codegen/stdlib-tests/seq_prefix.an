@@ -2,11 +2,10 @@ import Std.Collections.Seq.module, impl, type
 
 type Tag = id: U32
 
-impl drop_tag: Drop Tag Print with
+impl drop_tag: Drop Tag with
     drop (t: Tag) =
         if t.id >= 100 then
-            print "drop "
-            println t.id
+            dbg "drop ${t.id}"
 
 sum (seq: imm Seq Tag): U32 =
     var total = 0
@@ -30,22 +29,22 @@ forks (var base: Seq Tag): Unit can Print, Panic =
     var d = push (clone b) (Tag 103)          // forks: copies 101, shares b's prefix
     assert <| sum c == base_sum + 203 and sum d == base_sum + 204
 
-    println "set in a fork with a prefix:"
+    dbg "set in a fork with a prefix:"
     d.[81] := Tag 104                         // drop 103
     d.[80] := Tag 105                         // borrowed from b
     d.[3] := Tag 106                          // in the prefix, which d copies
     assert <| d.[3].id == 106 and d.[80].id == 105 and d.[81].id == 104 and d.[79].id == 79
     assert <| base.[3].id == 3 and b.[3].id == 3 and b.[80].id == 101 and c.[81].id == 102
-    println "dropping d:"
+    dbg "dropping d:"
     drop d                                    // drop 106, drop 105, drop 104
 
-    println "set in a prefix shared with a clone:"
+    dbg "set in a prefix shared with a clone:"
     var e = clone b
     e.[5] := Tag 107                          // forks, copying every element
     assert <| e.[5].id == 107 and b.[5].id == 5 and e.[80].id == 101
     drop e                                    // drop 107
 
-    println "pop into the prefix:"
+    dbg "pop into the prefix:"
     b := remove_last (remove_last b)
     b := push b (Tag 108)                     // forks: c still holds b's old array
     assert <| len b == 80 and b.[79].id == 108 and b.[78].id == 78 and base.[79].id == 79
@@ -53,14 +52,14 @@ forks (var base: Seq Tag): Unit can Print, Panic =
     drop c                                    // b's new array still borrows from the old one
     drop b                                    // 101, 102 and 108 are dropped by now
 
-    println "pop an unshared fork into the prefix:"
+    dbg "pop an unshared fork into the prefix:"
     var h = push (clone base) (Tag 110)       // forks: its array starts at index 80
     h := remove_last (remove_last (remove_last h))
     h := push h (Tag 111)                     // forks: index 78 is in the prefix
     assert <| len h == 79 and h.[78].id == 111 and h.[77].id == 77 and base.[78].id == 78
     drop h                                    // drop 111, drop 110
 
-    println "grow past the prefix:"
+    dbg "grow past the prefix:"
     var g = push (clone base) (Tag 109)
     for i in 0 .. 90 do
         g := push g (Tag i)                   // joins g's prefix and tail into one array
@@ -87,7 +86,7 @@ main () =
     compare (Seq.empty ())
 
 // args: --delete-binary --no-color
-// expected stdout:
+// expected stderr:
 // set in a fork with a prefix:
 // drop 103
 // dropping d:

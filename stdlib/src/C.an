@@ -96,6 +96,9 @@ impl copy_file: Copy File with (.*) x = trust_me do deref x
 fopen = extern "fopen": fn String String -> File can Fs
 #pub
 fclose = extern "fclose": fn File -> Unit can Fs
+/// `fclose` for a `drop`, which can't perform `Fs`
+#pub
+fclose_on_drop = extern "fclose": fn File -> Unit
 
 #pub
 fputs = extern "fputs": fn String File -> I32 can Fs

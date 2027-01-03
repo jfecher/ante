@@ -40,7 +40,7 @@ broadcast (c: ref Condvar): Unit =
     _ = pthread_cond_broadcast c.raw
 
 #pub
-impl drop_condvar: Drop Condvar pure with
+impl drop_condvar: Drop Condvar with
     drop c =
         _ = pthread_cond_destroy c.raw
         free c.raw

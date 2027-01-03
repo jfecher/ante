@@ -137,6 +137,23 @@ mod tests {
         assert_eq!(hover_at(&db, file_id, access).as_deref(), Some("1 : String"));
     }
 
+    /// An environment is only named if the type refers to it more than once
+    #[test]
+    fn hover_on_closure_parameter() {
+        let source = "apply (f: fn a => b) (x: a): b = f x\n\nkeep (g: fn a [env] -> b) (e: env) = g\n";
+        let (db, file_id) = db_with_source(source, "hover_closure.an");
+
+        let parameter = source.find("f:").unwrap();
+        assert_eq!(hover_at(&db, file_id, parameter).as_deref(), Some("f : fn a => b can _"));
+
+        let unshared = source.find("g:").unwrap();
+        assert_eq!(hover_at(&db, file_id, unshared).as_deref(), Some("g : fn a => b can _"));
+
+        let shared = source.find("keep").unwrap();
+        let expected = "keep : fn (fn a [env] -> b can _) env -> (fn a [env] -> b can _) is pure";
+        assert_eq!(hover_at(&db, file_id, shared).as_deref(), Some(expected));
+    }
+
     #[test]
     fn hover_on_pipe_call() {
         let source = "type Box = val: I32\n\nget (b: Box) = b.val\n\nmain () =\n    b = Box 3\n    b |> get\n    ()\n";

@@ -89,7 +89,7 @@ pub fn typed_name(tc: &TypeCheckResult, compiler: &Db, name: &str, typ: &Type) -
     if is_internal_only_type(typ) {
         return None;
     }
-    let type_str = typ.to_string(&tc.bindings, &tc.result.context, compiler);
+    let type_str = typ.display(&tc.bindings, &tc.result.context, compiler).hiding_unshared_environments();
     Some(format!("{name} : {type_str}"))
 }
 

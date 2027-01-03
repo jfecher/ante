@@ -24,7 +24,7 @@ foo (e: Either) =
     | Up -> ()
     | Down -> ()
 
-impl drop_either: Drop Either pure with
+impl drop_either: Drop Either with
     drop _ = ()
 
 // args: -e ast-t --no-color
@@ -51,6 +51,6 @@ impl drop_either: Drop Either pure with
 //     | 2 -> ()
 //     | 3 -> ()
 // 
-// implicit (drop_either: Drop Either pure drop_either) = Drop Either pure with
+// implicit (drop_either: Drop Either drop_either) = Drop Either with
 //     (drop: fn Either -> Unit is pure) = fn (_: Either) -> ()
 

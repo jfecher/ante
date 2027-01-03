@@ -8,31 +8,31 @@ catch (f: a can Throw t, e): Result a t can e =
     | throw error -> Error error
 
 #pub
-catch_or (f: a can Throw t, e) (default: a) {Drop a d} {Drop t d}: a can e, d =
+catch_or (f: a can Throw t, e) (default: a): a can e =
     handle f ()
     | throw _ -> default
 
 #pub
-catch_or_else (f: a can Throw t, e) (default: once fn t [env] -> a can e) {Drop env d}: a can e, d =
+catch_or_else (f: a can Throw t, e) (default: once fn t => a can e): a can e =
     handle f ()
     | throw error -> default error
 
 #pub
-on_err (f: a can Throw t, e) (on_err: once fn t [env] -> Unit can e) {Drop a d} {Drop env d}: Unit can e, d =
+on_err (f: a can Throw t, e) (on_err: once fn t => Unit can e): Unit can e =
     handle
         ignore (f ())
     | throw error -> on_err error
 
 /// Apply the given function to the thrown value and re-throw it
 #pub
-map_err (f: a can Throw t1, e) (f2: once fn t1 [env] -> t2 can e) {Drop env d}: a can Throw t2, e, d =
+map_err (f: a can Throw t1, e) (f2: once fn t1 => t2 can e): a can Throw t2, e =
     handle f ()
     | throw error ->
         throw (f2 error)
 
 /// Returns the error when thrown or fails if the operation finishes without throwing.
 #pub
-unwrap_err (f: a can Throw t, e) {Drop a d}: t can Fail, e, d =
+unwrap_err (f: a can Throw t, e): t can Fail, e =
     handle
         ignore (f ())
         fail ()

@@ -22,10 +22,10 @@ trait Indexer t =
 impl at (index: Usz): Indexer I32 with
     index_of _ = index
 
-impl drop_name: Drop Name pure with drop _ = ()
-impl drop_pair: Drop Pair pure with drop _ = ()
-impl drop_outer: Drop Outer pure with drop _ = ()
-impl drop_holder: Drop Holder pure with drop _ = ()
+impl drop_name: Drop Name with drop _ = ()
+impl drop_pair: Drop Pair with drop _ = ()
+impl drop_outer: Drop Outer with drop _ = ()
+impl drop_holder: Drop Holder with drop _ = ()
 impl copy_counts: Copy Counts with (.*) x = trust_me do deref x
 
 // Accessing a field of a reference gives a reference, so an outer `ref` refers to that reference

@@ -47,7 +47,7 @@ impl extract_ref_slice: Extract (ref 'r Slice 'a t) Usz (ref 'a t) Panic with
     (.[]) s i = s.*.[i]
 
 #pub
-impl insert_slice {Drop t e}: Insert (MutSlice 'a t) Usz t (Panic & Mutate 'a & e) with
+impl insert_slice: Insert (MutSlice 'a t) Usz t (Panic & Mutate 'a) with
     (.[]:=) s i e =
         slot = get s i ~> panic_on_fail
         slot := e

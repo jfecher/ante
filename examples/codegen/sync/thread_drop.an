@@ -1,0 +1,44 @@
+// A thread's result is dropped exactly once, whether the thread is dropped, detached or joined
+import Std.Sync.Thread.module
+import Std.Sync.Arc.module, type, impl
+import Std.Sync.Atomic.module, type
+import Std.Time.sleep
+import Std.Time.Duration.from_millis
+
+// Counts itself in `drops` when dropped
+type Counted = drops: Arc (Atomic U32)
+
+impl drop_counted: Drop Counted with
+    drop counted =
+        _ = fetch_add (as_ref counted.drops) 1
+        drop counted.drops
+
+main () =
+    drops = Arc.of (Atomic.of 0)
+
+    // A dropped thread keeps running, and drops its result when it finishes
+    start_and_drop (clone drops)
+    Thread.detach (start (clone drops))
+
+    joined = Thread.join (start (clone drops))
+    drop joined
+
+    wait_for (as_ref drops) 3
+    println (load (as_ref drops))
+
+start (drops: Arc (Atomic U32)): Thread.Thread Counted can Panic =
+    Thread.spawn (do Counted drops)
+
+start_and_drop (drops: Arc (Atomic U32)): Unit can Panic =
+    _thread = start drops
+
+// Give the other threads up to a second to finish
+wait_for (drops: ref Atomic U32) (expected: U32): Unit can Fs =
+    var waited = 0
+    while load drops < expected and waited < 1000 do
+        sleep (from_millis 1)
+        waited += 1
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 3

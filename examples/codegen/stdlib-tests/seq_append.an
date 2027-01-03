@@ -2,10 +2,9 @@ import Std.Collections.Seq.module, type, impl
 
 type Tag = id: U32
 
-impl drop_tag: Drop Tag Print with
+impl drop_tag: Drop Tag with
     drop (t: Tag) =
-        print "drop "
-        println t.id
+        dbg "drop ${t.id}"
 
 // A clone is told apart from the Tag it was made from by its id
 impl clone_tag: Clone Tag with
@@ -48,48 +47,48 @@ main () = print_to_stdout do
     grown := grown ++ numbers 10 5000
     assert <| grown == numbers 0 5000
 
-    println "moved:"
+    dbg "moved:"
     moved = tags 1 3 ++ tags 3 5
-    println "dropping moved:"
+    dbg "dropping moved:"
     drop moved                                        // drop 1 to drop 4
 
-    println "cloned:"
+    dbg "cloned:"
     kept = tags 11 13
     cloned = tags 13 15 ++ clone kept
-    println "dropping cloned:"
+    dbg "dropping cloned:"
     drop cloned                                       // drop 13, drop 14, drop 1011, drop 1012
-    println "dropping kept:"
+    dbg "dropping kept:"
     drop kept                                         // drop 11, drop 12
 
-    println "popped on the left:"
+    dbg "popped on the left:"
     left = remove_last (tags 21 24) ++ tags 31 32     // drop 23
-    println "dropping left:"
+    dbg "dropping left:"
     drop left                                         // drop 21, drop 22, drop 31
 
-    println "popped on the right:"
+    dbg "popped on the right:"
     right = tags 41 42 ++ remove_last (tags 51 54)    // drop 53
-    println "dropping right:"
+    dbg "dropping right:"
     drop right                                        // drop 41, drop 51, drop 52
 
-    println "fork on the right:"
+    dbg "fork on the right:"
     owner = tags 61 63
     fork = push (clone owner) (Tag 63)
     joined = tags 71 72 ++ fork                       // drop 63
-    println "dropping joined:"
+    dbg "dropping joined:"
     drop joined                                       // drop 71, drop 1061, drop 1062, drop 1063
-    println "dropping owner:"
+    dbg "dropping owner:"
     drop owner                                        // drop 61, drop 62
 
-    println "fork on the left:"
+    dbg "fork on the left:"
     short = tags 81 83
     long = clone short ++ tags 91 94
-    println "dropping long:"
+    dbg "dropping long:"
     drop long                                         // drop 91, drop 92, drop 93
-    println "dropping short:"
+    dbg "dropping short:"
     drop short                                        // drop 81, drop 82
 
 // args: --delete-binary --no-color
-// expected stdout:
+// expected stderr:
 // moved:
 // dropping moved:
 // drop 1

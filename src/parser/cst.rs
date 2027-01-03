@@ -50,6 +50,11 @@ impl TopLevelItem {
         self.attributes.iter().any(|attribute| attribute.name.as_str() == PUB_ATTRIBUTE)
     }
 
+    /// True if this item is marked `#coherent`. A coherent trait has at most one impl for each type.
+    pub fn is_coherent(&self) -> bool {
+        self.attributes.iter().any(|attribute| attribute.name.as_str() == COHERENT_ATTRIBUTE)
+    }
+
     pub fn type_definition(&self) -> Option<&TypeDefinition> {
         match &self.kind {
             TopLevelItemKind::TypeDefinition(definition) => Some(definition),
@@ -59,6 +64,7 @@ impl TopLevelItem {
 }
 
 pub const PUB_ATTRIBUTE: &str = "pub";
+pub const COHERENT_ATTRIBUTE: &str = "coherent";
 
 /// A `#name arg0 arg1 .. argN` annotation on a top-level item
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Hash, Clone)]
@@ -146,6 +152,15 @@ impl PatternId {
         }
     }
 
+    /// The name of a variable pattern, with or without a type annotation
+    pub fn variable_name(self, context: &impl IdStore) -> Option<NameId> {
+        match context.get_pattern(self) {
+            Pattern::Variable(name) => Some(*name),
+            Pattern::TypeAnnotation(pattern, _) => pattern.variable_name(context),
+            _ => None,
+        }
+    }
+
     /// The single name this pattern defines, if it has one
     pub fn single_name(self, context: &impl IdStore) -> Option<NameId> {
         match context.get_pattern(self) {
@@ -221,6 +236,27 @@ impl Type {
             TypeKind::Tuple(types) | TypeKind::EffectUnion(types) => types.iter().any(recur),
             TypeKind::Forall(_, typ) => recur(typ),
             _ => false,
+        }
+    }
+
+    /// Calls `f` with each type variable named in this type
+    pub fn for_each_variable(&self, f: &mut impl FnMut(NameId)) {
+        match &self.kind {
+            TypeKind::Variable(name) => f(*name),
+            TypeKind::Function(function) => function.types().for_each(|typ| typ.for_each_variable(f)),
+            TypeKind::Application(constructor, args) => {
+                constructor.for_each_variable(f);
+                args.iter().for_each(|arg| arg.for_each_variable(f));
+            },
+            TypeKind::Tuple(types) | TypeKind::EffectUnion(types) => {
+                types.iter().for_each(|typ| typ.for_each_variable(f));
+            },
+            TypeKind::PlaceMode(_, place) => place.for_each_variable(f),
+            TypeKind::Forall(generics, body) => {
+                generics.iter().for_each(|generic| f(generic.name));
+                body.for_each_variable(f);
+            },
+            _ => (),
         }
     }
 
@@ -454,6 +490,11 @@ impl TypeDefinition {
     /// Whether this type is mutable if `name` is this shared type, rather than one of its variants.
     pub fn shared_mutability(&self, name: NameId) -> Option<bool> {
         (self.shared && self.name == name).then_some(self.mutable)
+    }
+
+    /// True if this is an effect with no operations. A desugared effect's fields are its operations.
+    pub fn is_empty_effect(&self) -> bool {
+        self.kind.is_effect() && matches!(&self.body, TypeDefinitionBody::Struct(fields) if fields.is_empty())
     }
 }
 
@@ -711,12 +752,31 @@ impl Definition {
         Self { implicit, mutable, pattern, rhs, impl_info: None }
     }
 
-    /// Each of the parameters of the `impl` this definition was desugared from. If there are any,
-    /// the definition's body is a lambda taking them, otherwise the body is [ImplInfo::constructor] itself.
+    /// The parameters of the `impl` this definition was desugared from
     pub fn impl_parameters<'a>(&self, context: &'a impl IdStore) -> &'a [Parameter] {
         match context.get_expr(self.rhs) {
             Expr::Lambda(lambda) if self.impl_info.is_some() => &lambda.parameters,
             _ => &[],
+        }
+    }
+
+    /// The constructor creating the value of the `impl` this definition was desugared from
+    pub fn impl_constructor(&self, context: &impl IdStore) -> ExprId {
+        match context.get_expr(self.rhs) {
+            Expr::Lambda(lambda) => lambda.body,
+            _ => self.rhs,
+        }
+    }
+
+    /// True if this defines an `extern`, with or without a type annotation
+    pub fn is_extern(&self, context: &impl IdStore) -> bool {
+        let mut expr = self.rhs;
+        loop {
+            match context.get_expr(expr) {
+                Expr::Extern(_) => return true,
+                Expr::TypeAnnotation(annotation) => expr = annotation.lhs,
+                _ => return false,
+            }
         }
     }
 }
@@ -727,9 +787,6 @@ impl Definition {
 pub struct ImplInfo {
     /// The impl's name, which is also the name of its definition
     pub name: TopLevelName,
-
-    /// The constructor creating the impl's value, the body of the definition or its lambda
-    pub constructor: ExprId,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Hash, Clone)]

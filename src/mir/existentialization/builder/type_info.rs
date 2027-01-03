@@ -1,5 +1,6 @@
-//! Type infos, the `(size, align, id)` of a type, and the type info tables passed to callees. Type
-//! ids hash a type's structure so every definition computes the same id for the same type.
+//! Type infos, the `(size, align, id, drop)` of a type, and the type info tables passed to
+//! callees. Type ids hash a type's structure so every definition computes the same id for the
+//! same type.
 
 use crate::mir::TypeKind;
 use std::{hash::BuildHasher, sync::Arc};
@@ -16,7 +17,7 @@ use crate::{
                 At, FunctionBuilder, Op,
                 arithmetic::{u64_value, usz_value, word_value},
             },
-            convention::type_info_type,
+            convention::{TYPE_INFO_FIELDS, type_info_type},
             resolve::Bindings,
         },
     },
@@ -29,19 +30,19 @@ impl FunctionBuilder<'_> {
         (Op::Value(self.generic_word(generic, 0)), Op::Value(self.generic_word(generic, 1)))
     }
 
-    /// Field `field` of the `(size, align, id)` type info of `generic`, read from the type info table
-    fn generic_word(&mut self, generic: u32, field: usize) -> Value {
+    /// Field `field` of the type info of `generic`, read from the type info table
+    pub(super) fn generic_word(&mut self, generic: u32, field: usize) -> Value {
         let Ok(index) = self.needed.binary_search(&generic) else {
             panic!(
                 "existentialization: `{}` needs the type info of '{generic} but was not given it",
                 self.function.name
             )
         };
-        self.table_field(index * 3 + field)
+        self.table_field(index * TYPE_INFO_FIELDS + field)
     }
 
-    /// The size, alignment, and id of `typ`
-    pub(super) fn type_info_ops(&mut self, typ: &Type) -> [Op; 3] {
+    /// The size, alignment, id, and drop of `typ`. The drop is only real if `drops`.
+    pub(super) fn type_info_ops(&mut self, typ: &Type, drops: bool) -> [Op; TYPE_INFO_FIELDS] {
         let (size, align) = match typ.kind() {
             TypeKind::U32(length) => (Op::Const(*length as u64), Op::Const(1)),
             TypeKind::Generic(generic) => self.generic_size_align(generic.0),
@@ -50,18 +51,46 @@ impl FunctionBuilder<'_> {
                 (layout.size, self.add(layout.align_mask, Op::Const(1)))
             },
         };
-        [size, align, self.type_id(typ)]
+        let drop = if drops { self.drop_value(typ) } else { Value::Definition(self.shared.no_drop) };
+        [size, align, self.type_id(typ), Op::Value(drop)]
     }
 
-    /// The type info of `typ`: its size, alignment, and id
-    pub(crate) fn type_info(&mut self, typ: &Type) -> Value {
-        if let Some(info) = self.cache.type_infos.get(typ) {
+    /// The type info `target` is given for each generic it needs, with no id unless it reads them
+    pub(super) fn needed_type_infos(
+        &mut self, target: DefinitionId, bindings: &Bindings,
+    ) -> Vec<[Op; TYPE_INFO_FIELDS]> {
+        let shared = self.shared;
+        let uses_ids = shared.uses_ids(target);
+        mapvec(shared.needed(target), |generic| {
+            let drops = shared.needs_drop(target, *generic);
+            let mut info = self.type_info_ops(&bindings.get(*generic), drops);
+            if !uses_ids {
+                info[2] = Op::Const(0);
+            }
+            info
+        })
+    }
+
+    /// A stack slot filled in by the prologue with each word at its offset
+    pub(super) fn prologue_slot<O: Into<u64>>(
+        &mut self, layout: Type, words: Vec<Value>, offsets: impl IntoIterator<Item = O>,
+    ) -> Value {
+        let slot = self.emit_prologue(Prim::StackAllocUninit(layout), Type::POINTER);
+        for (word, offset) in words.into_iter().zip(offsets) {
+            self.store_word_at(At::Prologue, slot, Op::Const(offset.into()), word);
+        }
+        slot
+    }
+
+    /// The type info of `typ`, see [Self::type_info_ops]
+    pub(crate) fn type_info(&mut self, typ: &Type, drops: bool) -> Value {
+        if let Some(info) = self.cache.type_infos.get(&(*typ, drops)) {
             return *info;
         }
-        let [size, align, id] = self.type_info_ops(typ);
-        let fields = vec![usz_value(size), usz_value(align), u64_value(id)];
+        let [size, align, id, drop] = self.type_info_ops(typ, drops);
+        let fields = vec![usz_value(size), usz_value(align), u64_value(id), usz_value(drop)];
         let info = self.emit_prologue(Prim::MakeTuple(fields), type_info_type());
-        self.cache.type_infos.insert(*typ, info);
+        self.cache.type_infos.insert((*typ, drops), info);
         info
     }
 
@@ -120,12 +149,8 @@ impl FunctionBuilder<'_> {
         {
             return Some(table.pointer);
         }
-        let mut words = Vec::with_capacity(needed.len() * 3 + keys.len() * 2);
-        let uses_ids = self.shared.uses_ids(callee);
-        for generic in needed {
-            let [size, align, id] = self.type_info_ops(&bindings.get(*generic));
-            words.extend([size, align, if uses_ids { id } else { Op::Const(0) }]);
-        }
+        let mut words = Vec::with_capacity(needed.len() * TYPE_INFO_FIELDS + keys.len() * 2);
+        words.extend(self.needed_type_infos(callee, bindings).into_iter().flatten());
         for key in keys {
             let key = bindings.substitute(key);
             let (layout, offsets) = match &key.kind() {
@@ -141,15 +166,11 @@ impl FunctionBuilder<'_> {
 
         let table = self.shared.types.table(needed.len(), keys);
         let fields = mapvec(words.iter().zip(&table.fields), |(word, typ)| word_value(*word, typ));
-        let metadata = if words.iter().all(|word| matches!(word, Op::Const(_))) {
+        let metadata = if words.iter().all(Op::is_static) {
             let global = self.shared.static_table(Type::tuple(table.fields), fields);
             self.emit_prologue(Prim::GlobalAddress(global), Type::POINTER)
         } else {
-            let slot = self.emit_prologue(Prim::StackAllocUninit(Type::tuple(table.fields)), Type::POINTER);
-            for (field, offset) in fields.into_iter().zip(table.offsets) {
-                self.store_word_at(At::Prologue, slot, Op::Const(offset.into()), field);
-            }
-            slot
+            self.prologue_slot(Type::tuple(table.fields), fields, table.offsets)
         };
         self.cache.metadata_arguments.insert(words, metadata);
         Some(metadata)

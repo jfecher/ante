@@ -7,7 +7,8 @@ use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::mir::{
-    DefinitionId, Program, Type, Var,
+    DefinitionId, Program, Type, TypeKind, Var,
+    drops::{DropGlue, needs_drop},
     existentialization::{convention::arity, types::for_each_generic},
     resolve::LetsCache,
 };
@@ -33,6 +34,9 @@ pub(super) struct Info {
     /// The generics this definition takes a type info for, in ascending order
     pub(super) needed: Vec<u32>,
 
+    /// Those of `needed` whose type info must hold how to drop a value of the type
+    pub(super) dropped: FxHashSet<u32>,
+
     /// The variables which must exist at runtime rather than only being called
     pub(super) materialized: FxHashSet<Var>,
 
@@ -56,14 +60,14 @@ pub(super) struct Analysis {
     pub(super) reserved: FxHashMap<usize, usize>,
 }
 
-pub(super) fn analyze(lets: &LetsCache) -> Analysis {
+pub(super) fn analyze(lets: &LetsCache, glue: &DropGlue) -> Analysis {
     let program = lets.program;
     let mut kinds: FxHashMap<DefinitionId, Kind> =
         program.definitions.par_iter().map(|(id, definition)| (*id, facts::kind_of(definition))).collect();
     kinds.extend(program.externals.keys().map(|id| (*id, Kind::Extern)));
 
-    let mut facts = facts::collect(lets, &|id| kinds.get(&id).copied().unwrap_or(Kind::Extern));
-    let mut needed = propagate_needed(program, &facts);
+    let mut facts = facts::collect(lets, glue, &|id| kinds.get(&id).copied().unwrap_or(Kind::Extern));
+    let Needed { mut needed, mut dropped } = propagate_needed(program, &facts, glue);
     let computed = computed_globals(&facts, &kinds, &needed);
     let uses_ids = propagate_uses_ids(&facts);
 
@@ -75,6 +79,7 @@ pub(super) fn analyze(lets: &LetsCache) -> Analysis {
         .map(|(id, kind)| {
             let mut needed: Vec<u32> = needed.remove(id).unwrap_or_default().into_iter().collect();
             needed.sort_unstable();
+            let dropped = dropped.remove(id).unwrap_or_default();
             let kind = if computed.contains(id) { Kind::ComputedGlobal } else { *kind };
             let materialized =
                 facts.get_mut(id).map(|facts| std::mem::take(&mut facts.materialized)).unwrap_or_default();
@@ -87,7 +92,7 @@ pub(super) fn analyze(lets: &LetsCache) -> Analysis {
                 _ => Vec::new(),
             };
             let uses_ids = uses_ids.contains(id);
-            (*id, Info { kind, needed, materialized, uniform, keys, uses_ids })
+            (*id, Info { kind, needed, dropped, materialized, uniform, keys, uses_ids })
         })
         .collect();
 
@@ -100,30 +105,83 @@ pub(super) fn analyze(lets: &LetsCache) -> Analysis {
     Analysis { info, reserved }
 }
 
-/// The generics each definition needs a type info for: those of its own layouts, and those its
-/// references need of the types it instantiates them with
-fn propagate_needed(
-    program: &Program, facts: &FxHashMap<DefinitionId, Facts>,
-) -> FxHashMap<DefinitionId, FxHashSet<u32>> {
-    let mut needed: FxHashMap<DefinitionId, FxHashSet<u32>> =
-        facts.iter().map(|(id, facts)| (*id, facts.layout_generics.clone())).collect();
+type Generics = FxHashMap<DefinitionId, FxHashSet<u32>>;
+
+struct Needed {
+    /// The generics each definition needs a type info for
+    needed: Generics,
+    /// Those whose type info must hold how to drop a value of the type
+    dropped: Generics,
+}
+
+/// The generics each definition needs a type info for, and those it needs the drop of
+fn propagate_needed(program: &Program, facts: &FxHashMap<DefinitionId, Facts>, glue: &DropGlue) -> Needed {
+    let needed = facts.iter().map(|(id, facts)| (*id, facts.layout_generics.clone())).collect();
+    let dropped = facts.keys().map(|id| (*id, FxHashSet::default())).collect();
+    let mut all = Needed { needed, dropped };
     while {
         let mut changed = false;
         for (id, definition) in &program.definitions {
-            let mut new = Vec::new();
+            let mut new = Requirements::default();
+            for typ in &facts[id].drops {
+                all.require_drop(program, glue, typ, &mut new);
+            }
             for (callee, bindings) in &facts[id].references {
-                for generic in needed.get(callee).into_iter().flatten() {
-                    for_each_generic(&program.types, &bindings.get(*generic), false, &mut |generic| new.push(generic));
+                for generic in all.needed.get(callee).into_iter().flatten() {
+                    new.require_info(program, &bindings.get(*generic));
+                }
+                for generic in all.dropped.get(callee).into_iter().flatten() {
+                    all.require_drop(program, glue, &bindings.get(*generic), &mut new);
                 }
             }
-            let own = needed.get_mut(id).unwrap();
-            for generic in new {
-                changed |= generic < definition.generic_count && own.insert(generic);
+            let in_scope = |generic: &u32| *generic < definition.generic_count;
+            let own = all.needed.get_mut(id).unwrap();
+            for generic in new.infos.into_iter().filter(in_scope) {
+                changed |= own.insert(generic);
+            }
+            let own = all.dropped.get_mut(id).unwrap();
+            for generic in new.drops.into_iter().filter(in_scope) {
+                changed |= own.insert(generic);
             }
         }
         changed
     } {}
-    needed
+    all
+}
+
+/// The generics a definition was found to need
+#[derive(Default)]
+struct Requirements {
+    infos: Vec<u32>,
+    drops: Vec<u32>,
+}
+
+impl Requirements {
+    /// The type info of a type is built from that of each generic in it
+    fn require_info(&mut self, program: &Program, typ: &Type) {
+        for_each_generic(&program.types, typ, false, &mut |generic| self.infos.push(generic));
+    }
+}
+
+impl Needed {
+    /// Adds what dropping a value of the type needs to `new`
+    fn require_drop(&self, program: &Program, glue: &DropGlue, typ: &Type, new: &mut Requirements) {
+        if let TypeKind::Generic(generic) = typ.kind() {
+            new.infos.push(generic.0);
+            new.drops.push(generic.0);
+            return;
+        }
+        if !typ.contains_generics() || !needs_drop(&program.types, typ) {
+            return;
+        }
+        let Some((target, generics)) = glue.resolve(&program.types, typ) else { return };
+        for generic in self.needed.get(&target).into_iter().flatten() {
+            new.require_info(program, &generics[*generic as usize]);
+        }
+        for generic in self.dropped.get(&target).into_iter().flatten() {
+            self.require_drop(program, glue, &generics[*generic as usize], new);
+        }
+    }
 }
 
 /// A global is computed if it is generic, does more than build a constant, or reads a computed global

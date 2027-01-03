@@ -395,7 +395,7 @@ impl Checker<'_> {
             Prim::LookupEvidence { .. } | Prim::RestEvidence { .. } | Prim::MakeEvidence(_) => {
                 self.fail(format!("the evidence {var:?} was not lowered"))
             },
-            Prim::Instantiate(..) | Prim::SizeOf(_) | Prim::ArrayLen(_) => {
+            Prim::Instantiate(..) | Prim::DropOf(_) | Prim::SizeOf(_) | Prim::ArrayLen(_) => {
                 self.fail(format!("{var:?} still depends on generics"))
             },
             Prim::ReifyResume => self.fail("handlers are lowered before validation".into()),

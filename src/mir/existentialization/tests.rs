@@ -32,8 +32,8 @@ impl Constant {
     }
 }
 
-/// The size of a `(size, align, id)` type info with 8-byte pointers
-const TYPE_INFO_SIZE: u64 = 24;
+/// The size of a `(size, align, id, drop)` type info with 8-byte pointers
+const TYPE_INFO_SIZE: u64 = 32;
 
 /// Evaluates the `value` in `definition`, which may only use arithmetic and tuples. Its
 /// parameter points to a type info table of the type infos in `parameter`.
@@ -43,6 +43,8 @@ fn evaluate(definition: &Definition, value: &Value, parameter: &Constant) -> Con
     while let Expr::Let { var, value, rest } = &definition.exprs[expr] {
         let get = |value: &Value| match value {
             Value::Integer(constant) => Constant::Int(constant.as_u64()),
+            // The drop of a type, which is the same for every type here
+            Value::Definition(_) => Constant::Int(0),
             Value::Var(var) if definition.parameters.contains(var) => Constant::Pointer(0),
             Value::Var(var) => values.get(var).cloned().unwrap_or_else(|| panic!("{var:?} not evaluated")),
             other => panic!("cannot evaluate `{other:?}`"),
@@ -94,7 +96,7 @@ fn evaluate(definition: &Definition, value: &Value, parameter: &Constant) -> Con
     }
 }
 
-/// The `(size, align, id)` type info of `typ` computed by `shared` with `bindings` given at runtime
+/// The type info of `typ` computed by `shared` with `bindings` given at runtime
 fn type_info(shared: &Shared, typ: &Type, bindings: &[Type]) -> Constant {
     let needed = mapvec(0..bindings.len() as u32, |generic| generic);
     let name = Arc::new("test".to_string());
@@ -102,7 +104,7 @@ fn type_info(shared: &Shared, typ: &Type, bindings: &[Type]) -> Constant {
     let mut builder = FunctionBuilder::new(shared, name, id, DefinitionKind::Function, Type::UNIT, &needed);
     let table = builder.push_parameter(Type::POINTER);
     builder.set_metadata(table, &[]);
-    let info = builder.type_info(typ);
+    let info = builder.type_info(typ, false);
 
     // Returned so it is not removed as unused
     let definition = builder.finish_returning(info);
@@ -114,7 +116,8 @@ fn type_info(shared: &Shared, typ: &Type, bindings: &[Type]) -> Constant {
 
 fn shared(program: &Program, reserved: FxHashMap<usize, usize>) -> Shared<'_> {
     let lets = Box::leak(Box::new(LetsCache::new(program)));
-    Shared::new(lets, Default::default(), Types::new(&program.types, 8, reserved))
+    let glue = Box::leak(Box::new(Program::default().add_drop_glue(Type::tuple(Vec::new()))));
+    Shared::new(lets, Default::default(), Types::new(&program.types, 8, reserved), glue)
 }
 
 fn function(arity: usize, environment: Type) -> Type {

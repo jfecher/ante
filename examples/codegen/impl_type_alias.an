@@ -14,10 +14,12 @@ less (s: ref Sorter t) (a: ref t) (b: ref t): Bool = s.cmp.(<) a b
 main () =
     normal: Sorter I32 = make ()
     reversed: Reversed I32 = make ()
-    println (less normal 1 2)
-    println (less reversed 1 2)
+    first = less normal 1 2
+    second = less reversed 1 2
     forget normal
     forget reversed
+    println first
+    println second
 
 // args: --delete-binary
 // expected stdout:

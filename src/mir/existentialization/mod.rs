@@ -9,12 +9,15 @@
 //!   a global must be computed at runtime, and how many type infos each function value reserves.
 //! - `rewrite` rewrites each definition in parallel, using a `FunctionBuilder` from `builder` to
 //!   emit instructions and compute layouts at runtime.
-//! - `thunks` and `atomics` generate the definitions the rewritten code calls into.
+//! - `thunks`, `atomics` and `drops` generate the definitions the rewritten code calls into.
 //!
 //! The rewritten program represents generics as follows:
-//! - A definition takes a pointer to a type info table holding a type info `(size, align, id)`
-//!   for each generic whose layout it needs, then the precomputed layouts of the dynamic types it
-//!   uses. A caller with every type known passes a constant type info table.
+//! - A definition takes a pointer to a type info table holding a type info
+//!   `(size, align, id, drop)` for each generic whose layout or drop it needs, then the
+//!   precomputed layouts of the dynamic types it uses. A caller with every type known passes a
+//!   constant type info table.
+//! - The drop in a type info points to a function value which drops a value of the type, see
+//!   `drops`.
 //! - A value whose layout depends on a generic is dynamic: a pointer to its storage, passed by
 //!   reference and returned through a result pointer. Its storage lives in the prologue of the
 //!   function creating it, so no heap allocation is introduced.
@@ -40,7 +43,8 @@ use crate::{
     iterator_extensions::mapvec,
     mir::types::next_definition_id,
     mir::{
-        Definition, DefinitionId, DefinitionKind, Extern, Prim, Program, Type, Value, edit::bind, resolve::LetsCache,
+        Definition, DefinitionId, DefinitionKind, Extern, Prim, Program, Type, Value, drops::DropGlue, edit::bind,
+        resolve::LetsCache,
     },
 };
 
@@ -48,6 +52,7 @@ mod analysis;
 mod atomics;
 mod builder;
 mod convention;
+mod drops;
 mod resolve;
 mod rewrite;
 #[cfg(test)]
@@ -60,12 +65,11 @@ use atomics::AtomicOperation;
 use types::Types;
 
 impl Program {
-    /// Existentialize the whole program, which like monomorphization needs every definition at
-    /// once. Takes the size of a pointer in bytes.
-    pub(crate) fn existentialize(&self, ptr_size: u32) -> Program {
+    /// Existentialize the whole program, given the size of a pointer in bytes and the glue dropping each type
+    pub(crate) fn existentialize(&self, ptr_size: u32, glue: &DropGlue) -> Program {
         let lets = LetsCache::new(self);
-        let Analysis { info, reserved } = analysis::analyze(&lets);
-        let shared = Shared::new(&lets, info, Types::new(&self.types, ptr_size, reserved));
+        let Analysis { info, reserved } = analysis::analyze(&lets, glue);
+        let shared = Shared::new(&lets, info, Types::new(&self.types, ptr_size, reserved), glue);
 
         let mut definitions: FxHashMap<DefinitionId, Definition> = self
             .definitions
@@ -73,13 +77,29 @@ impl Program {
             .map(|(id, definition)| (*id, rewrite::rewrite_definition(&shared, definition)))
             .collect();
 
-        let build_thunks = |thunks: &DashMap<DefinitionId, DefinitionId>,
-                            build: fn(&Shared, DefinitionId, DefinitionId) -> Definition| {
-            let thunks = mapvec(thunks, |entry| (*entry.key(), *entry.value()));
-            thunks.into_par_iter().map(|(target, id)| (id, build(&shared, target, id))).collect::<Vec<_>>()
-        };
-        definitions.extend(build_thunks(&shared.thunks, thunks::value_thunk));
-        definitions.extend(build_thunks(&shared.native_thunks, thunks::native_thunk));
+        // A thunk may need the drop of a type, whose function value needs a thunk in turn
+        type Build = fn(&Shared, DefinitionId, DefinitionId) -> Definition;
+        let mut built = rustc_hash::FxHashSet::default();
+        loop {
+            let mut thunks: Vec<(Build, DefinitionId, DefinitionId)> = Vec::new();
+            for (map, build) in
+                [(&shared.thunks, thunks::value_thunk as Build), (&shared.native_thunks, thunks::native_thunk)]
+            {
+                thunks.extend(map.iter().map(|entry| (build, *entry.key(), *entry.value())));
+            }
+            thunks.retain(|(_, _, id)| built.insert(*id));
+            let mut values = mapvec(&shared.drop_values, |entry| (*entry.key(), *entry.value()));
+            values.retain(|(_, id)| built.insert(*id));
+            if thunks.is_empty() && values.is_empty() {
+                break;
+            }
+            let thunks = thunks.into_par_iter().map(|(build, target, id)| (id, build(&shared, target, id)));
+            definitions.extend(thunks.collect::<Vec<_>>());
+            let values = values.into_par_iter().map(|(typ, id)| (id, drops::drop_value(&shared, Some(typ), id)));
+            definitions.extend(values.collect::<Vec<_>>());
+        }
+        definitions.insert(shared.no_drop, drops::drop_value(&shared, None, shared.no_drop));
+        definitions.insert(shared.no_drop_code, drops::no_drop_code(&shared));
 
         for entry in shared.helpers.iter() {
             definitions.insert(*entry.value(), atomics::helper(*entry.key(), *entry.value(), shared.types.ptr_size));
@@ -125,11 +145,21 @@ pub(super) struct Shared<'a> {
 
     /// The global holding each constant type info table, deduplicated across the whole program
     static_tables: DashMap<(Type, Vec<Value>), DefinitionId>,
+
+    glue: &'a DropGlue,
+
+    /// The global pointing to the function value dropping each type without generics
+    drop_values: DashMap<Type, DefinitionId>,
+
+    /// The global pointing to the function value dropping nothing, and the code of that
+    no_drop: DefinitionId,
+    no_drop_code: DefinitionId,
 }
 
 impl<'a> Shared<'a> {
     fn new(
         lets: &'a LetsCache<'a>, info: rustc_hash::FxHashMap<DefinitionId, analysis::Info>, types: Types<'a>,
+        glue: &'a DropGlue,
     ) -> Self {
         Shared {
             program: lets.program,
@@ -140,6 +170,10 @@ impl<'a> Shared<'a> {
             native_thunks: Default::default(),
             helpers: Default::default(),
             static_tables: Default::default(),
+            glue,
+            drop_values: Default::default(),
+            no_drop: next_definition_id(),
+            no_drop_code: next_definition_id(),
         }
     }
 
@@ -150,6 +184,11 @@ impl<'a> Shared<'a> {
     /// The generics `id` needs a type info for
     fn needed(&self, id: DefinitionId) -> &[u32] {
         self.info.get(&id).map_or(&[], |info| &info.needed)
+    }
+
+    /// Whether the type info `id` takes of the generic must hold how to drop it
+    fn needs_drop(&self, id: DefinitionId, generic: u32) -> bool {
+        self.info.get(&id).is_some_and(|info| info.dropped.contains(&generic))
     }
 
     /// Whether the type ids in the type info table of the definition are ever read

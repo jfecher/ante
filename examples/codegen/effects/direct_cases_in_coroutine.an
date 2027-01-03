@@ -2,7 +2,6 @@
 // Its other cases are still called directly by the code performing their operation.
 // This used to panic.
 import Std.Collections.Deque.empty, push_back, pop_front, is_empty
-import Std.Mem.forget
 
 effect Async =
     once suspend: fn Unit -> Unit
@@ -12,6 +11,9 @@ effect Async =
 type Job k =
    | Start (fn Unit -> Unit can Async, Print)
    | Continue k
+
+impl drop_job: Drop (Job k) with
+    drop _ = ()
 
 run (main: fn Unit -> Unit can Async, Print): Unit can Print, Panic =
     var queue = empty ()
@@ -31,7 +33,6 @@ run (main: fn Unit -> Unit can Async, Print): Unit can Print, Panic =
                 count += 1
                 resume count
         | None -> ()
-    forget queue
 
 worker (name: String) (n: I64): Unit can Async, Print =
     var i = 0

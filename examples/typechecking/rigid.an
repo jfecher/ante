@@ -26,6 +26,7 @@ main () = ()
 // 
 // (main: fn Unit -> Unit is pure) () = ()
 
+
 // expected stderr:
 // examples/typechecking/rigid.an:2:17
 //   | // error: The body of this function has type a but it is expected to return b

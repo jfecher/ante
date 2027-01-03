@@ -277,7 +277,7 @@ pub(crate) fn trait_impl_of<'a>(
     definition: &'a Definition, context: &DesugarContext, resolve: &ResolutionResult, db: &DbHandle,
 ) -> Option<(&'a cst::ImplInfo, TraitDefinition)> {
     let impl_info = definition.impl_info.as_deref()?;
-    let Expr::Constructor(constructor) = &context[impl_info.constructor] else { return None };
+    let Expr::Constructor(constructor) = &context[definition.impl_constructor(context)] else { return None };
     let trait_ = trait_of_type(&constructor.typ, &resolve.path_origins, db)?;
     Some((impl_info, trait_))
 }

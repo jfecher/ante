@@ -5,6 +5,7 @@
 //! - `type_info`: type infos and ids of types, and the type info tables passed to callees
 //! - `storage`: stack slots, loads, stores, and converting values to and from addresses
 //! - `calls`: both calling conventions
+//! - `drops`: the function value dropping a type, which a type info points to
 //!
 //! Layout arithmetic and stack slots only depend on the type infos, so they go in the prologue
 //! at the start of the function. Each slot is then allocated once per call rather than once per
@@ -15,9 +16,8 @@ use std::sync::Arc;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
-    iterator_extensions::mapvec,
     mir::{
-        ContId, Definition, DefinitionId, DefinitionKind, Expr, ExprId, Prim, Type, Value, Var,
+        Callee, ContId, Definition, DefinitionId, DefinitionKind, Expr, ExprId, Prim, Type, Value, Var,
         edit::{self, Binding},
         existentialization::{Shared, convention::TypeInfoTable},
     },
@@ -26,6 +26,7 @@ use crate::{
 
 mod arithmetic;
 mod calls;
+mod drops;
 mod layout;
 mod storage;
 mod type_info;
@@ -47,7 +48,7 @@ pub(super) struct FunctionBuilder<'a> {
     run: u32,
     runs: u32,
 
-    prologue: Vec<(Var, Prim)>,
+    prologue: Vec<Binding>,
 
     /// The generics in scope with a type info, in the order they are held by `table`
     needed: &'a [u32],
@@ -85,7 +86,11 @@ struct Caches {
     /// The layout and field offsets of each tuple or function value
     tuples: FxHashMap<Type, (Layout, Arc<Vec<Op>>)>,
 
-    type_infos: FxHashMap<Type, Value>,
+    /// Each type info, by whether it holds how to drop the type
+    type_infos: FxHashMap<(Type, bool), Value>,
+
+    /// The function value dropping each type which depends on a generic
+    drops: FxHashMap<Type, Value>,
 
     type_ids: FxHashMap<Type, Op>,
 
@@ -178,7 +183,7 @@ impl<'a> FunctionBuilder<'a> {
     pub(super) fn finish(mut self, body: ExprId) -> Definition {
         assert!(self.pending.is_empty(), "the last run was never ended");
         self.remove_unused_prologue(body);
-        let prologue = mapvec(std::mem::take(&mut self.prologue), |(var, value)| Binding::Let(var, value));
+        let prologue = std::mem::take(&mut self.prologue);
         self.function.body = self.function.prepend(prologue, body);
         self.function
     }
@@ -198,13 +203,27 @@ impl<'a> FunctionBuilder<'a> {
             self.function.exprs[expr].for_each_value(|value| mark(value, &mut used));
         }
         let mut kept = Vec::with_capacity(self.prologue.len());
-        for (var, value) in std::mem::take(&mut self.prologue).into_iter().rev() {
-            let pure = !matches!(value, Prim::Store { .. } | Prim::MemCopy { .. });
-            if pure && !used.contains(&var) {
-                continue;
+        for binding in std::mem::take(&mut self.prologue).into_iter().rev() {
+            match &binding {
+                Binding::Let(var, value) => {
+                    let pure = !matches!(value, Prim::Store { .. } | Prim::MemCopy { .. });
+                    if pure && !used.contains(var) {
+                        continue;
+                    }
+                    value.for_each_value(|value| mark(value, &mut used));
+                },
+                // The only call is the one which keeps the drop of a type, see `drops`
+                Binding::Call(var, callee, arguments, _) => {
+                    if !used.contains(var) {
+                        continue;
+                    }
+                    let (Callee::Function(function) | Callee::Closure(function)) = callee else {
+                        unreachable!("effects are lowered before existentialization")
+                    };
+                    std::iter::once(function).chain(arguments).for_each(|value| mark(value, &mut used));
+                },
             }
-            value.for_each_value(|value| mark(value, &mut used));
-            kept.push((var, value));
+            kept.push(binding);
         }
         kept.reverse();
         self.prologue = kept;
@@ -223,11 +242,7 @@ impl<'a> FunctionBuilder<'a> {
     fn emit_at(&mut self, at: At, value: Prim, typ: Type) -> Value {
         match at {
             At::Run => edit::bind(&mut self.function, &mut self.pending, typ, value),
-            At::Prologue => {
-                let var = self.function.new_var(typ);
-                self.prologue.push((var, value));
-                Value::Var(var)
-            },
+            At::Prologue => edit::bind(&mut self.function, &mut self.prologue, typ, value),
         }
     }
 

@@ -66,7 +66,7 @@ empty (): Seq t = Seq 0 (null ())
 
 /// Create a sequence holding each item from the given stream
 #pub
-of (stream: s) {Stream s t e} {Drop t e}: Seq t can e =
+of (stream: s) {Stream s t e}: Seq t can e =
     foldl stream (empty ()) push
 
 /// Create a sequence with the given initial capacity
@@ -167,7 +167,7 @@ is_empty (seq: ref Seq a): Bool = seq.len == 0
 
 /// Push an element to this sequence, returning a new sequence.
 #pub
-push (var seq: Seq t) (elem: t) {Drop t e}: Seq t can e =
+push (var seq: Seq t) (elem: t): Seq t =
     // `push_slow` is called from two places here, which keeps it from being inlined
     // TODO: Add some fine-grained inlining attributes
     if seq.data == null () or has_prefix seq then
@@ -185,7 +185,7 @@ push (var seq: Seq t) (elem: t) {Drop t e}: Seq t can e =
 
 /// The slow path of `push`. It handles an empty Seq, a prefix, a shared array, a full array and
 /// a Seq that was popped.
-push_slow (var seq: Seq t) (elem: t) {Drop t e}: Seq t can e =
+push_slow (var seq: Seq t) (elem: t): Seq t =
     if seq.data == null () then
         seq.data := new_data 0 1
 
@@ -239,18 +239,18 @@ push_in_place (var seq: Seq t) (elem: t): Seq t =
     seq
 
 /// Drops the elements at indices `start .. end`. Requires that none of them are in the prefix.
-drop_range (data: Ptr (Data t)) (start: Usz) (end: Usz) {Drop t e}: Unit can e =
+drop_range (data: Ptr (Data t)) (start: Usz) (end: Usz): Unit =
     trust_me do
     d = ptr_to_ref data
     for i in start .. end do
         drop <| deref data.elements.[i - d.start]
 
 /// Pushes to a Seq that holds the only reference to its Data
-push_exclusive (seq: Seq t) (elem: t) {Drop t e}: Seq t can e =
+push_exclusive (seq: Seq t) (elem: t): Seq t =
     push_in_place (reserve_exclusive seq 1) elem
 
 /// Makes room for `extra` more elements in a Seq that holds the only reference to its Data
-reserve_exclusive (var seq: Seq t) (extra: Usz) {Drop t e}: Seq t can e =
+reserve_exclusive (var seq: Seq t) (extra: Usz): Seq t =
     drop_popped seq
     data = data_of seq
     d = trust_me do ptr_to_ref data
@@ -302,7 +302,7 @@ own_prefix (var seq: Seq t) (cap: Usz): Seq t =
 
 /// Drops the elements that were popped from `seq` and are still owned by its Data.
 /// Requires that `seq` holds the only reference to its Data.
-drop_popped (seq: ref Seq t) {Drop t e}: Unit can e =
+drop_popped (seq: ref Seq t): Unit =
     data = data_of seq
     d = trust_me do ptr_to_ref data
     if seq.len < d.written.value then
@@ -314,7 +314,7 @@ drop_popped (seq: ref Seq t) {Drop t e}: Unit can e =
             d.fork_point := seq.len
 
 /// Pushes by moving `seq` to a new Data that borrows its elements from the old one
-push_fork (var seq: Seq t) (elem: t) {Drop t e}: Seq t can e =
+push_fork (var seq: Seq t) (elem: t): Seq t =
     data = data_of seq
     collapse_parents data
     d = trust_me do ptr_to_ref data
@@ -363,7 +363,7 @@ push_fork (var seq: Seq t) (elem: t) {Drop t e}: Seq t can e =
     seq
 
 /// Moves `seq` to a new array of capacity `cap` that borrows every element from the old one
-fork (seq: mut Seq t) (cap: Usz) {Drop t e}: Unit can Mutate 'seq, e =
+fork (seq: mut Seq t) (cap: Usz): Unit can Mutate 'seq =
     data = data_of seq
     collapse_parents data
 
@@ -393,7 +393,7 @@ run_length (seq: ref Seq t) (index: Usz): Usz =
 
 /// True if no other Seq uses the Data of `seq` and it borrows no element, so they can be moved out.
 /// The elements that were popped from `seq` are dropped when that is the case.
-owns_every_element (seq: ref Seq t) {Drop t e}: Bool can e =
+owns_every_element (seq: ref Seq t): Bool =
     data = data_of seq
     d = trust_me do ptr_to_ref data
     if load_acquire d.rc != 1 then
@@ -412,7 +412,7 @@ clone_elements (var target: Ptr t) (source: Ptr t) (count: Usz) {Clone t}: Unit 
 
 /// Appends the elements of `b` to `a`. They are moved if no other Seq shares them and cloned otherwise.
 #pub
-impl append_seq {Clone t} {Drop t e}: Append (Seq t) e with
+impl append_seq {Clone t}: Append (Seq t) pure with
     (++) (var a: Seq t) (var b: Seq t): Seq t =
         if is_empty b then return a
         if is_empty a then return b
@@ -495,13 +495,13 @@ impl extract_seq: Extract (ref 's Seq t) Usz (imm 's! t) Panic with
 
 /// Return `seq` with the element at `index` replaced
 #pub
-set (seq: Seq t) (index: Usz) (elem: t) {Drop t e}: Seq t can Panic, e =
+set (seq: Seq t) (index: Usz) (elem: t): Seq t can Panic =
     if index >= len seq then
         panic "Seq index out of bounds"
     set_in_bounds seq index elem
 
 /// The same as `set` for an `index` that is known to be in bounds
-set_in_bounds (seq: Seq t) (index: Usz) (elem: t) {Drop t e}: Seq t can e =
+set_in_bounds (seq: Seq t) (index: Usz) (elem: t): Seq t =
     data = data_of seq
     d = trust_me do ptr_to_ref data
     exclusive = load_acquire d.rc == 1
@@ -513,7 +513,7 @@ set_in_bounds (seq: Seq t) (index: Usz) (elem: t) {Drop t e}: Seq t can e =
 
 /// The slow path of `set`. It handles an element that is borrowed from a parent and a Data
 /// that is shared with another Seq.
-set_shared (var seq: Seq t) (index: Usz) (elem: t) (exclusive: Bool) {Drop t e}: Seq t can e =
+set_shared (var seq: Seq t) (index: Usz) (elem: t) (exclusive: Bool): Seq t =
     data = data_of seq
     d = trust_me do ptr_to_ref data
     if not exclusive then
@@ -542,7 +542,7 @@ set_shared (var seq: Seq t) (index: Usz) (elem: t) (exclusive: Bool) {Drop t e}:
     seq
 
 #pub
-impl insert_seq {Drop t e}: Insert (mut 's Seq t) Usz t (Panic & Mutate 's & e) with
+impl insert_seq: Insert (mut 's Seq t) Usz t (Panic & Mutate 's) with
     (.[]:=) seq index elem =
         if index >= len seq then
             panic "Seq index out of bounds"
@@ -557,7 +557,7 @@ is_private_from (seq: ref Seq t) (index: Usz): Bool =
     seq.len > pinned and index >= pinned
 
 /// Stores `elem` at `index` and drops the element it replaces. Requires that `data` owns that element.
-replace_element (data: Ptr (Data t)) (index: Usz) (elem: t) {Drop t e}: Unit can e = trust_me do
+replace_element (data: Ptr (Data t)) (index: Usz) (elem: t): Unit = trust_me do
     i = index - (ptr_to_ref data).start
     old = deref data.elements.[i]
     data.elements.[i] := elem
@@ -618,7 +618,7 @@ free_overrides (overrides: U64): Unit =
         free (override_words overrides)
 
 /// Drops the replaced elements at indices `start .. end` and clears their bits
-drop_overrides (data: Ptr (Data t)) (start: Usz) (end: Usz) {Drop t e}: Unit can e = trust_me do
+drop_overrides (data: Ptr (Data t)) (start: Usz) (end: Usz): Unit = trust_me do
     d = ptr_to_ref data
     var i = next_override d start end
     while i < end do
@@ -628,7 +628,7 @@ drop_overrides (data: Ptr (Data t)) (start: Usz) (end: Usz) {Drop t e}: Unit can
 
 /// Moves the overrides of `parent` to `child` before `parent` is freed.
 /// A replaced element that `child` does not borrow is dropped.
-merge_overrides (child_ptr: Ptr (Data t)) (parent_ptr: Ptr (Data t)) {Drop t e}: Unit can e = trust_me do
+merge_overrides (child_ptr: Ptr (Data t)) (parent_ptr: Ptr (Data t)): Unit = trust_me do
     child = ptr_to_ref child_ptr
     parent = ptr_to_ref parent_ptr
 
@@ -682,7 +682,7 @@ impl clone_seq: Clone (Seq t) with
         trust_me do deref seq
 
 #pub
-impl drop_seq {Drop t e}: Drop (Seq t) e with
+impl drop_seq: Drop (Seq t) with
     drop (seq: Seq t) =
         if seq.data != null () then
             data = data_of seq
@@ -692,7 +692,7 @@ impl drop_seq {Drop t e}: Drop (Seq t) e with
 
 /// Called when a Seq of length `len` is dropped. If it was the leader then no other Seq can read
 /// the elements past `pinned`. They are dropped so that another Seq can become the leader.
-discard_unseen (data: Ptr (Data t)) (len: Usz) {Drop t e}: Unit can e =
+discard_unseen (data: Ptr (Data t)) (len: Usz): Unit =
     d = trust_me do ptr_to_ref data
     pinned = load_acquire d.pinned
     if len > pinned then
@@ -701,7 +701,7 @@ discard_unseen (data: Ptr (Data t)) (len: Usz) {Drop t e}: Unit can e =
 
 /// Merges each parent of `child` into it for as long as `child` holds the only reference to
 /// that parent. `child` takes ownership of the elements it borrowed. The prefix is never merged.
-collapse_parents (child_ptr: Ptr (Data t)) {Drop t e}: Unit can e = trust_me do
+collapse_parents (child_ptr: Ptr (Data t)): Unit = trust_me do
     child = ptr_to_ref child_ptr
     if load_acquire child.collapsing == no_parents then
         return ()
@@ -728,7 +728,7 @@ collapse_parents (child_ptr: Ptr (Data t)) {Drop t e}: Unit can e = trust_me do
 
 /// Gives up one reference to `data`. A Data with no references left is freed along with its
 /// reference to its parent.
-release (var data: Ptr (Data t)) {Drop t e}: Unit can e =
+release (var data: Ptr (Data t)): Unit =
     while data != null () do
         current = trust_me do ptr_to_ref data
         if fetch_sub_acq_rel current.rc 1 != 1 then break

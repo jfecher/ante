@@ -1,81 +1,34 @@
+// A `drop` performs no effects
+type Loud = id: I32
 
-// Dropping a value performs the effects of its `Drop` impl where it goes out of scope
-type Noisy = id: I32
+impl drop_loud: Drop Loud with
+    drop loud = println "drop ${loud.id}"
 
-impl drop_noisy: Drop Noisy Print with
-    drop noisy = println noisy.id
+type Checked = id: I32
 
-quiet (): Unit is pure =
-    _noisy = Noisy 1
+impl drop_checked: Drop Checked with
+    drop checked = if checked.id < 0 then fail ()
 
-allowed (): Unit can Print =
-    _noisy = Noisy 2
+// `dbg` prints to stderr without one
+type Quiet = id: I32
 
-// A function whose effects are inferred performs them too
-inferred () =
-    _noisy = Noisy 3
-
-only_pure (f: fn Unit -> Unit is pure): Unit = f ()
-
-pass_inferred () =
-    only_pure inferred
-
-// The body and branches of a `handle` run as part of the function they are in, so a drop
-// within one may only perform the effects that function can
-quiet_handle (): Unit is pure =
-    handle
-        _n = Noisy 1
-        ()
-    | fail () -> ()
-
-quiet_branch (f: once fn Unit => Unit can Fail): Unit is pure =
-    handle f ()
-    | fail () ->
-        _n = Noisy 2
-        ()
-
-loud (f: once fn Unit => Unit can Fail): Unit can Print =
-    handle f ()
-    | fail () ->
-        _n = Noisy 3
-        ()
-
-main () = ()
+impl drop_quiet: Drop Quiet with
+    drop quiet = dbg "drop ${quiet.id}"
 
 // args: --check --no-color
 // expected exit status: 1
 // expected stderr:
-// examples/typechecking/drops/drop_effects.an:9:5
-//  8 | quiet (): Unit is pure =
-//    |     // error: _noisy is dropped when it goes out of scope, but dropping a Noisy performs Print which this function cannot
-//  9 |     _noisy = Noisy 1
-//    |     ^^^^^^
+// examples/typechecking/drops/drop_effects.an:5:17
+// 4 | impl drop_loud: Drop Loud with
+//   |     // error: This can perform Print but no effects are allowed here
+// 5 |     drop loud = println "drop ${loud.id}"
+//   |                 ^^^^^^^
 // 
-// examples/typechecking/drops/drop_effects.an:21:15
-// 20 | pass_inferred () =
-//    |     // error: Argument 1 can perform Print but no effects are allowed here
-// 21 |     only_pure inferred
-//    |               ^^^^^^^^
+// examples/typechecking/drops/drop_effects.an:10:43
+//  9 | impl drop_checked: Drop Checked with
+//    |     // error: This can perform Fail but no effects are allowed here
+// 10 |     drop checked = if checked.id < 0 then fail ()
+//    |                                           ^^^^
 // 
-// examples/typechecking/drops/drop_effects.an:27:9
-// 26 |     handle
-//    |         // error: _n is dropped when it goes out of scope, but dropping a Noisy performs Print which this function cannot
-// 27 |         _n = Noisy 1
-//    |         ^^
-// 28 |         ()
-// 
-// examples/typechecking/drops/drop_effects.an:29:7
-// 28 |         ()
-//    |     // warning: This handles Fail but the handled expression never performs it
-// 29 |     | fail () -> ()
-//    |       ^^^^
-// 
-// examples/typechecking/drops/drop_effects.an:34:9
-// 33 |     | fail () ->
-//    |         // error: _n is dropped when it goes out of scope, but dropping a Noisy performs Print which this function cannot
-// 34 |         _n = Noisy 2
-//    |         ^^
-// 35 |         ()
-// 
-// Found 4 errors and 1 warning
+// Found 2 errors and 0 warnings
 

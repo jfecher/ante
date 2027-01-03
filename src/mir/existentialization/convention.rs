@@ -40,7 +40,7 @@ impl Shared<'_> {
 }
 
 /// The type info table a definition takes as its first parameter. It starts with the
-/// `(size, align, id)` of each needed generic. Then for each precomputed layout it holds the
+/// `(size, align, id, drop)` of each needed generic. Then for each precomputed layout it holds the
 /// type's size, alignment mask, and, for a tuple or function value, the offset of each field.
 ///
 /// Layouts are precomputed for the dynamic aggregates a definition uses. A direct caller
@@ -53,18 +53,21 @@ pub(super) struct TypeInfoTable {
     pub(super) key_fields: Vec<usize>,
 }
 
-/// The `(size, align, id)` of a type. A type-level `U32` stores its value as its size.
+/// The number of fields of a type info
+pub(super) const TYPE_INFO_FIELDS: usize = 4;
+
+/// The `(size, align, id, drop)` of a type. A type-level `U32` stores its value as its size.
 pub(super) fn type_info_type() -> Type {
     Type::tuple(type_info_type_fields())
 }
 
 pub(super) fn type_info_type_fields() -> Vec<Type> {
-    vec![Type::USZ, Type::USZ, Type::int(IntegerKind::U64)]
+    vec![Type::USZ, Type::USZ, Type::int(IntegerKind::U64), Type::POINTER]
 }
 
 impl Types<'_> {
     pub(super) fn table(&self, needed: usize, keys: &[Type]) -> TypeInfoTable {
-        let mut fields = Vec::with_capacity(needed * 3 + keys.len() * 2);
+        let mut fields = Vec::with_capacity(needed * TYPE_INFO_FIELDS + keys.len() * 2);
         for _ in 0..needed {
             fields.extend(type_info_type_fields());
         }

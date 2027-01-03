@@ -44,7 +44,7 @@ innocent_borrow_not_blamed () =
 
 main () = ()
 
-impl drop_person: Drop Person pure with
+impl drop_person: Drop Person with
     drop _ = ()
 
 // args: --check --no-color
