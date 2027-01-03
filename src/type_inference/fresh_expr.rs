@@ -141,6 +141,9 @@ pub enum BuiltinDictionary {
 
     /// `Drop t` for any `t`, which is dropped by its type. It has no impl data.
     Drop,
+
+    /// `Send t` or `Sync t`, which have no members or impl data
+    Marker,
 }
 
 /// Where a list of drops in [Drops] is run

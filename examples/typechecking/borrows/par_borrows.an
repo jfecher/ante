@@ -1,0 +1,208 @@
+// A `[par 'p]` function borrows each place in `'p` until the effect it was given to is handled
+effect Fork 'p =
+    fork: fn (once fn Unit [par 'p] -> Unit can Print, Mutate 'p) -> Unit can Mutate 'p
+
+run_tasks (body: once fn Unit => a can Fork 'p, Print, Mutate 'm): a can Print, Mutate 'm, Mutate 'p =
+    handle body ()
+    | fork task -> resume (task ())
+
+readers_and_a_writer () =
+    var first = 1
+    var second = 2
+    var sum = 0
+    run_tasks do
+        fork do println first
+        fork do println second
+        fork do sum := first + second
+        println first
+    println sum
+
+write_then_borrow () =
+    var total = 0
+    run_tasks do
+        total := 5
+        fork do println total
+
+use_after_the_scope () =
+    var total = 0
+    run_tasks do
+        fork do total := total + 1
+    total := total + 1
+    println total
+
+writer_then_reader () =
+    var total = 0
+    run_tasks do
+        fork do total := total + 1
+        fork do println total
+
+reader_then_writer () =
+    var total = 0
+    run_tasks do
+        fork do println total
+        fork do total := total + 1
+
+two_writers () =
+    var total = 0
+    run_tasks do
+        fork do total := total + 1
+        fork do total := total + 2
+
+read_while_borrowed () =
+    var total = 0
+    run_tasks do
+        fork do total := total + 1
+        println total
+
+write_while_borrowed () =
+    var total = 0
+    run_tasks do
+        fork do println total
+        total := 5
+
+borrowed_local () =
+    run_tasks do
+        var local = 0
+        fork do local := local + 1
+
+borrowed_in_a_loop () =
+    var total = 0
+    run_tasks do
+        for _ in 0 .. 3 do
+            fork do total := total + 1
+
+consume (text: String): Unit can Print = println text
+
+move_while_borrowed () =
+    text = "borrowed"
+    run_tasks do
+        fork do println text
+        consume text
+
+// A function borrows a variable it moves unless it is a `move fn`
+moved_local () =
+    run_tasks do
+        text = "moved"
+        fork do consume text
+
+owned_local () =
+    run_tasks do
+        text = "owned"
+        fork (move fn () -> consume text)
+
+show (number: ref 'a (ref 'b I32)): Unit can Print = println number
+
+// Only a reference to `number` is used here, so the variable itself is borrowed
+reference_to_a_reference (number: ref 'n I32): Unit can Fork (par 'n) =
+    fork do show (ref number)
+
+effect Watch 'p =
+    watch: fn (once fn Unit [par 'p] -> Unit can Print) -> Unit
+
+undeclared_writer (total: mut 't I32): Unit can Watch (par mut 't) =
+    watch do total := 1
+
+// Running a task mutates whatever the task does
+undeclared_handler (body: once fn Unit => a can Fork 'p, Print, Mutate 'm): a can Print, Mutate 'm =
+    handle body ()
+    | fork task -> resume (task ())
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/borrows/par_borrows.an:37:14
+// 35 |     run_tasks do
+//    |         // note: a `par` function borrows it mutably here, and may run in parallel
+// 36 |         fork do total := total + 1
+//    |         --------------------------
+//    |         // error: 'total cannot be used while a `par` function borrows it mutably
+// 37 |         fork do println total
+//    |              ^^^^^^^^^^^^^^^^
+// 
+// examples/typechecking/borrows/par_borrows.an:43:9
+// 41 |     run_tasks do
+//    |         // note: a `par` function borrows it here, and may run in parallel
+// 42 |         fork do println total
+//    |         ---------------------
+//    |         // error: 'total cannot be mutated while a `par` function borrows it
+// 43 |         fork do total := total + 1
+//    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+// 
+// examples/typechecking/borrows/par_borrows.an:49:14
+// 47 |     run_tasks do
+//    |         // note: a `par` function borrows it mutably here, and may run in parallel
+// 48 |         fork do total := total + 1
+//    |         --------------------------
+//    |         // error: 'total cannot be used while a `par` function borrows it mutably
+// 49 |         fork do total := total + 2
+//    |              ^^^^^^^^^^^^^^^^^^^^^
+// 
+// examples/typechecking/borrows/par_borrows.an:55:17
+// 53 |     run_tasks do
+//    |         // note: a `par` function borrows it mutably here, and may run in parallel
+// 54 |         fork do total := total + 1
+//    |         --------------------------
+//    |         // error: 'total cannot be used while a `par` function borrows it mutably
+// 55 |         println total
+//    |                 ^^^^^
+// 
+// examples/typechecking/borrows/par_borrows.an:61:9
+// 59 |     run_tasks do
+//    |         // note: a `par` function borrows it here, and may run in parallel
+// 60 |         fork do println total
+//    |         ---------------------
+// 61 |         total := 5	// error: 'total cannot be mutated while a `par` function borrows it
+//    |         ^^^^^^^^^^
+// 
+// examples/typechecking/borrows/par_borrows.an:66:9
+// 65 |         var local = 0
+//    |         // error: 'local is borrowed by a `par` function here, which may still run after it goes out of scope
+// 66 |         fork do local := local + 1
+//    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+// 
+// examples/typechecking/borrows/par_borrows.an:72:13
+// 71 |         for _ in 0 .. 3 do
+//    |             // error: 'total is borrowed mutably by a `par` function in a loop, so another may borrow it while this one still does
+// 72 |             fork do total := total + 1
+//    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+// 
+// examples/typechecking/borrows/par_borrows.an:80:17
+// 78 |     run_tasks do
+//    |         // note: a `par` function borrows it here, and may run in parallel
+// 79 |         fork do println text
+//    |         --------------------
+// 80 |         consume text	// error: 'text cannot be moved while a `par` function borrows it
+//    |                 ^^^^
+// 
+// examples/typechecking/borrows/par_borrows.an:86:9
+// 85 |         text = "moved"
+//    |         // error: 'text is moved by a `par` function here, which has to be a `move fn` to own it
+// 86 |         fork do consume text
+//    |         ^^^^^^^^^^^^^^^^^^^^
+// 
+// examples/typechecking/borrows/par_borrows.an:97:5
+// 96 | reference_to_a_reference (number: ref 'n I32): Unit can Fork (par 'n) =
+//    |     // error: This can perform Fork (par imm '(number, n)) but only Fork (par imm 'n) is allowed here
+// 97 |     fork do show (ref number)
+//    |     ^^^^
+// 
+// examples/typechecking/borrows/par_borrows.an:97:5
+// 96 | reference_to_a_reference (number: ref 'n I32): Unit can Fork (par 'n) =
+//    |     // error: 'number is borrowed by a `par` function here, which may still run after it goes out of scope
+// 97 |     fork do show (ref number)
+//    |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+// 
+// examples/typechecking/borrows/par_borrows.an:103:11
+// 102 | undeclared_writer (total: mut 't I32): Unit can Watch (par mut 't) =
+//     |     // error: Argument 1 can perform Print, Mutate 't but it is expected to perform Print
+// 103 |     watch do total := 1
+//     |           ^^^^^^^^^^^^^
+// 
+// examples/typechecking/borrows/par_borrows.an:108:28
+// 107 |     handle body ()
+//     |     // error: This can perform Print, Mutate 'p but only Print, Mutate 'm is allowed here
+// 108 |     | fork task -> resume (task ())
+//     |                            ^^^^^^^
+// 
+// Found 13 errors and 0 warnings
+

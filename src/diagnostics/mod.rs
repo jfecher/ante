@@ -267,6 +267,11 @@ pub enum Diagnostic {
         effect: String,
         location: Location,
     },
+    ResumeNotSend {
+        /// The effects the resume performs, unless what its handle uses is what is not `Send`
+        effects: Option<String>,
+        location: Location,
+    },
     MissingCases {
         cases: BTreeSet<Name>,
         location: Location,
@@ -399,6 +404,12 @@ pub enum Diagnostic {
         name: String,
         location: Location,
         invalidated_at: Location,
+        /// True if a closure called again while it is suspended is what mutates
+        reentry: bool,
+    },
+    MutatedByReentry {
+        place: Option<String>,
+        location: Location,
     },
     InvalidatedInRepeatedContext {
         name: String,
@@ -413,10 +424,68 @@ pub enum Diagnostic {
         place: Option<String>,
         location: Location,
     },
+    MutatedByHandler {
+        place: Option<String>,
+        location: Location,
+        mutated_at: Location,
+    },
+    UndeclaredOperationMutation {
+        operation: String,
+        place: Option<String>,
+        location: Location,
+    },
+    ParBorrowConflict {
+        place: Option<String>,
+        /// True if the earlier borrow is the mutable one
+        mutably: bool,
+        location: Location,
+        borrowed_at: Location,
+    },
+    AccessWhileParBorrowed {
+        access: ParAccess,
+        place: Option<String>,
+        location: Location,
+        borrowed_at: Location,
+    },
+    ParBorrowOutlivesPlace {
+        place: Option<String>,
+        /// True if the function takes the place by value without being a `move fn`
+        moved: bool,
+        location: Location,
+    },
+    ParBorrowInLoop {
+        place: Option<String>,
+        location: Location,
+    },
+    ParBorrowByRepeatedFunction {
+        place: Option<String>,
+        /// False if the place is borrowed immutably but also mutated
+        mutably: bool,
+        location: Location,
+    },
+    ParBorrowByAnotherArgument {
+        place: Option<String>,
+        location: Location,
+    },
     AbilityTypeCantBeUsed {
         location: Location,
     },
     HoleCantBeUsed {
+        location: Location,
+    },
+    ParFunctionParameters {
+        location: Location,
+    },
+    ParBorrowNotAllowed {
+        place: String,
+        location: Location,
+    },
+    ParFunctionNotSend {
+        captures: String,
+        location: Location,
+    },
+    ParFunctionMutates {
+        place: String,
         location: Location,
     },
     DefaultHoleCantBeUsed {
@@ -533,6 +602,15 @@ pub enum Diagnostic {
 
 /// Which construct's body was just parsed when a confusing trailing operator
 /// was detected. Used to phrase the diagnostic.
+/// What the code around a `par` function does to a place the function borrows
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
+pub enum ParAccess {
+    Mutate,
+    Move,
+    /// Only an error while the place is borrowed mutably
+    Use,
+}
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub enum ConfusingBodyKind {
     Lambda,
@@ -837,6 +915,16 @@ impl Diagnostic {
                 format!("Cannot match on an object of type {}", color_type(typ))
             },
             Diagnostic::UnreachableCase { location: _ } => "This case is already matched by prior patterns".to_string(),
+            Diagnostic::ResumeNotSend { effects, location: _ } => {
+                let send = color_type("Send");
+                let reason = match effects {
+                    Some(effects) => {
+                        format!("it performs {} which the thread it came from handles", color_type(effects))
+                    },
+                    None => format!("its handle uses a value which is not {send}"),
+                };
+                format!("A `resume` needs to be {send} here, but {reason}")
+            },
             Diagnostic::HandledEffectNotPerformed { effect, location: _ } => {
                 format!("This handles {} but the handled expression never performs it", color_type(effect))
             },
@@ -1038,7 +1126,11 @@ impl Diagnostic {
             Diagnostic::ReferenceToMovedValue { name, location: _, moved_in: _ } => {
                 format!("This reference may refer to {} which has already been moved", color_name(name))
             },
-            Diagnostic::UseOfInvalidatedReference { name, location: _, invalidated_at: _ } => {
+            Diagnostic::MutatedByReentry { place, location: _ } => {
+                let place = place_or(place, "A place this call refers to");
+                format!("{place} may be mutated if a handler calls this closure again while this call is suspended")
+            },
+            Diagnostic::UseOfInvalidatedReference { name, location: _, invalidated_at: _, reentry: _ } => {
                 format!("{} may have been invalidated by an earlier mutation", color_name(name))
             },
             Diagnostic::PlacesMayAlias { function, first, second, place, location: _ } => {
@@ -1048,6 +1140,63 @@ impl Diagnostic {
                     None => "both may refer to the same place".to_string(),
                 };
                 format!("{first} cannot alias {second} in this use of {function}, but {shared}")
+            },
+            Diagnostic::MutatedByHandler { place, location: _, mutated_at: _ } => {
+                let place = place_or(place, "A place this call refers to");
+                format!("{place} may be mutated by a handler while this call is suspended")
+            },
+            Diagnostic::ParBorrowConflict { place, mutably, location: _, borrowed_at: _ } => {
+                let place = borrowed_place(place);
+                match mutably {
+                    true => format!("{place} cannot be borrowed here while a `par` function borrows it mutably"),
+                    false => {
+                        format!("{place} cannot be borrowed mutably here while a `par` function already borrows it")
+                    },
+                }
+            },
+            Diagnostic::AccessWhileParBorrowed { access, place, location: _, borrowed_at: _ } => {
+                let place = borrowed_place(place);
+                match access {
+                    ParAccess::Mutate => format!("{place} cannot be mutated while a `par` function borrows it"),
+                    ParAccess::Move => format!("{place} cannot be moved while a `par` function borrows it"),
+                    ParAccess::Use => format!("{place} cannot be used while a `par` function borrows it mutably"),
+                }
+            },
+            Diagnostic::ParBorrowOutlivesPlace { place, moved: false, location: _ } => {
+                format!(
+                    "{} is borrowed by a `par` function here, which may still run after it goes out of scope",
+                    borrowed_place(place)
+                )
+            },
+            Diagnostic::ParBorrowOutlivesPlace { place, moved: true, location: _ } => {
+                format!(
+                    "{} is moved by a `par` function here, which has to be a `move fn` to own it",
+                    borrowed_place(place)
+                )
+            },
+            Diagnostic::ParBorrowInLoop { place, location: _ } => {
+                format!(
+                    "{} is borrowed mutably by a `par` function in a loop, so another may borrow it while this one still does",
+                    borrowed_place(place)
+                )
+            },
+            Diagnostic::ParBorrowByRepeatedFunction { place, mutably, location: _ } => {
+                let place = borrowed_place(place);
+                let borrowed = if *mutably { "borrowed mutably" } else { "both mutated and borrowed" };
+                format!(
+                    "{place} is {borrowed} within this function, which may be called again while a `par` function still borrows it"
+                )
+            },
+            Diagnostic::ParBorrowByAnotherArgument { place, location: _ } => {
+                format!(
+                    "{} is borrowed by a `par` function within this function, but another argument of this call mutates or borrows it as well",
+                    borrowed_place(place)
+                )
+            },
+            Diagnostic::UndeclaredOperationMutation { operation, place, location: _ } => {
+                let place = place_or(place, "a place of the handled effect");
+                let operation = color_name(operation);
+                format!("This mutates {place}, but {operation} does not declare `can Mutate` for it")
             },
             Diagnostic::InvalidatedInRepeatedContext { name, context, location: _, invalidated_at: _ } => {
                 format!(
@@ -1060,6 +1209,28 @@ impl Diagnostic {
                 "Ability types can't be used in this position".to_string()
             },
             Diagnostic::HoleCantBeUsed { location: _ } => "A type hole can't be used in this position".to_string(),
+            Diagnostic::ParFunctionNotSend { captures, location: _ } => {
+                format!(
+                    "A `par` function may run on another thread, but this function captures {}, which is not {}",
+                    color_type(captures),
+                    color_type("Send")
+                )
+            },
+            Diagnostic::ParBorrowNotAllowed { place, location: _ } => {
+                format!(
+                    "This function needs {}, which the `par` function type expected here does not allow",
+                    color_name(place)
+                )
+            },
+            Diagnostic::ParFunctionMutates { place, location: _ } => {
+                format!(
+                    "A `par` function can only mutate what it captures, but this also mutates {}",
+                    color_name(place)
+                )
+            },
+            Diagnostic::ParFunctionParameters { location: _ } => {
+                "A function with a `par` environment takes exactly one parameter".to_string()
+            },
             Diagnostic::DefaultHoleCantBeUsed { typ, param, location: _ } => {
                 let suffix = possessive(typ);
                 format!(
@@ -1126,7 +1297,7 @@ impl Diagnostic {
                 "Effect operations must be function types".to_string()
             },
             Diagnostic::EffectOperationWithEffectClause { location: _ } => {
-                "Effect operations cannot declare their own effects".to_string()
+                "Effect operations can only declare `Mutate` of a place parameter of their effect".to_string()
             },
             Diagnostic::HandlerMissingMethods { effect_name, missing_methods, location: _ } => {
                 let s = if missing_methods.len() == 1 { "" } else { "s" };
@@ -1220,6 +1391,7 @@ impl Diagnostic {
             | Diagnostic::UnusedImport { location, .. }
             | Diagnostic::UnusedResult { location, .. }
             | Diagnostic::HandledEffectNotPerformed { location, .. }
+            | Diagnostic::ResumeNotSend { location, .. }
             | Diagnostic::UnknownImportFile { location, .. }
             | Diagnostic::AmbiguousModule { location, .. }
             | Diagnostic::UnknownImportItem { location, .. }
@@ -1285,8 +1457,21 @@ impl Diagnostic {
             | Diagnostic::UseOfInvalidatedReference { location, .. }
             | Diagnostic::InvalidatedInRepeatedContext { location, .. }
             | Diagnostic::PlacesMayAlias { location, .. }
+            | Diagnostic::MutatedByHandler { location, .. }
+            | Diagnostic::MutatedByReentry { location, .. }
+            | Diagnostic::UndeclaredOperationMutation { location, .. }
+            | Diagnostic::ParBorrowConflict { location, .. }
+            | Diagnostic::AccessWhileParBorrowed { location, .. }
+            | Diagnostic::ParBorrowOutlivesPlace { location, .. }
+            | Diagnostic::ParBorrowInLoop { location, .. }
+            | Diagnostic::ParBorrowByRepeatedFunction { location, .. }
+            | Diagnostic::ParBorrowByAnotherArgument { location, .. }
             | Diagnostic::AbilityTypeCantBeUsed { location, .. }
             | Diagnostic::HoleCantBeUsed { location, .. }
+            | Diagnostic::ParFunctionParameters { location, .. }
+            | Diagnostic::ParBorrowNotAllowed { location, .. }
+            | Diagnostic::ParFunctionNotSend { location, .. }
+            | Diagnostic::ParFunctionMutates { location, .. }
             | Diagnostic::DefaultHoleCantBeUsed { location, .. }
             | Diagnostic::ImmPlaceForMutParameter { location, .. }
             | Diagnostic::RequiredTypeParameterAfterDefault { location, .. }
@@ -1335,10 +1520,27 @@ impl Diagnostic {
                 };
                 Some((location, format!("{} must be assigned again before {exit}", color_name(name))))
             },
-            Diagnostic::UseOfInvalidatedReference { name, location: _, invalidated_at }
+            Diagnostic::UseOfInvalidatedReference { name, location: _, invalidated_at, reentry: true } => {
+                let name = color_name(name);
+                let message = format!(
+                    "{name} may be invalidated if a handler calls this closure again while this call is suspended"
+                );
+                Some((invalidated_at, message))
+            },
+            Diagnostic::UseOfInvalidatedReference { name, location: _, invalidated_at, reentry: false }
             | Diagnostic::InvalidatedInRepeatedContext { name, location: _, invalidated_at, .. } => {
                 let message = format!("{} may be invalidated by this mutation", color_name(name));
                 Some((invalidated_at, message))
+            },
+            Diagnostic::MutatedByHandler { mutated_at, .. } => {
+                Some((mutated_at, "the handler mutates it here".to_string()))
+            },
+            Diagnostic::AccessWhileParBorrowed { access: ParAccess::Use, borrowed_at, .. } => {
+                Some((borrowed_at, "a `par` function borrows it mutably here, and may run in parallel".to_string()))
+            },
+            Diagnostic::ParBorrowConflict { borrowed_at, .. }
+            | Diagnostic::AccessWhileParBorrowed { borrowed_at, .. } => {
+                Some((borrowed_at, "a `par` function borrows it here, and may run in parallel".to_string()))
             },
             Diagnostic::NoImplicitFound { suggestions, .. } if !suggestions.is_empty() => {
                 let first = color_name(&suggestions[0].qualified_path);
@@ -1482,6 +1684,16 @@ fn possessive(name: &str) -> &'static str {
 
 fn color_type(s: &str) -> ColoredString {
     s.color(TYPE_COLOR)
+}
+
+/// The name of a place a `par` function borrows, or a description of one which has no name
+fn borrowed_place(place: &Option<String>) -> String {
+    place_or(place, "A place")
+}
+
+/// The name of a place, or `unnamed` if it has none
+fn place_or(place: &Option<String>, unnamed: &str) -> String {
+    place.as_deref().map_or(unnamed.to_string(), |place| color_name(place).to_string())
 }
 
 fn color_name(s: &str) -> ColoredString {

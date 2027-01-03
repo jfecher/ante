@@ -1,20 +1,18 @@
-import Std.Sync.Thread.spawn
+import Std.Sync.Thread.spawn, scoped
 import Std.Sync.Atomic.module, type
 
-// Two threads each increment a shared lock-free atomic 1000 times.
+// Two tasks each increment a borrowed lock-free atomic 1000 times.
 // The final value should be exactly 2000 with no lost updates.
-worker (counter: ref Atomic U32): Unit =
-    for _i in 0..1000 do
-        _ = fetch_add counter 1
-
 main () =
-    counter = ref Atomic.of 0
-    t1 = spawn (do worker counter)
-    t2 = spawn (do worker counter)
-    join t1
-    join t2
+    counter = Atomic.of 0
+    scoped fn () ->
+        _ = spawn (fn () -> worker counter)
+        _ = spawn (fn () -> worker counter)
     println (load counter)
+
+worker (counter: ref Atomic U32): Unit =
+    for _ in 0..1000 do
+        _ = fetch_add counter 1
 
 // args: --delete-binary --no-color
 // expected stdout: 2000
-

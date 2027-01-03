@@ -48,3 +48,9 @@ impl hash_box {Hash t}: Hash (Box t) with
 #pub
 impl print_box {Display t e}: Display (Box t) e with
     print box = print (as_ref box)
+
+#pub
+impl send_box {Send t}: Send (Box t)
+
+#pub
+impl sync_box {Sync t}: Sync (Box t)

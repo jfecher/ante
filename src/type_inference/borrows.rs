@@ -26,12 +26,13 @@ use super::free_variables::BranchResume;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
-    diagnostics::{CaptureExit, Diagnostic, Location, RepeatedContext, UnownedHolder},
+    diagnostics::{CaptureExit, Diagnostic, Location, ParAccess, RepeatedContext, UnownedHolder},
     incremental::{GetItem, GetType},
     iterator_extensions::mapvec,
     name_resolution::{Origin, TraitMember},
     parser::{
         cst::{self, Expr, KindAnnotation, Pattern, PlaceSegment},
+        desugar_context::DesugarContext,
         get_item::TraitDefinition,
         ids::{ExprId, NameId, NameStore, PathId, PatternId, TopLevelName},
     },
@@ -50,8 +51,11 @@ use crate::{
 
 use super::{
     generics::Generic,
-    places::{EntryRoot, Place, PlaceEntry, PlaceRoot, ScopeDepth},
-    types::{ForallGenerics, FunctionType, GenericSubstitutions, PrimitiveType, Type, TypeBindings, TypeVariableId},
+    places::{EntryRoot, Place, PlaceAccess, PlaceEntry, PlaceMode, PlaceRoot, ScopeDepth},
+    types::{
+        ForallGenerics, FunctionType, GenericSubstitutions, ParameterType, PrimitiveType, Type, TypeBindings,
+        TypeVariableId,
+    },
 };
 
 impl<'local, 'inner> TypeChecker<'local, 'inner> {
@@ -201,6 +205,8 @@ pub(super) struct BorrowChecker<'a, 'local, 'inner> {
 
     /// Each capture the closures walked so far may take by value, and whether they do
     pub(super) owned_captures: FxHashMap<ExprId, Vec<(NameId, Cond)>>,
+    /// Each handler branch walked so far
+    walked_branches: FxHashSet<ExprId>,
 
     /// Stack of each lambda being walked. Innermost lambda is last.
     pub(super) lambdas: Vec<ExprId>,
@@ -240,6 +246,39 @@ pub(super) struct BorrowChecker<'a, 'local, 'inner> {
 
     /// The places each closure walked so far mutates when called
     lambda_mutations: FxHashMap<ExprId, Vec<PlaceEntry>>,
+
+    /// Stack of each `handle` whose body is being walked. Innermost is last.
+    handlers: Vec<Handler>,
+
+    /// What each closure being walked mutates if a handler calls it again while it is suspended
+    reentrant: Vec<(ExprId, Vec<PlaceEntry>)>,
+
+    /// The type of each function parameter walked so far, whose effects the function's callers decide
+    parameter_types: Vec<Type>,
+
+    /// Each call a closure may be called again during, which mutates what the closure does
+    reentry_sites: Vec<Location>,
+
+    /// How many references were reported as invalidated by a closure being called again
+    reentry_errors: usize,
+
+    /// Each closure written as the argument of a function which can't handle any effect it performs
+    unhandled_lambdas: FxHashSet<ExprId>,
+
+    /// Whether a handler of each effect seen so far may resume the code performing it
+    resuming_effects: FxHashMap<TopLevelName, bool>,
+
+    /// The lambda each local name was defined as
+    local_lambdas: FxHashMap<NameId, ExprId>,
+
+    /// The name each local lambda was defined as, and the body it may be used within
+    lambda_names: FxHashMap<ExprId, (ExprId, NameId)>,
+
+    /// Each place a `par` function borrows, until the effect it was given to is handled
+    par_borrows: Vec<ParBorrow>,
+
+    /// Each place borrowed by a `par` function which an error was already issued for
+    par_errors: Vec<PlaceEntry>,
 
     pub(super) moves: MoveTracker,
 
@@ -318,6 +357,25 @@ pub(super) struct BorrowChecker<'a, 'local, 'inner> {
     pub(super) diverged: bool,
 }
 
+/// A `handle` whose body is being walked
+struct Handler {
+    body: ExprId,
+    effect: Option<Origin>,
+    /// What each branch mutates itself, and where
+    mutations: Vec<(Vec<PlaceEntry>, Location)>,
+}
+
+/// A place borrowed by a `par` function, which may run in parallel with the code around it
+struct ParBorrow {
+    place: PlaceEntry,
+    mutable: bool,
+    /// The effect the `par` function was given to, which ends the borrow once handled
+    effect: Option<Origin>,
+    /// True within the branches handling that effect, which are given the `par` function
+    handled: bool,
+    location: Location,
+}
+
 /// A loop condition or body being walked
 pub(super) struct LoopState {
     /// The number of move scopes enclosing it
@@ -340,6 +398,7 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
             binding_guards: FxHashMap::default(),
             pending_once: FxHashMap::default(),
             owned_captures: FxHashMap::default(),
+            walked_branches: FxHashSet::default(),
             lambdas: Vec::new(),
             name_depths: FxHashMap::default(),
             function_depth: None,
@@ -352,6 +411,17 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
             parents: FxHashMap::default(),
             enclosing_lambda: FxHashMap::default(),
             lambda_mutations: FxHashMap::default(),
+            handlers: Vec::new(),
+            reentrant: Vec::new(),
+            parameter_types: Vec::new(),
+            reentry_sites: Vec::new(),
+            reentry_errors: 0,
+            unhandled_lambdas: FxHashSet::default(),
+            resuming_effects: FxHashMap::default(),
+            lambda_names: FxHashMap::default(),
+            par_borrows: Vec::new(),
+            par_errors: Vec::new(),
+            local_lambdas: FxHashMap::default(),
             moves: MoveTracker::default(),
             drop_scopes: Vec::new(),
             taken_apart: FxHashSet::default(),
@@ -384,6 +454,15 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     /// True while references are checked
     pub(super) fn checks_references(&self) -> bool {
         self.phase == Phase::References
+    }
+
+    /// The value of the definition being checked
+    fn definition(&self) -> Option<ExprId> {
+        self.tc.current_definition().map(|definition| definition.rhs)
+    }
+
+    fn is_lambda(&self, expr: ExprId) -> bool {
+        matches!(self.tc.resolved_expr(expr).as_ref(), Expr::Lambda(_))
     }
 
     /// Enter the scope pushed for `expr`, if any, returning the scope to restore afterward
@@ -453,20 +532,33 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
                     self.check_escapes(tail.expr, new_depth);
                 }
                 self.check_outer_bindings(new_depth);
+                self.end_local_par_borrows(new_depth);
                 self.exit_drop_scope(expr);
             },
             Expr::Definition(definition) => {
+                let lambda_name = match self.tc.pattern_of(definition.pattern).as_ref() {
+                    Pattern::Variable(name) if self.is_lambda(definition.rhs) => Some(*name),
+                    _ => None,
+                };
+                let scope = self.reentrant.last().map(|(body, _)| *body).or(self.definition());
+                if let (Some(name), Some(scope)) = (lambda_name, scope) {
+                    self.lambda_names.insert(definition.rhs, (scope, name));
+                }
                 self.walk_expr(definition.rhs, depth, usage);
                 // A temporary the definition borrows lives as long as its bindings
                 if let Some(borrowed) = self.reference_operand(definition.rhs) {
                     self.extend_temporary(borrowed);
                 }
                 self.record_name_depths_in_pattern(definition.pattern, depth, Cond::TRUE);
+                if let Some(name) = lambda_name {
+                    self.local_lambdas.insert(name, definition.rhs);
+                }
             },
             Expr::If(if_) => self.walk_if(&if_, expr, depth, usage),
             Expr::Match(match_) => self.walk_match(&match_, depth, usage),
             Expr::Lambda(lambda) => {
                 self.borrow_sites.push(expr);
+                self.check_captures_not_par_borrowed(expr);
                 // A closure's body runs when it is called rather than where it is written
                 let mutations = self.moves.mutation_count();
                 let (body, _) = self.walk_lambda(expr, depth, LambdaKind::Closure);
@@ -531,14 +623,17 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
                     self.own_temporary_if(call.function, called_in_place);
                 }
                 let (in_place_count, first_move) = (self.finished_in_place.len(), self.lambda_moves.len());
+                self.find_unhandled_lambdas(&call);
+                let reentry_errors = self.reentry_errors;
                 self.walk_in_flight(call.arguments.iter().map(|argument| argument.expr), depth);
                 let in_place = self.take_in_place(in_place_count);
                 let moved = self.flag_lambda_moves(in_place, first_move, expr, None);
                 if let Some((path, name)) = self.instantiated_callee(call.function) {
                     self.check_mutations_spare_type_arguments(path, name, &call);
                 }
-                let mutated = self.call_mutated_places(call.function);
-                self.record_mutation(mutated, expr);
+                if let Some(function) = self.tc.expr_function_type(call.function) {
+                    self.record_call_effects(&function, &call, expr, reentry_errors);
+                }
                 if self.tail_resumes.contains(&expr) && !self.diverged {
                     self.drop_before_tail_resume(expr, &call);
                 }
@@ -855,7 +950,9 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
             if self.name_depths.get(name).is_none_or(|depth| *depth >= boundary) {
                 continue;
             }
-            let inner = |atom: &Place| self.atom_depth(atom).is_some_and(|depth| depth >= boundary);
+            let inner = |atom: &Place| {
+                self.atom_depth(atom).is_some_and(|depth| depth >= boundary) && !self.is_unwalked_operation_place(atom)
+            };
             escapes.extend(self.unreported_places(*name, inner));
         }
 
@@ -1054,6 +1151,17 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         if !self.reported_escapes.insert(atom.clone()) {
             return;
         }
+        // A place escaping through a `par` function is reported where it is borrowed
+        let borrowed = |entry: &PlaceEntry| entry.clone().concrete().is_some_and(|place| place.root == atom.root);
+        if self.par_errors.iter().any(borrowed) {
+            return;
+        }
+        if let Some(borrow) = self.par_borrows.iter().find(|borrow| borrowed(&borrow.place)) {
+            let (place, location) = (borrow.place.clone(), borrow.location.clone());
+            let moved = self.moved_by_par_function(&place);
+            self.report_par_error(&place, |place| Diagnostic::ParBorrowOutlivesPlace { place, moved, location });
+            return;
+        }
         let location = location.locate(self.tc);
         let resume = match atom.root {
             PlaceRoot::Variable(_) => carrier.and_then(|carrier| self.resume_holding(carrier, &atom)),
@@ -1126,6 +1234,7 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     fn record_mutation(&mut self, mutated: Vec<PlaceEntry>, locator: impl Locateable) {
         if !mutated.is_empty() {
             let location = locator.locate(self.tc);
+            self.check_par_borrowed(ParAccess::Mutate, &mutated, &[], &location);
             self.moves.record_mutation(mutated, location);
         }
     }
@@ -1135,6 +1244,15 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         self.tc
             .expr_function_type(function)
             .map_or_else(Vec::new, |function| self.tc.mutated_entries(&function.effects))
+    }
+
+    /// The places the callee mutates only through `par` functions which borrow them mutably
+    fn call_par_mutated_places(&self, function: &FunctionType) -> Vec<PlaceEntry> {
+        let mut mutated = self.tc.par_mutated_entries(&function.effects);
+        let borrowed =
+            |place: &PlaceEntry| self.par_borrows.iter().any(|borrow| borrow.mutable && borrow.place.overlaps(place));
+        mutated.retain(borrowed);
+        mutated
     }
 
     /// The path naming the callee and the definition it names, if the callee is instantiated from one
@@ -1154,9 +1272,13 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     fn instantiation(
         &self, path: PathId, name: TopLevelName,
     ) -> Option<(Shared<ForallGenerics>, Shared<Type>, GenericSubstitutions)> {
+        self.instantiate(name, self.instantiation_arguments(path)?)
+    }
+
+    /// What each generic of the definition named at this path is instantiated to
+    fn instantiation_arguments(&self, path: PathId) -> Option<&Vec<Type>> {
         let instantiation = self.tc.current_extended_context().get_instantiation(path);
-        let arguments = instantiation.or_else(|| self.tc.item.place_instantiations.get(&path))?;
-        self.instantiate(name, arguments)
+        instantiation.or_else(|| self.tc.item.place_instantiations.get(&path))
     }
 
     /// The generics and type of the given generic definition, and what each generic is
@@ -1232,14 +1354,8 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         locator: impl Locateable + Copy,
     ) {
         let effects = self.tc.collect_effects(&function.effects, &TypeBindings::default());
-        let mut mutated = Vec::new();
-        for places in effects.iter().filter_map(|effect| self.tc.mutated_places(effect)) {
-            self.collect_place_generics_in_row(&places, &mut mutated);
-        }
+        let mutated = self.own_mutations(&effects);
         let effect_mutations = self.effect_mutations(&effects, substitutions);
-        if mutated.is_empty() && effect_mutations.is_empty() {
-            return;
-        }
 
         let mut place_generics = Vec::new();
         for parameter in &function.parameters {
@@ -1249,36 +1365,96 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         // A place generic of a method itself is instantiated where the method is used rather than here
         let place_generics = place_generics.into_iter().filter_map(|generic| {
             let places = substitutions.get(&generic)?;
-            Some((generic, self.tc.place_entries(places)))
+            Some((generic, self.tc.moded_entries(places)))
         });
         let place_generics = place_generics.collect::<Vec<_>>();
+        let borrows_mutably = |(_, places): &(Generic, Vec<(PlaceEntry, Option<PlaceMode>)>)| {
+            places.iter().any(|(_, mode)| *mode == Some(PlaceMode::ParMut))
+        };
+        if mutated.is_empty() && effect_mutations.is_empty() && !place_generics.iter().any(borrows_mutably) {
+            return;
+        }
+        // A `par` place is mutated only by the function borrowing it, and only if it is `par mut`
+        let mutates = |generic: &Generic, mode: Option<PlaceMode>| match mode {
+            Some(PlaceMode::ParMut) => true,
+            Some(PlaceMode::ParImm) => false,
+            _ => mutated.contains(generic),
+        };
 
         let (_, names) = GetItem(name.top_level_item).get(self.tc.compiler);
-        let named = |generic| match generic {
-            Generic::Named(Origin::Local(name)) => Some(name),
-            _ => None,
+        let place_name = |generic| match generic {
+            Generic::Named(Origin::Local(name)) => format!("'{}", names[name]),
+            _ => "an inferred place".to_string(),
         };
-        let place_name =
-            |generic| named(generic).map_or("an inferred place".to_string(), |name| format!("'{}", names[name]));
-        let effect_name = |generic| named(generic).map_or("its arguments".to_string(), |name| names[name].to_string());
         let function_name = &names[name.local_name_id];
 
         for (i, (first, first_places)) in place_generics.iter().enumerate() {
             for (second, second_places) in &place_generics[i + 1..] {
-                if (mutated.contains(first) || mutated.contains(second))
-                    && let Some(place) = overlapping(first_places, second_places)
-                {
+                let conflict = first_places.iter().find(|(a, a_mode)| {
+                    second_places.iter().any(|(b, b_mode)| {
+                        let par = a_mode.is_some_and(PlaceMode::is_par) || b_mode.is_some_and(PlaceMode::is_par);
+                        let mutated = mutates(first, *a_mode) || mutates(second, *b_mode);
+                        a.overlaps(b)
+                            && mutated
+                            && !(par && self.only_one_parameter_names_places(function, *first, *second))
+                    })
+                });
+                if let Some((place, _)) = conflict {
                     self.report_alias(function_name, place_name(*first), place_name(*second), place, locator);
                 }
             }
 
             for (effect, mutated) in &effect_mutations {
-                if let Some(place) = overlapping(mutated, first_places) {
-                    let effect = format!("a place mutated by {}", effect_name(*effect));
+                // A `par` place only one parameter's effects name is mutated by that parameter alone
+                let aliases = |place: &PlaceEntry| {
+                    first_places.iter().any(|(first_place, mode)| {
+                        place.overlaps(first_place)
+                            && !(mode.is_some_and(PlaceMode::is_par)
+                                && self.only_one_parameter_performs_effect(function, *first, *effect))
+                    })
+                };
+                if let Some(place) = mutated.iter().find(|place| aliases(place)) {
+                    let effect = format!("a place mutated by {}", generic_name(&names, *effect, "its arguments"));
                     self.report_alias(function_name, place_name(*first), effect, place, locator);
                 }
             }
         }
+    }
+
+    /// The one function parameter whose type `mentions` holds for, if it holds for its effects alone
+    fn sole_effect_holder(function: &FunctionType, mentions: impl Fn(&Type) -> bool) -> Option<&FunctionType> {
+        let mut holders = function.parameters.iter().filter(|parameter| mentions(&parameter.typ));
+        let (Some(holder), None) = (holders.next(), holders.next()) else { return None };
+        let Type::Function(holder) = &holder.typ else { return None };
+        let elsewhere = mentions(&function.return_type)
+            || mentions(&holder.environment)
+            || mentions(&holder.return_type)
+            || holder.parameters.iter().any(|parameter| mentions(&parameter.typ));
+        (!elsewhere).then_some(holder.as_ref())
+    }
+
+    /// True if only the effects of one function parameter name these place generics
+    fn only_one_parameter_names_places(&self, function: &FunctionType, first: Generic, second: Generic) -> bool {
+        let names = |typ: &Type| {
+            let mut generics = Vec::new();
+            self.collect_place_generics(typ, &mut generics);
+            generics.contains(&first) || generics.contains(&second)
+        };
+        Self::sole_effect_holder(function, names).is_some()
+    }
+
+    /// True if only the effects of one function parameter name this place generic and this effect generic
+    fn only_one_parameter_performs_effect(&self, function: &FunctionType, place: Generic, effect: Generic) -> bool {
+        let performs = |typ: &Type| {
+            let mut found = false;
+            typ.for_each_subterm(&self.tc.bindings, &mut |typ, _| found |= *typ == Type::Generic(effect));
+            found
+        };
+        Self::sole_effect_holder(function, performs).is_some_and(|holder| {
+            let mut generics = Vec::new();
+            self.collect_place_generics(&holder.effects, &mut generics);
+            generics.contains(&place) && self.only_one_parameter_names_places(function, place, place)
+        })
     }
 
     /// Each effect generic among effects which substitutions instantiates to mutate places, and those places
@@ -1292,10 +1468,7 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         mutations.filter(|(_, mutated)| !mutated.is_empty()).collect()
     }
 
-    /// Error if a closure passed to this call mutates a place that invalidates a reference another
-    /// type argument holds, such as a loop body mutating the container its stream iterates. The
-    /// callee cannot look inside a type argument to derive new references from it, so only the
-    /// unstable references it already holds are at risk.
+    /// Error if this call mutates a place that invalidates a reference a type argument holds
     fn check_mutations_spare_type_arguments(&mut self, path: PathId, name: TopLevelName, call: &cst::Call) {
         if !self.checks_references() {
             return;
@@ -1304,6 +1477,11 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         let Type::Function(function) = body.as_ref() else { return };
 
         let effects = self.tc.collect_effects(&function.effects, &TypeBindings::default());
+        let own = self.own_mutations(&effects);
+        if !own.is_empty() {
+            self.check_own_mutations_spare_type_arguments(&own, &generics, &substitutions, name, path);
+            self.check_handled_arguments(&own, function, &substitutions, name, call);
+        }
         let effect_mutations = self.effect_mutations(&effects, &substitutions);
         if effect_mutations.is_empty() {
             return;
@@ -1318,10 +1496,6 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         let closures = closures.collect::<Vec<_>>();
 
         let (_, names) = GetItem(name.top_level_item).get(self.tc.compiler);
-        let named = |generic, default: &str| match generic {
-            Generic::Named(Origin::Local(name)) => names[name].to_string(),
-            _ => default.to_string(),
-        };
 
         for (effect, mutated) in &effect_mutations {
             for generic in generics.iter().copied() {
@@ -1336,12 +1510,392 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
                     !mutates_itself && held.iter().any(|held| held.invalidated_by(mutated))
                 });
                 if let Some(place) = invalidated {
-                    let holder = format!("a reference held by {}", named(generic, "a type argument"));
-                    let effect = format!("a place mutated by {}", named(*effect, "its arguments"));
+                    let holder = format!("a reference held by {}", generic_name(&names, generic, "a type argument"));
+                    let effect = format!("a place mutated by {}", generic_name(&names, *effect, "its arguments"));
                     self.report_alias(&names[name.local_name_id], holder, effect, place, path);
                     break;
                 }
             }
+        }
+    }
+
+    /// Each place generic the generalized row `effects` mutates by a `Mutate` of its own
+    fn own_mutations(&self, effects: &[Type]) -> Vec<Generic> {
+        let mut mutated = Vec::new();
+        for places in effects.iter().filter_map(|effect| self.tc.mutated_places(effect)) {
+            self.collect_place_generics_in_row(&places, &mut mutated);
+        }
+        mutated
+    }
+
+    /// The places `substitutions` instantiates each of these place generics to
+    fn instantiated_places(&self, generics: &[Generic], substitutions: &GenericSubstitutions) -> Vec<PlaceEntry> {
+        let places = generics.iter().filter_map(|generic| substitutions.get(generic));
+        places.flat_map(|places| self.tc.place_entries(places)).collect()
+    }
+
+    /// Error if a place the callee mutates itself invalidates a reference a type argument holds
+    fn check_own_mutations_spare_type_arguments(
+        &mut self, own: &[Generic], generics: &ForallGenerics, substitutions: &GenericSubstitutions,
+        name: TopLevelName, locator: impl Locateable + Copy,
+    ) {
+        let mutated = self.instantiated_places(own, substitutions);
+        let (_, names) = GetItem(name.top_level_item).get(self.tc.compiler);
+
+        for generic in generics.iter().copied() {
+            let argument = substitutions[&generic].follow_all(&self.tc.bindings);
+            // Checked by [Self::check_mutated_places_distinct] instead
+            if matches!(argument, Type::Places(_) | Type::Place(..) | Type::PlaceProjection(..)) {
+                continue;
+            }
+            let mut held = Vec::new();
+            self.tc.collect_place_entries(&argument, &mut held);
+            let invalidated = mutated.iter().find(|mutated| held.iter().any(|held| held.invalidated_by(mutated)));
+            if let Some(place) = invalidated {
+                let holder = format!("a reference held by {}", generic_name(&names, generic, "a type argument"));
+                let function = &names[name.local_name_id];
+                self.report_alias(function, holder, "a place it mutates".to_string(), place, locator);
+            }
+        }
+    }
+
+    /// Error if the callee mutates a place an argument whose effects it may handle refers to
+    fn check_handled_arguments(
+        &mut self, own: &[Generic], function: &FunctionType, substitutions: &GenericSubstitutions, name: TopLevelName,
+        call: &cst::Call,
+    ) {
+        let parameter_generics = mapvec(&function.parameters, |parameter| {
+            let mut generics = Vec::new();
+            self.collect_place_generics(&parameter.typ, &mut generics);
+            generics
+        });
+        let (_, names) = GetItem(name.top_level_item).get(self.tc.compiler);
+
+        for (index, parameter, argument) in explicit_arguments(function, call) {
+            let Some(declared) = self.named_effect_places(&parameter.typ) else { continue };
+            // A place only this parameter names is mutated by the argument itself
+            let elsewhere = |generic: &Generic| {
+                let mut others = parameter_generics.iter().enumerate().filter(|(other, _)| *other != index);
+                others.any(|(_, generics)| generics.contains(generic))
+            };
+            let mutated = own.iter().copied().filter(|generic| elsewhere(generic) && !declared.contains(generic));
+            let mutated = self.instantiated_places(&mutated.collect::<Vec<_>>(), substitutions);
+
+            let mut held = Vec::new();
+            if let Some(typ) = self.tc.expr_types.get(&argument.expr) {
+                self.tc.collect_place_entries(typ, &mut held);
+            }
+            if let Some(place) = overlapping(&mutated, &held) {
+                let first = "a place an argument performing effects refers to".to_string();
+                let second = "a place it mutates".to_string();
+                self.report_alias(&names[name.local_name_id], first, second, place, argument.expr);
+            }
+        }
+    }
+
+    /// Each place generic every effect the callee can handle within `typ` has as an argument
+    fn named_effect_places(&self, typ: &Type) -> Option<Vec<Generic>> {
+        let none = TypeBindings::default();
+        let mut declared: Option<Vec<Generic>> = None;
+        typ.for_each_subterm(&none, &mut |subterm, _| {
+            let Type::Function(function) = subterm else { return };
+            for effect in self.tc.collect_effects(&function.effects, &none) {
+                if matches!(effect, Type::Generic(_) | Type::Variable(_)) || self.tc.mutated_places(&effect).is_some() {
+                    continue;
+                }
+                let mut places = Vec::new();
+                for argument in self.effect_place_arguments(&effect) {
+                    self.collect_place_generics_in_row(&argument, &mut places);
+                }
+                match &mut declared {
+                    Some(declared) => declared.retain(|generic| places.contains(generic)),
+                    None => declared = Some(places),
+                }
+            }
+        });
+        declared
+    }
+
+    /// Each place argument of the followed effect type `effect`
+    fn effect_place_arguments(&self, effect: &Type) -> Vec<Type> {
+        let Type::Application(constructor, arguments) = effect else { return Vec::new() };
+        let Some((item, _)) = constructor.defining_item(&self.tc.bindings, self.tc.compiler) else { return Vec::new() };
+        let Some(definition) = item.type_definition() else { return Vec::new() };
+        let places = definition.generics.iter().zip(arguments.iter());
+        let places = places.filter(|(parameter, _)| parameter.kind == Some(KindAnnotation::Place));
+        mapvec(places, |(_, argument)| argument.clone())
+    }
+
+    /// The effect the given handle handles
+    fn handled_effect_type(&self, handle: &cst::Handle) -> Option<Type> {
+        let effect = self.tc.name_types.get(&handle.handler_name)?;
+        let effect = self.tc.collect_effects(effect, &TypeBindings::default()).into_iter().next()?;
+        Some(effect.follow_all(&self.tc.bindings))
+    }
+
+    /// The places the operation at this path declares it mutates, as the handled effect names them
+    fn operation_mutated_places(&self, operation: PathId, effect: &Type) -> Vec<PlaceEntry> {
+        let Some(Origin::EffectOperation { name, .. }) = self.tc.path_origin(operation) else { return Vec::new() };
+        let typ = GetType(name).get(self.tc.compiler);
+        let (Type::Function(function), Type::Application(_, arguments)) = (typ.ignore_forall(), effect) else {
+            return Vec::new();
+        };
+
+        let none = TypeBindings::default();
+        let row = self.tc.collect_effects(&function.effects, &none);
+        let declared = self.own_mutations(&row);
+        let head = effect.effect_head(&self.tc.bindings, &none);
+        let parameters = row.iter().find_map(|entry| match entry {
+            Type::Application(_, parameters) if entry.effect_head(&none, &none) == head => Some(parameters),
+            _ => None,
+        });
+        let Some(parameters) = parameters else { return Vec::new() };
+        let places = parameters.iter().zip(arguments.iter());
+        let places =
+            places.filter(|(parameter, _)| matches!(parameter, Type::Generic(generic) if declared.contains(generic)));
+        places.flat_map(|(_, argument)| self.tc.place_entries(argument)).collect()
+    }
+
+    /// Error if a branch mutates a place of its effect which its operation does not declare
+    fn check_branch_mutations_declared(
+        &mut self, effect: &Type, par: &[ParPlace], pattern: &cst::HandlePattern,
+        mutations: &[(Vec<PlaceEntry>, Location)],
+    ) {
+        if mutations.is_empty() {
+            return;
+        }
+        let arguments = self.effect_place_arguments(effect);
+        let places = arguments.iter().flat_map(|places| self.tc.place_entries(places)).collect::<Vec<_>>();
+        if places.is_empty() {
+            return;
+        }
+        let declared = self.operation_mutated_places(pattern.function, effect);
+        // No operation can declare that it mutates a `par imm` place
+        let par_imm = |mutated: &PlaceEntry| {
+            par.iter().any(|(place, mode, _)| *mode == PlaceMode::ParImm && mutated.overlaps(place))
+        };
+        for (mutated, location) in mutations {
+            let undeclared = mutated.iter().find(|mutated| {
+                places.iter().any(|place| mutated.overlaps(place))
+                    && !declared.iter().any(|declared| mutated.is_within(declared))
+                    && !par_imm(mutated)
+            });
+            if let Some(place) = undeclared
+                && self.checks_references()
+            {
+                let operation = self.tc.current_extended_context()[pattern.function].last_name().to_string();
+                let place = self.entry_display_name(place);
+                let location = location.clone();
+                let diagnostic = Diagnostic::UndeclaredOperationMutation { operation, place, location };
+                self.tc.compiler.accumulate(diagnostic);
+            }
+        }
+    }
+
+    /// Mutate what each handler around this call mutates to handle the effects it performs
+    fn record_handler_mutations(&mut self, function: &FunctionType, call: &cst::Call, expr: ExprId) {
+        if self.handlers.is_empty() {
+            return;
+        }
+        let heads = self.tc.effect_heads(&function.effects);
+        let handles = |handler: &&Handler| {
+            !handler.mutations.is_empty() && handler.effect.is_some_and(|effect| heads.contains(&Some(effect)))
+        };
+        let handlers =
+            mapvec(self.handlers.iter().filter(handles), |handler| (handler.body, handler.mutations.clone()));
+
+        for (handler, mutations) in handlers {
+            // The calls of a closure written within the handler's body were already checked
+            let held = self.call_held_places(function, call, |value| self.is_closure_within(value, handler));
+
+            for (mutated, mutated_at) in mutations {
+                if let Some(place) = overlapping(&mutated, &held)
+                    && self.checks_references()
+                {
+                    let place = self.entry_display_name(place);
+                    let location = expr.locate(self.tc);
+                    let mutated_at = mutated_at.clone();
+                    self.tc.compiler.accumulate(Diagnostic::MutatedByHandler { place, location, mutated_at });
+                }
+                self.check_par_borrowed(ParAccess::Mutate, &mutated, &[], &expr.locate(self.tc));
+                self.moves.record_mutation(mutated, mutated_at);
+            }
+        }
+    }
+
+    /// True if `value` is a closure written within the body of the handle `handler`, or a name for one
+    fn is_closure_within(&self, value: ExprId, handler: ExprId) -> bool {
+        let lambda = match self.tc.local_variable(value) {
+            Some(name) => self.local_lambdas.get(&name).copied(),
+            None => self.is_lambda(value).then_some(value),
+        };
+        let enclosing = std::iter::successors(lambda.as_ref(), |lambda| self.enclosing_lambda.get(*lambda));
+        enclosing.skip(1).any(|outer| *outer == handler)
+    }
+
+    /// The places the callee and each argument of a call refer to, apart from those `skip` holds for
+    fn call_held_places(
+        &self, function: &FunctionType, call: &cst::Call, skip: impl Fn(ExprId) -> bool,
+    ) -> Vec<PlaceEntry> {
+        let mut held = Vec::new();
+        if !skip(call.function) {
+            self.tc.collect_place_entries(&function.environment, &mut held);
+        }
+        for argument in &call.arguments {
+            if !skip(argument.expr)
+                && let Some(typ) = self.tc.expr_types.get(&argument.expr)
+            {
+                self.tc.collect_place_entries(typ, &mut held);
+            }
+        }
+        held
+    }
+
+    /// Record what calling a function of this type mutates and what its `par` functions borrow
+    fn record_call_effects(&mut self, function: &FunctionType, call: &cst::Call, expr: ExprId, reentry_errors: usize) {
+        let mutated = self.tc.mutated_entries(&function.effects);
+        if !mutated.is_empty() {
+            let location = expr.locate(self.tc);
+            if !self.par_borrows.is_empty() {
+                // The rest of the handled expression is checked where it is written
+                let resumes = self.tc.is_resume_env(&function.environment);
+                let by_par = if resumes { mutated.clone() } else { self.call_par_mutated_places(function) };
+                self.check_par_borrowed(ParAccess::Mutate, &mutated, &by_par, &location);
+            }
+            self.moves.record_mutation(mutated, location);
+        }
+        self.record_handler_mutations(function, call, expr);
+        self.record_reentry_mutations(function, call, expr, reentry_errors);
+        self.check_argument_par_borrows(function, call);
+        self.par_borrow_call_places(function, expr);
+    }
+
+    /// [TypeChecker::effect_may_resume], remembered for each effect
+    fn effect_may_resume(&mut self, effect: &Type) -> bool {
+        let none = TypeBindings::default();
+        let Some(Origin::TopLevelDefinition(name)) = effect.effect_head(&self.tc.bindings, &none) else {
+            return self.tc.effect_may_resume(effect);
+        };
+        *self.resuming_effects.entry(name).or_insert_with(|| self.tc.effect_may_resume(effect))
+    }
+
+    /// What the closure mutates each time it is called, unless it is only called once
+    fn reentrant_mutations(&mut self, lambda: ExprId) -> Vec<PlaceEntry> {
+        let Some(function) = self.tc.expr_function_type(lambda) else { return Vec::new() };
+        let once = *self.tc.follow_type(&function.once) == Type::ONCE;
+        let is_function = Some(lambda) == self.definition() || self.tc.is_impl_method(lambda);
+        if is_function || once || self.unhandled_lambdas.contains(&lambda) {
+            return Vec::new();
+        }
+        let mut mutated = self.tc.mutated_entries(&function.effects);
+        mutated.retain(|entry| !matches!(entry.root, EntryRoot::Unbound(_)));
+        let named = self.lambda_names.get(&lambda);
+        if !mutated.is_empty() && named.is_some_and(|(scope, name)| self.only_called_in_place(*scope, *name, false)) {
+            return Vec::new();
+        }
+        mutated
+    }
+
+    /// True if every use of `name` within `expr` calls it, and none is within another closure
+    fn only_called_in_place(&self, expr: ExprId, name: NameId, in_closure: bool) -> bool {
+        let is_name = |expr: ExprId| self.tc.local_variable(expr) == Some(name);
+        match self.tc.resolved_expr(expr).as_ref() {
+            Expr::Variable(_) => !is_name(expr),
+            Expr::Call(call) => {
+                let callee = if is_name(call.function) {
+                    !in_closure
+                } else {
+                    self.only_called_in_place(call.function, name, in_closure)
+                };
+                callee
+                    && call.arguments.iter().all(|argument| self.only_called_in_place(argument.expr, name, in_closure))
+            },
+            Expr::Lambda(lambda) => {
+                let in_closure = in_closure || lambda.kind == cst::LambdaKind::Function;
+                self.only_called_in_place(lambda.body, name, in_closure)
+            },
+            _ => self.child_exprs(expr).into_iter().all(|child| self.only_called_in_place(child, name, in_closure)),
+        }
+    }
+
+    /// Only a function which can handle an effect its argument performs can call the argument again
+    fn find_unhandled_lambdas(&mut self, call: &cst::Call) {
+        if !call.arguments.iter().any(|argument| self.is_lambda(argument.expr)) {
+            return;
+        }
+        // Only a definition's own generics are unknown to it
+        let path = match self.tc.resolved_expr(call.function).as_ref() {
+            Expr::Variable(path) => *path,
+            _ => return,
+        };
+        let Some(Origin::TopLevelDefinition(name)) = self.tc.path_origin(path) else { return };
+        if self.instantiation_arguments(path).is_none() {
+            return;
+        }
+        let Type::Forall(_, body) = GetType(name).get(self.tc.compiler) else { return };
+        let Type::Function(function) = body.as_ref() else { return };
+
+        for (_, parameter, argument) in explicit_arguments(function, call) {
+            let Type::Function(parameter) = &parameter.typ else { continue };
+            if !self.is_lambda(argument.expr) {
+                continue;
+            }
+            let effects = self.tc.collect_effects(&parameter.effects, &TypeBindings::default());
+            let mut handled = effects.iter().filter(|effect| !matches!(effect, Type::Generic(_)));
+            if !handled.any(|effect| self.effect_may_resume(effect)) {
+                self.unhandled_lambdas.insert(argument.expr);
+            }
+        }
+    }
+
+    /// A handler may call the closure being walked again during this call
+    fn record_reentry_mutations(
+        &mut self, function: &FunctionType, call: &cst::Call, expr: ExprId, reentry_errors: usize,
+    ) {
+        let Some((_, mutated)) = self.reentrant.last().filter(|(_, mutated)| !mutated.is_empty()).cloned() else {
+            return;
+        };
+        let mut effects = self.tc.collect_effects(&function.effects, &TypeBindings::default());
+        // An effect nothing has decided is only ever performed by calling a parameter
+        let decided_by_caller = |effect: &Type| {
+            let parameters = self.parameter_types.iter().flat_map(|typ| self.tc.unbound_effect_variables(typ));
+            !matches!(self.tc.follow_type(effect), Type::Variable(id) if !parameters.into_iter().any(|parameter| parameter == *id))
+        };
+        effects.retain(decided_by_caller);
+        if !effects.iter().any(|effect| self.effect_may_resume(effect)) {
+            return;
+        }
+        let held = self.call_held_places(function, call, |_| false);
+        let location = expr.locate(self.tc);
+        // An argument already reported as invalidated needs no second error
+        if self.reentry_errors == reentry_errors
+            && self.checks_references()
+            && let Some(place) = overlapping(&mutated, &held)
+        {
+            let place = self.entry_display_name(place);
+            self.tc.compiler.accumulate(Diagnostic::MutatedByReentry { place, location: location.clone() });
+        }
+        self.reentry_sites.push(location.clone());
+        self.moves.record_mutation(mutated, location);
+    }
+
+    /// Collect what the branch of a handle mutates itself rather than by resuming its body
+    fn collect_branch_mutations(&self, expr: ExprId, resume: NameId, out: &mut Vec<(Vec<PlaceEntry>, Location)>) {
+        let mutated = match self.tc.resolved_expr(expr).as_ref() {
+            Expr::Call(call) if self.tc.local_variable(call.function) != Some(resume) => {
+                self.call_mutated_places(call.function)
+            },
+            Expr::Assignment(assignment) => {
+                let mutated = self.tc.assignment_mutated_places(assignment.lhs);
+                mutated.map_or_else(Vec::new, |mutated| self.tc.place_entries(&mutated))
+            },
+            _ => Vec::new(),
+        };
+        if !mutated.is_empty() {
+            out.push((mutated, expr.locate(self.tc)));
+        }
+        for child in self.child_exprs(expr) {
+            self.collect_branch_mutations(child, resume, out);
         }
     }
 
@@ -1437,6 +1991,10 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         }
         let mut entries = Vec::new();
         self.tc.collect_place_entries(typ, &mut entries);
+        if !self.par_borrows.is_empty() {
+            let by_par = self.tc.par_only_entries(typ);
+            self.check_par_borrowed(ParAccess::Use, &entries, &by_par, &locator.locate(self.tc));
+        }
 
         for entry in &entries {
             let EntryRoot::Concrete(root @ PlaceRoot::Variable(_)) = entry.root else { continue };
@@ -1459,7 +2017,10 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
 
         if let Some((name, invalidated_at)) = self.invalidation(holder, &unstable) {
             let location = location.clone();
-            self.tc.compiler.accumulate(Diagnostic::UseOfInvalidatedReference { name, location, invalidated_at });
+            let reentry = self.reentry_sites.contains(&invalidated_at);
+            self.reentry_errors += reentry as usize;
+            let diagnostic = Diagnostic::UseOfInvalidatedReference { name, location, invalidated_at, reentry };
+            self.tc.compiler.accumulate(diagnostic);
         }
 
         if let Some(uses) = self.uses.last_mut() {
@@ -1478,6 +2039,9 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     /// Emits a diagnostic if the path was already moved.
     /// Only emits the first error per path to avoid noisy duplicate diagnostics.
     fn check_use_of_move_path(&mut self, path: &Place, locator: impl Locateable) {
+        if !self.par_borrows.is_empty() {
+            self.check_par_borrowed(ParAccess::Use, &[path.clone().into()], &[], &locator.locate(self.tc));
+        }
         if !self.owns() {
             // Already reported, so we only keep track of the paths for [Self::check_referents]
             if self.moves.moved(path).is_some() {
@@ -1622,6 +2186,7 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
             self.moves.record_move(alternate, location.clone(), moved);
         }
         self.log_move(&place, expr, moved);
+        self.check_move_of_par_borrowed(&place, moved, &location);
         self.moves.record_move(place, location, moved);
     }
 
@@ -1954,18 +2519,58 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         }
     }
 
+    /// True for the place of an operation's arguments whose branch is yet to be walked
+    fn is_unwalked_operation_place(&self, atom: &Place) -> bool {
+        match atom.root {
+            PlaceRoot::Anonymous(origin, _) => {
+                self.tc.item.operation_places.contains_key(&origin) && !self.walked_branches.contains(&origin)
+            },
+            PlaceRoot::Variable(_) => false,
+        }
+    }
+
+    /// Bind each place of an operation's arguments to one local to the branch handling it
+    fn bind_operation_places(&mut self, branch: ExprId, body_depth: ScopeDepth) {
+        self.walked_branches.insert(branch);
+        let Some(places) = self.tc.item.operation_places.get(&branch).cloned() else { return };
+        let entry = Type::Place(Place::anonymous(branch, body_depth), PlaceAccess::Plain { mutable: true });
+        for places in places {
+            self.tc.bind_places(&places, std::slice::from_ref(&entry));
+        }
+    }
+
     /// Both the handled body and each branch are lambdas, so both go through walk_lambda, which
     /// records each branch's resume parameter in name_depths.
     fn walk_handle(&mut self, handle: &cst::Handle, expr: ExprId, depth: ScopeDepth) {
         self.bind_resume_places(handle, depth);
         // The body and branches run in place
         let (in_place_count, first_move) = (self.finished_in_place.len(), self.lambda_moves.len());
+        let effect = self.handled_effect_type(handle);
+        let handled =
+            effect.as_ref().and_then(|effect| effect.effect_head(&self.tc.bindings, &TypeBindings::default()));
+        let par = effect.as_ref().map_or_else(Vec::new, |effect| self.row_par_borrows(effect));
+        let mut mutations = Vec::new();
+        for (pattern, branch) in &handle.cases {
+            let start = mutations.len();
+            self.collect_branch_mutations(*branch, pattern.resume_name, &mut mutations);
+            if let Some(effect) = &effect {
+                self.check_branch_mutations_declared(effect, &par, pattern, &mutations[start..]);
+            }
+        }
+        // A branch's use of a place `par` functions borrow is checked where the branch uses it
+        for (mutated, _) in &mut mutations {
+            mutated.retain(|mutated| !par.iter().any(|(place, _, _)| mutated.overlaps(place)));
+        }
+        mutations.retain(|(mutated, _)| !mutated.is_empty());
+        self.handlers.push(Handler { body: handle.expression, effect: handled, mutations });
+        let borrows = self.par_borrows.len();
         let (mut body, body_completes) = self.walk_lambda(handle.expression, depth, LambdaKind::HandleBody);
+        self.handlers.pop();
+        self.handle_par_borrows(borrows, handled);
         // A `move handle` body takes what it captures when it starts, before any branch runs
         self.record_move_captures(handle.expression, expr);
         // A branch which never resumes runs once the body unwinds to it, having moved whatever the
         // body may have moved by then
-        let handled = self.handled_effect(handle);
         // A `move handle` body owns what it moves, so it drops that as any closure does
         let is_move = matches!(self.tc.resolved_expr(handle.expression).as_ref(), Expr::Lambda(body) if body.is_move);
         let body_moved = if is_move { Vec::new() } else { self.moved_before_branch(handled) };
@@ -1998,6 +2603,7 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         let mut resuming_branch_completes = false;
         let mut ends = Vec::new();
         for ((pattern, branch), resume_use) in handle.cases.iter().zip(uses) {
+            self.bind_operation_places(*branch, depth.deeper());
             // Only allow moving variables into this branch if `resume` is never mentioned.
             // This notably keeps handlers like `try_or` working.
             let uses_resume = resume_use != BranchResume::Unused;
@@ -2025,6 +2631,7 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
                 ends.extend(completes.then_some(state));
             }
         }
+        self.end_handled_par_borrows(borrows, handled);
         let in_place = self.take_in_place(in_place_count);
         let moved = self.flag_lambda_moves(in_place, first_move, expr, Some((handle.expression, handled)));
 
@@ -2077,12 +2684,6 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         }
     }
 
-    /// The head of the effect the given handle handles
-    fn handled_effect(&self, handle: &cst::Handle) -> Option<Origin> {
-        let effect = self.tc.name_types.get(&handle.handler_name)?;
-        self.tc.effect_heads(effect).into_iter().next().flatten()
-    }
-
     /// Walk a lambda's body. Returns what it moved and mutated outside of itself along with
     /// whether control reaches the end of the body.
     fn walk_lambda(&mut self, lambda_expr: ExprId, depth: ScopeDepth, kind: LambdaKind) -> (MoveScope, bool) {
@@ -2112,6 +2713,18 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
 
         let body_depth = depth.deeper();
         let runs_in_place = kind != LambdaKind::Closure;
+        let is_called = !runs_in_place && !is_loop_part;
+        if is_called {
+            let mutated = self.reentrant_mutations(lambda_expr);
+            self.reentrant.push((lambda.body, mutated));
+        }
+        for parameter in &lambda.parameters {
+            let name = self.tc.definition_name(parameter.pattern);
+            self.parameter_types.extend(name.and_then(|name| self.tc.name_types.get(&name).cloned()));
+        }
+        // A closure's `par` borrows start where it is called, through the effects of its type
+        let outer_par_borrows = is_called.then(|| std::mem::take(&mut self.par_borrows));
+        let (borrows, mutations) = (self.par_borrows.len(), self.moves.mutation_count());
         self.enter_drop_scope(DropScopeKind::Function);
         self.mark_dropped_parameter(lambda_expr, &lambda.parameters);
         for parameter in &lambda.parameters {
@@ -2168,6 +2781,14 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         let completes = !std::mem::replace(&mut self.diverged, diverged);
         self.function_depth = old_function_depth;
         self.frame_depth = old_frame_depth;
+        self.end_local_par_borrows(body_depth);
+        if is_loop_part {
+            self.check_par_borrows_in_loop(borrows, mutations);
+        }
+        if let Some(borrows) = outer_par_borrows {
+            self.reentrant.pop();
+            self.par_borrows = borrows;
+        }
         let body = self.finish_body(body_depth, context);
         self.exit_in_place(lambda_expr, body_depth);
         let exits = self.exit_closure(lambda_expr, &lambda, &body, is_closure, completes);
@@ -2188,6 +2809,224 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
             }
         }
         (body, completes)
+    }
+
+    /// Each place a `par` function may use through the effect row, how, and the effect naming it
+    fn row_par_borrows(&self, effects: &Type) -> Vec<ParPlace> {
+        let none = TypeBindings::default();
+        let mut borrows = Vec::new();
+        for effect in self.tc.collect_effects(effects, &none) {
+            let effect = effect.follow_all(&self.tc.bindings);
+            let Type::Application(_, arguments) = &effect else { continue };
+            if self.tc.mutated_places(&effect).is_some() {
+                continue;
+            }
+            let head = effect.effect_head(&self.tc.bindings, &none);
+            let rows = arguments.iter().filter(|argument| argument.follow(&self.tc.bindings).is_place_row());
+            for (place, mode) in rows.flat_map(|row| self.tc.moded_entries(row)) {
+                // An unbound place is the end of a row which nothing else was added to
+                if let Some(mode) = mode.filter(|mode| mode.is_par())
+                    && !matches!(place.root, EntryRoot::Unbound(_))
+                {
+                    borrows.push((place, mode, head));
+                }
+            }
+        }
+        borrows
+    }
+
+    /// The effects of the callee borrow their `par` places until they are handled
+    fn par_borrow_call_places(&mut self, function: &FunctionType, expr: ExprId) {
+        if !self.checks_references() {
+            return;
+        }
+        let borrows = self.row_par_borrows(&function.effects);
+        if borrows.is_empty() {
+            return;
+        }
+        let location = expr.locate(self.tc);
+        for (place, mode, effect) in borrows {
+            let mutable = mode == PlaceMode::ParMut;
+            self.par_borrow(ParBorrow { place, mutable, effect, handled: false, location: location.clone() });
+        }
+    }
+
+    /// Issue an error about a place a `par` function borrows, unless one was already issued for it
+    fn report_par_error(&mut self, place: &PlaceEntry, error: impl FnOnce(Option<String>) -> Diagnostic) {
+        if !self.par_errors.iter().any(|errored| errored.overlaps(place)) {
+            self.par_errors.push(place.clone());
+            if self.checks_references() {
+                self.tc.compiler.accumulate(error(self.entry_display_name(place)));
+            }
+        }
+    }
+
+    /// A place may be borrowed by several `par` functions only if none of them can mutate it
+    fn par_borrow(&mut self, new: ParBorrow) {
+        let conflicts = |old: &&ParBorrow| (old.mutable || new.mutable) && old.place.overlaps(&new.place);
+        if let Some(old) = self.par_borrows.iter().find(conflicts) {
+            let (location, borrowed_at, mutably) = (new.location.clone(), old.location.clone(), old.mutable);
+            self.report_par_error(&new.place, |place| Diagnostic::ParBorrowConflict {
+                place,
+                mutably,
+                location,
+                borrowed_at,
+            });
+        }
+        self.par_borrows.push(new);
+    }
+
+    /// Error if the code around a `par` function accesses a place it borrows, which only `by_par` may
+    fn check_par_borrowed(
+        &mut self, access: ParAccess, places: &[PlaceEntry], by_par: &[PlaceEntry], location: &Location,
+    ) {
+        let conflicts = |borrow: &&ParBorrow| {
+            let own = |place: &PlaceEntry| borrow.handled && by_par.contains(place);
+            (access != ParAccess::Use || borrow.mutable)
+                && places.iter().any(|place| place.overlaps(&borrow.place) && !own(place))
+        };
+        if let Some(borrow) = self.par_borrows.iter().find(conflicts) {
+            let (place, location, borrowed_at) = (borrow.place.clone(), location.clone(), borrow.location.clone());
+            let error = |place| Diagnostic::AccessWhileParBorrowed { access, place, location, borrowed_at };
+            self.report_par_error(&place, error);
+        }
+    }
+
+    /// A place a `par` function borrows can't be moved by the code around it
+    fn check_move_of_par_borrowed(&mut self, moved: &Place, moves: Cond, location: &Location) {
+        if !self.par_borrows.is_empty() && self.checks_references() && self.holds(moves) {
+            self.check_par_borrowed(ParAccess::Move, &[moved.clone().into()], &[], location);
+        }
+    }
+
+    /// Capturing a variable uses it and whatever it refers to
+    fn check_captures_not_par_borrowed(&mut self, lambda: ExprId) {
+        if self.par_borrows.is_empty() {
+            return;
+        }
+        let Some(captures) = self.tc.current_extended_context().get_closure_environment(lambda) else { return };
+        let (mut used, mut by_par) = (Vec::new(), Vec::new());
+        for name in captures {
+            used.push(self.tc.binding_place(*name).into());
+            if let Some(typ) = self.tc.name_types.get(name) {
+                self.tc.collect_place_entries(typ, &mut used);
+                by_par.extend(self.tc.par_only_entries(typ));
+            }
+        }
+        self.check_par_borrowed(ParAccess::Use, &used, &by_par, &lambda.locate(self.tc));
+    }
+
+    /// True if a function coerced to a `par` function takes the variable of this place by value
+    fn moved_by_par_function(&mut self, place: &PlaceEntry) -> bool {
+        let Some(PlaceRoot::Variable(name)) = place.clone().concrete().map(|place| place.root) else { return false };
+        let lambdas = self.tc.item.par_lambdas.clone();
+        lambdas.into_iter().any(|(_, lambda)| self.tc.closure_captures(lambda).1.contains(&name))
+    }
+
+    /// A place declared at `depth` or deeper goes out of scope here, while a `par` function may still use it
+    fn end_local_par_borrows(&mut self, depth: ScopeDepth) {
+        for borrow in std::mem::take(&mut self.par_borrows) {
+            let local = borrow.place.clone().concrete().and_then(|place| self.atom_depth(&place));
+            if local.is_some_and(|local| local >= depth) {
+                let location = borrow.location;
+                let moved = self.moved_by_par_function(&borrow.place);
+                let error = |place| Diagnostic::ParBorrowOutlivesPlace { place, moved, location };
+                self.report_par_error(&borrow.place, error);
+            } else {
+                self.par_borrows.push(borrow);
+            }
+        }
+    }
+
+    /// Give a handle's branches each `par` function borrowing through its effect since `count` borrows
+    fn handle_par_borrows(&mut self, count: usize, handled: Option<Origin>) {
+        for borrow in self.par_borrows.iter_mut().skip(count) {
+            borrow.handled |= borrow.effect == handled;
+        }
+    }
+
+    /// Handling an effect ends each borrow made through it since there were `count` borrows
+    fn end_handled_par_borrows(&mut self, count: usize, handled: Option<Origin>) {
+        let mut index = 0;
+        self.par_borrows.retain(|borrow| {
+            index += 1;
+            index <= count || borrow.effect != handled
+        });
+    }
+
+    /// Error if a loop part's `par` functions borrow a place mutably, or one the loop part mutates
+    fn check_par_borrows_in_loop(&mut self, count: usize, mutations: usize) {
+        let mutated = self.moves.mutations_since(mutations);
+        let borrows = self.par_borrows[count.min(self.par_borrows.len())..].iter();
+        let borrows = mapvec(borrows, |borrow| (borrow.place.clone(), borrow.mutable, borrow.location.clone()));
+        for (place, mutable, location) in borrows {
+            if mutable {
+                self.report_par_error(&place, |place| Diagnostic::ParBorrowInLoop { place, location });
+            } else if mutated.iter().any(|mutated| mutated.overlaps(&place)) {
+                let borrowed_at = location.clone();
+                let access = ParAccess::Mutate;
+                let error = |place| Diagnostic::AccessWhileParBorrowed { access, place, location, borrowed_at };
+                self.report_par_error(&place, error);
+            }
+        }
+    }
+
+    /// Collect each function a value of this type holds for its callee to call
+    fn collect_held_functions(&self, typ: &Type, out: &mut Vec<Shared<FunctionType>>) {
+        match self.tc.follow_type(typ) {
+            Type::Function(function) => out.push(function.clone()),
+            Type::Application(_, arguments) => {
+                arguments.iter().for_each(|argument| self.collect_held_functions(argument, out))
+            },
+            Type::Tuple(elements) => elements.iter().for_each(|element| self.collect_held_functions(element, out)),
+            _ => (),
+        }
+    }
+
+    /// Error if the functions given to a call may have `par` functions borrow a place in conflicting ways
+    fn check_argument_par_borrows(&mut self, function: &FunctionType, call: &cst::Call) {
+        if !self.checks_references() {
+            return;
+        }
+        let mut functions = Vec::new();
+        for (_, parameter, argument) in explicit_arguments(function, call) {
+            let mut held = Vec::new();
+            self.collect_held_functions(&parameter.typ, &mut held);
+            for function in held {
+                let borrows = self.row_par_borrows(&function.effects);
+                if !borrows.is_empty() {
+                    let mutated = self.tc.mutated_entries(&function.effects);
+                    let once = *self.tc.follow_type(&function.once) == Type::ONCE;
+                    functions.push((argument.expr, once, borrows, mutated));
+                }
+            }
+        }
+
+        for (index, (argument, once, borrows, mutated)) in functions.iter().enumerate() {
+            let location = argument.locate(self.tc);
+            for (place, mode, _) in borrows {
+                let mutably = *mode == PlaceMode::ParMut;
+                if !once && (mutably || mutated.iter().any(|mutated| mutated.overlaps(place))) {
+                    let location = location.clone();
+                    self.report_par_error(place, |place| Diagnostic::ParBorrowByRepeatedFunction {
+                        place,
+                        mutably,
+                        location,
+                    });
+                }
+                let others = functions.iter().enumerate().filter(|(other, _)| *other != index);
+                let conflicts = others.into_iter().any(|(_, (_, _, borrows, mutated))| {
+                    let overlaps = |(other, mode, _): &(PlaceEntry, PlaceMode, _)| {
+                        (mutably || *mode == PlaceMode::ParMut) && other.overlaps(place)
+                    };
+                    borrows.iter().any(overlaps) || mutated.iter().any(|mutated| mutated.overlaps(place))
+                });
+                if conflicts {
+                    let location = location.clone();
+                    self.report_par_error(place, |place| Diagnostic::ParBorrowByAnotherArgument { place, location });
+                }
+            }
+        }
     }
 
     /// Collect each call of `resume` in tail position of `expr`
@@ -2232,6 +3071,26 @@ fn is_subrow(row: &[Type], target: &[Type]) -> bool {
 type Uses = FxHashMap<Place, (Location, Vec<PlaceEntry>)>;
 
 /// An entry of `a` overlapping one of `b`
+/// A place a `par` function may use, how, and the effect naming it
+type ParPlace = (PlaceEntry, PlaceMode, Option<Origin>);
+
+/// The name of a generic of the item `names` belongs to, or `default` if it has none
+fn generic_name(names: &DesugarContext, generic: Generic, default: &str) -> String {
+    match generic {
+        Generic::Named(Origin::Local(name)) => names[name].to_string(),
+        _ => default.to_string(),
+    }
+}
+
+/// Each explicit parameter of a function with its index and its argument in a call
+fn explicit_arguments<'a>(
+    function: &'a FunctionType, call: &'a cst::Call,
+) -> impl Iterator<Item = (usize, &'a ParameterType, &'a cst::Argument)> {
+    let parameters = function.parameters.iter().enumerate().filter(|(_, parameter)| !parameter.is_implicit);
+    let arguments = call.arguments.iter().filter(|argument| !argument.is_implicit);
+    parameters.zip(arguments).map(|((index, parameter), argument)| (index, parameter, argument))
+}
+
 fn overlapping<'a>(a: &'a [PlaceEntry], b: &[PlaceEntry]) -> Option<&'a PlaceEntry> {
     a.iter().find(|a| b.iter().any(|b| a.overlaps(b)))
 }

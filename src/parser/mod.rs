@@ -1427,35 +1427,59 @@ impl<'tokens> Parser<'tokens> {
         }
     }
 
-    /// Are we at a parenthesized place like `(mut 'a)`?
+    /// Are we at a parenthesized place like `(mut 'a)` or `(par mut 'a)`?
     fn at_place_mode(&self) -> bool {
-        matches!(self.current_token(), Token::ParenthesisLeft)
-            && matches!(self.try_peek_next_token(), Some(Token::Ref | Token::Mut | Token::Imm))
-            && self.tokens.get(self.token_index + 2).map(|(token, _)| token) == Some(&Token::Apostrophe)
+        let token = |offset: usize| self.tokens.get(self.token_index + offset).map(|(token, _)| token);
+        if !matches!(self.current_token(), Token::ParenthesisLeft) {
+            return false;
+        }
+        let mode = if token(1) == Some(&Token::Par) { 2 } else { 1 };
+        let moded = matches!(token(mode), Some(Token::Ref | Token::Mut | Token::Imm));
+        let place = if moded { mode + 1 } else { mode };
+        (moded || mode == 2) && token(place) == Some(&Token::Apostrophe)
     }
 
-    /// place_or_place_mode: place_type | '(' ('ref' | 'mut' | 'imm') place_type ')'
+    /// place_or_place_mode: place_type | '(' 'par'? ('ref' | 'mut' | 'imm')? place_type ')'
     fn parse_place_or_place_mode(&mut self) -> Result<Type> {
         if !self.at_place_mode() {
             return self.parse_place_type();
         }
         let start = self.current_token_location();
         self.advance();
-        let kind = cst::ReferenceKind::from_token(self.current_token());
-        self.advance();
-        let place = self.parse_place_or_place_mode()?;
+        let place = self.parse_moded_place()?;
         self.expect(Token::ParenthesisRight, "a `)` to close the place")?;
         let location = start.to(&self.previous_token_location());
-        Ok(Type::new(TypeKind::PlaceMode(kind, Box::new(place)), location))
+        Ok(Type::new(place.kind, location))
+    }
+
+    /// moded_place: 'par'? ('ref' | 'mut' | 'imm')? place_or_place_mode
+    fn parse_moded_place(&mut self) -> Result<Type> {
+        let start = self.current_token_location();
+        if self.accept(Token::Par) {
+            let place = Box::new(self.parse_moded_place()?);
+            let location = start.to(&self.previous_token_location());
+            return Ok(Type::new(TypeKind::Par(place), location));
+        }
+        if !matches!(self.current_token(), Token::Ref | Token::Mut | Token::Imm) {
+            return self.parse_place_or_place_mode();
+        }
+        let kind = cst::ReferenceKind::from_token(self.current_token());
+        self.advance();
+        let place = Box::new(self.parse_place_or_place_mode()?);
+        let location = start.to(&self.previous_token_location());
+        Ok(Type::new(TypeKind::PlaceMode(kind, place), location))
     }
 
     /// place_type: "'" place_path
     ///           | "'(" place_path (',' place_path)* ')'
+    ///           | "'()"
     fn parse_place_type(&mut self) -> Result<Type> {
         let start = self.current_token_location();
         self.expect(Token::Apostrophe, "a `'` to start a place")?;
 
-        let paths = if self.accept(Token::ParenthesisLeft) {
+        let paths = if self.accept(Token::UnitLiteral) {
+            Vec::new()
+        } else if self.accept(Token::ParenthesisLeft) {
             let paths = self.delimited_until(Token::Comma, Token::ParenthesisRight, Self::parse_place_path)?;
             self.expect(Token::ParenthesisRight, "a `)` to close the list of places")?;
             if paths.is_empty() {
@@ -1500,7 +1524,8 @@ impl<'tokens> Parser<'tokens> {
         }
 
         let mut environment = if self.accept(Token::BracketLeft) {
-            let typ = self.parse_type()?;
+            let par = matches!(self.current_token(), Token::Par);
+            let typ = if par { self.parse_moded_place()? } else { self.parse_type()? };
             self.expect(Token::BracketRight, "`]` to terminate the closure's `[` from the environment parameter")?;
             Some(Box::new(typ))
         } else {
@@ -1575,6 +1600,7 @@ impl<'tokens> Parser<'tokens> {
         match self.current_token() {
             Token::Fn | Token::Once => self.parse_function_type(),
             Token::Ref | Token::Mut | Token::Imm => self.parse_reference_type(),
+            Token::Par => self.parse_moded_place(),
             Token::Forall => self.parse_forall_type(),
             _ => self.parse_effect_union_type(),
         }
@@ -3445,6 +3471,10 @@ impl<'tokens> Parser<'tokens> {
         let name = self.parse_type_name_id()?;
         let generics = self.parse_generics(true);
         self.reject_mut_places(&generics);
+        // A marker trait has no members
+        if matches!(self.current_token(), Token::Newline | Token::EndOfInput) {
+            return Ok(cst::TraitOrEffectDefinition { name, generics, body: Vec::new() });
+        }
         let equal = self.expect(Token::Equal, "`=` to separate this trait's signature from its body");
         let mut body = self
             .try_parse_or_recover_to_newline(|this| {
@@ -3535,6 +3565,10 @@ impl<'tokens> Parser<'tokens> {
 
         let trait_path = self.parse_type_path_id()?;
         let trait_arguments = self.many0(Self::parse_type_arg);
+        // An impl of a marker trait has no members
+        if matches!(self.current_token(), Token::Newline | Token::EndOfInput) {
+            return Ok(cst::TraitImpl { name, parameters, trait_path, trait_arguments, body: Vec::new() });
+        }
         // Traits use an equals sign, so it is easily written in place of the with of an impl
         if let Err(error) = self.expect(Token::With, "`with` to separate this impl's signature from its body") {
             if *self.current_token() != Token::Equal {

@@ -57,7 +57,9 @@ pub mod get_type;
 mod implicits;
 mod inferred_implicits;
 pub mod kinds;
+mod markers;
 mod ownership;
+mod par;
 pub mod patterns;
 mod places;
 mod recursive_types;
@@ -128,6 +130,8 @@ pub fn type_check_impl(context: &TypeCheckSCC, compiler: &DbHandle) -> Arc<TypeC
         checker.resume_item(item_id, suspended.expect("each item is suspended between steps"));
         checker.resolve_foreign_dependents();
         checker.check_references(depth);
+        checker.check_par_captures();
+        checker.check_sent_resume_handles(item_id);
         checker.create_entry_point(item_id);
         checker.decide_environments();
         checker.settle_parked_implicits();
@@ -136,6 +140,7 @@ pub fn type_check_impl(context: &TypeCheckSCC, compiler: &DbHandle) -> Arc<TypeC
 
     checker.default_deferred_effects_to_pure();
     checker.check_handled_effects_are_performed();
+    checker.check_sent_resume_effects();
     checker.default_once_variables();
 
     // Whether a dictionary coercion widens any effects may depend on later items in the SCC
@@ -282,6 +287,10 @@ struct TypeChecker<'local, 'inner> {
     /// resolved on first use.
     copy_trait: Option<(TopLevelName, usize)>,
 
+    /// The Prelude's `Send` and `Sync` traits, resolved the same way
+    send_trait: Option<(TopLevelName, usize)>,
+    sync_trait: Option<(TopLevelName, usize)>,
+
     /// The Prelude's `Drop` trait and its number of generics, lazily resolved on first use.
     drop_trait: Option<(TopLevelName, usize)>,
 
@@ -307,6 +316,11 @@ struct TypeChecker<'local, 'inner> {
 
     /// How many implicit parameters each function of the SCC has been given beyond those written
     inferred_parameters: FxHashMap<TopLevelName, usize>,
+    /// Each `handle` in the SCC, which the type of its resume names by index
+    resume_handles: Vec<ResumeHandle>,
+
+    /// The environment of each resume found to be `Send` while its rows could still grow
+    sent_resumes: Vec<SentResume>,
 
     /// The effect row of each handle whose body or branches are being inferred. Its resume
     /// performs this row, which is only known once they are all inferred.
@@ -419,10 +433,11 @@ struct ItemState {
     /// The callee of each call which reported a type error, so its implicits may be wrong as a result
     calls_with_type_errors: FxHashSet<ExprId>,
 
-    /// Cache of whether each fully known type is `Copy` with the local implicits in scope. This is
-    /// only used when the types of those implicits are fully known as well. See
-    /// [TypeChecker::type_is_copy_in].
-    copy_memo: FxHashMap<(Vec<NameId>, Type), bool>,
+    /// Whether each fully known type implements each trait with these fully known implicits in scope
+    trait_memo: FxHashMap<(Vec<NameId>, TopLevelName, Type), bool>,
+
+    /// Each type being derived `Send` or `Sync` from its fields, outermost first
+    markers_in_progress: Vec<(markers::Marker, Type)>,
 
     /// How many times an implicit search tried a candidate from the current SCC. Since the types of
     /// these candidates may still be refined, a search that tried one can't have its result reused.
@@ -449,6 +464,13 @@ struct ItemState {
 
     /// Maps each wildcard a `match` binds to the last binding of each case binding it
     wildcard_bindings: FxHashMap<NameId, Vec<ExprId>>,
+    /// Maps each branch of a handle to the open end of each place its effect does not name
+    operation_places: FxHashMap<ExprId, Vec<Type>>,
+
+    /// Each expression coerced from a lambda to a `[par 'p]` function, along with that lambda
+    par_lambdas: Vec<(ExprId, ExprId)>,
+    /// Each expression coerced to a `[par 'p]` function, along with the function it was coerced from
+    par_coercions: Vec<(ExprId, ExprId)>,
 
     /// What each generic of the item is instantiated to at each use of the item within its own
     /// body. Only the places differ from the item's own generics, so the borrow checker reads
@@ -542,10 +564,14 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             string_type: None,
             std_origins: Default::default(),
             copy_trait: None,
+            send_trait: None,
+            sync_trait: None,
             drop_trait: None,
             pair_type: Default::default(),
             deferred_effect_defaults: FxHashSet::default(),
             handled_effects: Vec::new(),
+            resume_handles: Vec::new(),
+            sent_resumes: Vec::new(),
             once_variables: Vec::new(),
             undecided_environments: Default::default(),
             environment_binding_sites: Default::default(),
@@ -729,6 +755,9 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// Returns the origin of the possibly private Prelude definition `name`
     fn private_prelude_definition_origin(&mut self, name: &'static str) -> Origin {
         let module = SourceFileId::prelude();
+        if let Some(origin) = self.std_origins.get(&(module, name)) {
+            return *origin;
+        }
         let all = AllDefinitions(module).get(self.compiler);
         self.cached_std_origin(module, name, &all.definitions)
     }
@@ -1075,8 +1104,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         for (name, typ) in self.item_types.clone().iter() {
             self.current_item = Some(name.top_level_item);
             self.default_unshared_effects_to_pure(typ, typ);
-            let typ =
-                self.declared_types.get(name).cloned().unwrap_or_else(|| typ.generalize(&self.bindings, self.compiler));
+            // Another item knows nothing of the handles a resume it is given came from
+            let typ = self.declared_types.get(name).cloned().unwrap_or_else(|| {
+                let typ = typ.follow_all(&self.bindings);
+                let typ = if self.resume_handles.is_empty() { typ } else { forget_resume_handles(&typ) };
+                typ.generalize(&self.bindings, self.compiler)
+            });
             items.entry(name.top_level_item).or_default().insert(name.local_name_id, typ);
         }
 
@@ -1374,23 +1407,42 @@ fn prelude_type_name(compiler: &DbHandle, name: &str) -> TopLevelName {
     *exported_types.get(&Arc::new(name.to_string())).unwrap_or_else(|| panic!("{name} not found in Prelude"))
 }
 
-/// Rewrite `typ`, erasing every function environment to [`Type::NO_CLOSURE_ENV`].
-/// Used to compare two types while ignoring their closure environments.
-fn strip_environments(typ: &Type) -> Type {
-    match typ {
+/// A resume which was `Send` where it was asked, with the implicits in scope there
+#[derive(Clone)]
+struct SentResume {
+    handles: Type,
+    effects: Type,
+    item: TopLevelId,
+    location: Location,
+    in_scope: Vec<NameId>,
+}
+
+/// What running the rest of a `handle` uses from outside of it
+#[derive(Clone)]
+struct ResumeHandle {
+    item: TopLevelId,
+    /// The handled expression and each branch, along with the name each may refer to itself by
+    lambdas: Vec<(ExprId, Option<NameId>)>,
+    /// The type of each parameter and result of the operations handled
+    operation_types: Vec<Type>,
+}
+
+/// Rebuild `typ` from the inside out, passing each type within it through `rewrite`
+fn map_type(typ: &Type, rewrite: &impl Fn(Type) -> Type) -> Type {
+    let map = |typ: &Type| map_type(typ, rewrite);
+    rewrite(match typ {
         Type::Function(function) => Type::Function(Shared::new(FunctionType {
             once: function.once.clone(),
-            parameters: mapvec(&function.parameters, |param| param.with_type(strip_environments(&param.typ))),
-            environment: Type::NO_CLOSURE_ENV,
-            return_type: strip_environments(&function.return_type),
+            parameters: mapvec(&function.parameters, |param| param.with_type(map(&param.typ))),
+            environment: map(&function.environment),
+            return_type: map(&function.return_type),
             effects: function.effects.clone(),
         })),
-        Type::Application(constructor, args) => Type::Application(
-            Shared::new(strip_environments(constructor)),
-            Shared::new(mapvec(args.iter(), strip_environments)),
-        ),
-        Type::Tuple(elements) => Type::Tuple(Shared::new(mapvec(elements.iter(), strip_environments))),
-        Type::Forall(generics, body) => Type::Forall(generics.clone(), Shared::new(strip_environments(body))),
+        Type::Application(constructor, args) => {
+            Type::Application(Shared::new(map(constructor)), Shared::new(mapvec(args.iter(), map)))
+        },
+        Type::Tuple(elements) => Type::Tuple(Shared::new(mapvec(elements.iter(), map))),
+        Type::Forall(generics, body) => Type::Forall(generics.clone(), Shared::new(map(body))),
         Type::Primitive(_)
         | Type::Generic(_)
         | Type::Variable(_)
@@ -1400,7 +1452,32 @@ fn strip_environments(typ: &Type) -> Type {
         | Type::Place(..)
         | Type::Places(_)
         | Type::PlaceProjection(..) => typ.clone(),
-    }
+    })
+}
+
+/// Rewrite `typ`, emptying the handles each resume environment names
+fn forget_resume_handles(typ: &Type) -> Type {
+    map_type(typ, &|typ| match typ {
+        Type::Application(constructor, mut args)
+            if matches!(constructor.as_ref(), Type::Primitive(PrimitiveType::ResumeEnv)) && args.len() == 3 =>
+        {
+            Shared::make_mut(&mut args)[1] = Type::Places(None);
+            Type::Application(constructor, args)
+        },
+        other => other,
+    })
+}
+
+/// Rewrite `typ`, erasing every function environment to [`Type::NO_CLOSURE_ENV`].
+/// Used to compare two types while ignoring their closure environments.
+fn strip_environments(typ: &Type) -> Type {
+    map_type(typ, &|typ| match typ {
+        Type::Function(mut function) => {
+            Shared::make_mut(&mut function).environment = Type::NO_CLOSURE_ENV;
+            Type::Function(function)
+        },
+        other => other,
+    })
 }
 
 /// Describes what a [`TypeChecker::try_coercion`] call rewrote, if anything.
@@ -1490,8 +1567,10 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                     let kind = match self.follow_type(expected_ctor) {
                         Type::Primitive(PrimitiveType::Reference) => match self.uniform_mode(&expected_args[0]) {
                             // TODO: Remove distinction between Mut and Imm
-                            Some(PlaceMode::Mut) => actual_is_concrete.then_some(ReferenceKind::Mut),
-                            Some(PlaceMode::Imm) => Some(ReferenceKind::Imm),
+                            Some(PlaceMode::Mut | PlaceMode::ParMut) => {
+                                actual_is_concrete.then_some(ReferenceKind::Mut)
+                            },
+                            Some(PlaceMode::Imm | PlaceMode::ParImm) => Some(ReferenceKind::Imm),
                             None => Some(ReferenceKind::Ref),
                         },
                         _ => None,
@@ -1557,6 +1636,11 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 &once
             },
         };
+        if self.needs_par_coercion(actual, expected) {
+            let typ = self.coerce_to_par(expr, expected, cst_traversal::ExprPosition::Value);
+            self.unify(&typ, expected, kind, expr);
+            return typ;
+        }
         let result = if widen_row && self.try_function_row_coercion(actual, expected, expr, kind.clone()) {
             CoercionOutcome::FunctionEffects
         } else {
@@ -2066,7 +2150,15 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                     // recorded for the Mir builder.
                     self.subtype(a_constructor, b_constructor, Variance::Invariant, RowMode::Exact, new_bindings)?;
                     for (a_arg, b_arg) in a_args.iter().zip(b_args.iter()) {
-                        self.subtype(a_arg, b_arg, Variance::Invariant, RowMode::Exact, new_bindings)?;
+                        // An effect may be performed where it names fewer `par` places than are allowed
+                        let par = variance == Variance::Covariant
+                            && self.par_borrows_within(a_arg, b_arg, new_bindings)
+                            && self.is_handled_effect(a_constructor);
+                        if par {
+                            self.relate_places(a_arg, b_arg, RowMode::Coercible, variance, new_bindings)?;
+                        } else {
+                            self.subtype(a_arg, b_arg, Variance::Invariant, RowMode::Exact, new_bindings)?;
+                        }
                     }
                     Ok(())
                 }
@@ -2179,8 +2271,29 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     pub(super) fn collect_and_merge_effects(&self, effects: &Type, new_bindings: &mut TypeBindings) -> Vec<Type> {
         let mut effects = self.collect_effects(effects, new_bindings);
         Type::follow_effects(&mut effects, &self.bindings, new_bindings);
+        self.merge_mutations(&mut effects, new_bindings);
         Type::sort_effects(&mut effects);
         effects
+    }
+
+    /// Merge each `Mutate` of a row into one, since `Mutate 'a, Mutate 'b` is `Mutate '(a, b)`
+    fn merge_mutations(&self, effects: &mut Vec<Type>, new_bindings: &TypeBindings) {
+        if !effects.iter().any(|effect| self.is_mutate(effect)) {
+            return;
+        }
+        // A `Mutate` of no places, such as one of only `par imm` places, is no effect
+        let mut mutated = Vec::new();
+        effects.retain(|effect| {
+            let Some(places) = self.mutated_places(effect) else { return true };
+            let empty =
+                Type::canonicalize_places(std::slice::from_ref(&places), &self.bindings, new_bindings).is_empty();
+            mutated.extend((!empty).then_some(places));
+            !empty
+        });
+        if mutated.len() >= 2 {
+            effects.retain(|effect| !self.is_mutate(effect));
+            effects.push(self.mutate_of(Type::places(&mutated, &self.bindings, new_bindings)));
+        }
     }
 
     /// Flatten `effect` into a list of effects
@@ -2627,7 +2740,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             }
         } else {
             self.default_unshared_effects_to_pure(typ, typ);
-            self.unify(&main_effects, &io, TypeErrorKind::MainEffects, pattern);
+            // The borrow checker reports a `par` function which still borrows a variable of main
+            let borrows_local =
+                self.par_only_entries(&main_effects).into_iter().any(|entry| entry.concrete().is_some());
+            if !borrows_local {
+                self.unify(&main_effects, &io, TypeErrorKind::MainEffects, pattern);
+            }
         }
 
         if is_function && effects_allowed && is_top_level {

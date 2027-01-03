@@ -129,10 +129,7 @@ impl TypeChecker<'_, '_> {
 
     /// True if `name` holds a `Copy` reference, which a closure copies in rather than borrows
     pub(super) fn is_copied_reference(&mut self, name: NameId) -> bool {
-        let typ = self.name_types[&name].clone();
-        typ.reference_element(&self.bindings).is_some()
-            && !self.current_extended_context().is_mutable_name(name)
-            && self.type_is_copy(&typ, name.locate(self))
+        self.holds_reference(name) && self.type_is_copy(&self.name_types[&name].clone(), name.locate(self))
     }
 
     /// True if `name` holds a dictionary, which a closure copies in rather than borrows
@@ -171,7 +168,7 @@ impl TypeChecker<'_, '_> {
     /// captures everything by value. Other closures capture what their body may move and each
     /// reference it uses by value, a var by mutable reference, and everything else by read-only
     /// reference.
-    fn environment_type(
+    pub(super) fn environment_type(
         &mut self, id: ExprId, free_vars: &BTreeSet<NameId>, is_move: bool, moved: &BTreeSet<NameId>,
     ) -> Type {
         let captures = mapvec(free_vars, |name| {

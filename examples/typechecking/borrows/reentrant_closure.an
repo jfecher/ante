@@ -1,0 +1,100 @@
+// A handler may call a function again while an earlier call of it is suspended
+effect Yield =
+    yield: fn Unit -> Unit
+
+rerun (body: fn Unit => Unit can Yield, Mutate 'm, Print, Panic): Unit can Mutate 'm, Print, Panic =
+    handle body ()
+    | yield () ->
+        handle body ()
+        | yield () -> ()
+        resume ()
+
+each_number (f: fn I32 => Unit can e): Unit can e =
+    f 1
+    f 2
+
+held_across_yield () =
+    var numbers = Vec.of [0]
+    rerun do
+        clear numbers
+        push numbers 1
+        first = ref numbers.[0]
+        yield ()
+        println first
+
+through_a_variable () =
+    var numbers = Vec.of [0]
+    body = do
+        clear numbers
+        push numbers 1
+        first = ref numbers.[0]
+        yield ()
+        println first
+    rerun body
+
+passed_along () =
+    var numbers = Vec.of [0]
+    rerun do
+        clear numbers
+        push numbers 1
+        show_then_yield numbers.[0]
+
+show_then_yield (number: ref I32): Unit can Yield, Print =
+    yield ()
+    println number
+
+nothing_held () =
+    var numbers = Vec.of [0]
+    rerun do
+        yield ()
+        clear numbers
+        push numbers 1
+
+// each_number cannot handle Print, so it cannot call the closure while it is suspended
+not_handled () =
+    var numbers = Vec.of [0]
+    each_number fn number ->
+        push numbers number
+        first = ref numbers.[0]
+        println first
+        println first
+
+// Only this function can call next
+own_state () =
+    var numbers = Vec.of [0]
+    next = do
+        push numbers 1
+        first = ref numbers.[0]
+        println first
+        println first
+    next ()
+    next ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/borrows/reentrant_closure.an:23:17
+// 21 |         first = ref numbers.[0]
+//    |         // note: first may be invalidated if a handler calls this closure again while this call is suspended
+// 22 |         yield ()
+//    |         --------
+// 23 |         println first	// error: first may have been invalidated by an earlier mutation
+//    |                 ^^^^^
+// 
+// examples/typechecking/borrows/reentrant_closure.an:32:17
+// 30 |         first = ref numbers.[0]
+//    |         // note: first may be invalidated if a handler calls this closure again while this call is suspended
+// 31 |         yield ()
+//    |         --------
+// 32 |         println first	// error: first may have been invalidated by an earlier mutation
+//    |                 ^^^^^
+// 33 |     rerun body
+// 
+// examples/typechecking/borrows/reentrant_closure.an:40:9
+// 39 |         push numbers 1
+//    |         // error: 'numbers may be mutated if a handler calls this closure again while this call is suspended
+// 40 |         show_then_yield numbers.[0]
+//    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+// 
+// Found 3 errors and 0 warnings
+

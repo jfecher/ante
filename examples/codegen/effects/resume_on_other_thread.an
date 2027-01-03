@@ -1,6 +1,6 @@
 // A body suspended inside an inner handle can be resumed on a different thread
 
-import Std.Sync.Thread.spawn
+import Std.Sync.Thread.spawn, join
 
 effect Give =
     once give: fn I64 -> Unit
@@ -54,8 +54,8 @@ main () =
             Given.Done
         | give x -> Given.Gave x resume
     // `g` is suspended at `give 10`, inside the inner handle
-    t = spawn (do sum_given g 0)
-    println (join t)
+    task = spawn (move fn () -> sum_given g 0)
+    println (join task)
 
     g2 = handle
             outer_body ()

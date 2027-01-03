@@ -1,0 +1,50 @@
+effect Give =
+    give: fn (ref I32) -> Unit
+
+stash (): I32 =
+    var x = 1
+    var kept = ref x
+    handle
+        var y = 2
+        give y
+    | give r ->
+        kept := r
+        resume ()
+    kept.*
+
+effect Give2 'p =
+    give2: fn (ref 'p I32) -> Unit
+
+// Here the effect names the place, so y is the one to outlive the handle
+stash2 (): I32 =
+    var x = 1
+    var kept = ref x
+    handle
+        var y = 2
+        give2 y
+    | give2 r ->
+        kept := r
+        resume ()
+    kept.*
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/borrows/operation_argument_escape.an:11:17
+// 10 |     | give r ->
+//    |         // error: This reference to a temporary value outlives its scope
+//    |         // note: this value is only valid until the end of this scope
+// 11 |         kept := r
+//    | ----------------^
+// 12 |         resume ()
+// 
+// examples/typechecking/borrows/operation_argument_escape.an:24:15
+// 22 |     handle
+// 23 |         var y = 2	// note: y is only valid until the end of this scope
+//    |             -
+// 24 |         give2 y	// error: This reference to y outlives its scope
+//    |               ^
+// 25 |     | give2 r ->
+// 
+// Found 2 errors and 0 warnings
+

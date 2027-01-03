@@ -402,3 +402,9 @@ impl eq_hashmap {Eq k e} {Eq v e}: Eq (HashMap k v) e with
                     if entry1.value != entry2.value then
                         return false
         true
+
+#pub
+impl send_hashmap {Send k} {Send v} {Send h}: Send (HashMap k v h)
+
+#pub
+impl sync_hashmap {Sync k} {Sync v} {Sync h}: Sync (HashMap k v h)

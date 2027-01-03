@@ -779,3 +779,10 @@ impl cmp_seq {Cmp t}: Cmp (Seq t) with
             if a < b then return true
             if b < a then return false
         l.len < r.len
+
+// Clones share their elements, so a Seq is only as thread-safe as an Arc
+#pub
+impl send_seq {Send t} {Sync t}: Send (Seq t)
+
+#pub
+impl sync_seq {Send t} {Sync t}: Sync (Seq t)

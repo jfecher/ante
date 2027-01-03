@@ -1,0 +1,67 @@
+// A task started by `spawn` cannot race with the code which spawned it
+import Std.Sync.Thread.spawn, scoped, join
+import Std.Rc.module, impl
+
+main () =
+    count = 5
+    // Nothing waits for a task spawned here, so it cannot borrow `count`
+    spawn (do count + 1) |> join |> println
+
+shared_and_exclusive (): Usz can IO =
+    numbers = Vec.of [1, 2, 3]
+    var first = 0
+    var second = 0
+    scoped do
+        _ = spawn do first := len numbers
+        _ = spawn do second := len numbers
+    first + second
+
+mutated_by_two_tasks (): Unit can IO =
+    var count = 0
+    scoped do
+        _ = spawn do count := 1
+        _ = spawn do count := 2
+
+rc_crosses (): Unit can IO =
+    first = Rc.of 1
+    second = clone first
+    scoped do
+        _ = spawn do Rc.ref_count second
+
+// A task's result must be `Send` as well
+returns_rc (): Unit can IO =
+    scoped do
+        _ = spawn (do Rc.of 1) |> join
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/thread_safety.an:8:5
+//  7 |     // Nothing waits for a task spawned here, so it cannot borrow `count`
+//    |     // error: 'count is borrowed by a `par` function here, which may still run after it goes out of scope
+//  8 |     spawn (do count + 1) |> join |> println
+//    |     ^^^^^^^^^^^^^^^^^^^
+// 
+// examples/typechecking/thread_safety.an:23:19
+// 21 |     scoped do
+//    |         // note: a `par` function borrows it mutably here, and may run in parallel
+// 22 |         _ = spawn do count := 1
+//    |             -------------------
+//    |         // error: 'count cannot be used while a `par` function borrows it mutably
+// 23 |         _ = spawn do count := 2
+//    |                   ^^^^^^^^^^^^^
+// 
+// examples/typechecking/thread_safety.an:29:19
+// 28 |     scoped do
+//    |         // error: A `par` function may run on another thread, but this function captures ref 'second (Rc I32 (mut _)), which is not Send
+// 29 |         _ = spawn do Rc.ref_count second
+//    |                   ^^^^^^^^^^^^^^^^^^^^^^
+// 
+// examples/typechecking/thread_safety.an:34:13
+// 33 |     scoped do
+//    |         // error: No implicit found for type Send (Rc _ (mut _)) required by spawn
+// 34 |         _ = spawn (do Rc.of 1) |> join
+//    |             ^^^^^
+// 
+// Found 4 errors and 0 warnings
+

@@ -1,16 +1,16 @@
-import Std.Sync.Thread.spawn
+import Std.Sync.Thread.spawn, scoped
 import Std.Sync.Atomic.module, type
 
-// An unordered load after a join reads the last value stored
-worker (counter: ref Atomic U32): Unit =
-    for _i in 0..1000 do
-        _ = fetch_add counter 1
-
+// An unordered load after the task is joined reads the last value stored
 main () =
-    counter = ref Atomic.of 0
-    t = spawn (do worker counter)
-    join t
+    counter = Atomic.of 0
+    scoped fn () ->
+        _ = spawn (fn () -> worker counter)
     println (Atomic.load_unordered counter)
+
+worker (counter: ref Atomic U32): Unit =
+    for _ in 0..1000 do
+        _ = fetch_add counter 1
 
 // args: --delete-binary --no-color
 // expected stdout: 1000

@@ -1,28 +1,27 @@
-import Std.Sync.Thread.spawn
+import Std.Sync.Thread.spawn, scoped, join
 import Std.Sync.Arc.module, type, impl
 
-// Clone an Arc into a spawned thread. When the thread's clone is dropped the shared
-// value survives, so main's clone still reads it correctly after join.
+// A task may borrow from the thread which spawned it, or own a clone of an `Arc`.
+// The shared value survives the task dropping its clone.
+main () =
+    base = 100
+    original = Arc.of 99
+    cloned = clone original
+
+    sum, from_task = scoped fn () ->
+        borrowing = spawn (fn () -> base + 42)
+        owning = spawn (fn () -> reader cloned)
+        join borrowing, join owning
+
+    println sum
+    println from_task
+    println (reader original)
+
 reader (a: Arc I32): I32 =
     as_ref a
-
-main () =
-    // Spawn a thread with a capturing closure, then join
-    base = 100
-    t = spawn (do base + 42)
-    println (join t)
-
-    original = Arc.of 99
-    c = clone original
-    t = spawn (do reader c)
-    from_thread = join t
-    from_main = reader original
-    println from_thread
-    println from_main
 
 // args: --delete-binary --no-color
 // expected stdout:
 // 142
 // 99
 // 99
-

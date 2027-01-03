@@ -1347,6 +1347,9 @@ where
     /// point to.
     fn builtin_dictionary(&mut self, expr: ExprId, builtin: BuiltinDictionary) -> Value {
         let target = self.convert_type(&self.types.result.maps.expr_types[&expr], None);
+        if builtin == BuiltinDictionary::Marker {
+            return self.push(Prim::MakeTuple(vec![Value::Unit]), target);
+        }
         let method_type = self.tuple_field_type(&target, 0);
         let TypeKind::Function(method) = &method_type.kind() else {
             panic!("the only member of the builtin dictionary `{target}` is not a method")
@@ -1377,6 +1380,7 @@ where
                         let drop = this.push(Prim::DropOf(parameters[1]), drop_type);
                         this.push_call(Callee::Function(drop), params[1..].to_vec(), return_type)
                     },
+                    BuiltinDictionary::Marker => unreachable!("a marker dictionary has no members"),
                 };
                 this.terminate_block(Terminator::Return(result));
             });

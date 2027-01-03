@@ -834,3 +834,9 @@ impl drop_string: Drop String with
             // Checking for uniqueness first avoids an atomic read-modify-write
             if is_unique s or fetch_sub_acq_rel (trust_me do ptr_to_ref s.header).refcount 1 == 1 then
                 free s.header
+
+#pub
+impl send_string: Send String
+
+#pub
+impl sync_string: Sync String

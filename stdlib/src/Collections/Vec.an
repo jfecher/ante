@@ -470,3 +470,9 @@ impl cmp_vec {Cmp t}: Cmp (Vec t) with
             if a < b then return true
             if b < a then return false
         l.len < r.len
+
+#pub
+impl send_vec {Send t}: Send (Vec t)
+
+#pub
+impl sync_vec {Sync t}: Sync (Vec t)

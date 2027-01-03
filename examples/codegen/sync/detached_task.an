@@ -1,0 +1,13 @@
+import Std.Sync.Thread.spawn, join
+
+// Outside of `scoped` nothing waits for a task, so it must own whatever it uses
+main () =
+    name = "detached"
+    spawn (move fn () -> "hello from a ${name} task") |> join |> println
+
+    // A task need not be joined
+    _ = spawn do ()
+
+// args: --delete-binary --no-color
+// expected stdout:
+// hello from a detached task

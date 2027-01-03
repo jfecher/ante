@@ -372,7 +372,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             RowRelation::Within => Variance::Contravariant,
         };
         let head = |effect: &Type| RowKind::Effects.head(effect);
-        let ordered = |effect: &Type| !is_places_effect(effect);
+        let ordered = |effect: &Type| !self.is_mutate(effect);
         // `subtype_matching_effect` tries each comparison on a copy of the bindings, so a failed
         // comparison doesn't leave any bindings behind
         let same = |a_effect: &Type, b_effect: &Type| {
@@ -504,7 +504,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         // `Mutate` carries no evidence
         let mut slots = |row: &Type| {
             let mut entries = self.collect_and_merge_effects(row, new_bindings);
-            entries.retain(|entry| !is_places_effect(entry));
+            entries.retain(|entry| !self.is_mutate(entry));
             entries
         };
         let head = |entry: &Type| RowKind::Effects.head(entry);

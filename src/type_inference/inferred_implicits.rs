@@ -437,7 +437,7 @@ impl TypeChecker<'_, '_> {
 
         // Every search in the item sees the parameter from now on, so none of their results stand
         self.item.inferred_implicits.push(name);
-        self.item.copy_memo.clear();
+        self.item.trait_memo.clear();
         self.item.failed_implicit_searches.clear();
         name
     }

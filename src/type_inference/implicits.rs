@@ -699,6 +699,17 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         (index >= self.item.environments_decided).then(|| &self.item.pending_closures[index])
     }
 
+    /// Each lambda whose undecided environment is the given type, which branches may give several of
+    pub(super) fn pending_closures_of(&self, environment: &Type) -> Vec<&PendingClosure> {
+        let Type::Variable(id) = self.follow_type(environment) else { return Vec::new() };
+        if !self.item.pending_environments.contains_key(id) {
+            return Vec::new();
+        }
+        let undecided = &self.item.pending_closures[self.item.environments_decided..];
+        let shares = |closure: &&PendingClosure| matches!(self.follow_type(&closure.environment), Type::Variable(other) if other == id);
+        undecided.iter().filter(shares).collect()
+    }
+
     /// The given lambda, whether or not its environment is decided yet
     pub(super) fn pending_closure_mut(&mut self, lambda: ExprId) -> Option<&mut PendingClosure> {
         let index = *self.item.pending_closure_indices.get(&lambda)?;
@@ -1078,14 +1089,20 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     /// Resolve an implicit which was waiting on a closure's environment, now that it is decided
     fn resolve_dependent(&mut self, dependent: Dependent) {
         let implicit = dependent.implicit;
-        match self.try_resolve_implicit(implicit, &dependent.implicits_in_scope) {
+        // On success the destination's type is replaced by the candidate's
+        let target = self.expr_types[&implicit.destination].clone();
+        match self.find_implicit_value(implicit, &dependent.implicits_in_scope) {
             // As at a call, the impl found decides the rows it left open
-            Some(target) if !implicit.optional => {
+            Ok(()) if !implicit.optional => {
                 let location = self.current_extended_context().expr_location(implicit.source);
                 self.close_implicit_rows(&target, &[], location);
             },
-            Some(_) => (),
-            None => self.report_missing_implicit(dependent),
+            Ok(()) => (),
+            // The environment is known by now, so the error names it
+            Err(error) => {
+                let error = self.implicit_error_diagnostic(error, &implicit);
+                self.report_missing_implicit(Dependent::new(implicit, error, dependent.implicits_in_scope));
+            },
         }
     }
 
@@ -1348,7 +1365,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
         // No impl was written for this type, but it may not need one
         if candidates.is_empty()
-            && let Some(builtin) = self.fallback_impl(&target_type)
+            && let Some(builtin) = self.fallback_impl(&target_type, function, implicits_in_local_scope)
         {
             search.cacheable = false;
             return self.provide_builtin_dictionary(builtin, target_type, implicit, type_bindings);
@@ -1399,6 +1416,11 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
     /// The dictionary the compiler provides for `target`, if the head of its type decides it
     fn builtin_impl(&mut self, target: &Type, locator: ExprId, in_scope: &[NameId]) -> Option<BuiltinDictionary> {
+        if let Some((marker, subject)) = self.marker_subject(target) {
+            let location = locator.locate(self);
+            let decided = self.structural_marker(marker, &subject, &location, in_scope);
+            return decided.unwrap_or(false).then_some(BuiltinDictionary::Marker);
+        }
         let (is_copy, subject) = self.copy_or_drop_subject(target)?;
         if !is_copy {
             return Some(BuiltinDictionary::Drop);
@@ -1455,8 +1477,17 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         Ok(Vec::new())
     }
 
-    /// Returns `Copy t` if `t` is copied bit for bit, see [Self::is_trivially_copy]
-    fn fallback_impl(&mut self, target: &Type) -> Option<BuiltinDictionary> {
+    /// Returns `Copy t` if `t` is copied bit for bit, or a marker each field of `t` has
+    fn fallback_impl(&mut self, target: &Type, locator: ExprId, in_scope: &[NameId]) -> Option<BuiltinDictionary> {
+        if let Some((marker, subject)) = self.marker_subject(target) {
+            // An impl written for the type decides it, even where the impl does not hold
+            if matches!(self.coherent_impl_for(target), Some(Some(_))) {
+                return None;
+            }
+            let location = locator.locate(self);
+            let derived = self.derived_marker(marker, &subject, &location, in_scope);
+            return derived.unwrap_or(false).then_some(BuiltinDictionary::Marker);
+        }
         let copy = self.copy_trait().0;
         let subject = self.trait_subject(target, copy)?;
         self.is_trivially_copy(&subject).then_some(BuiltinDictionary::Copy)
@@ -1685,9 +1716,16 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
     // error: No implicit found for parameter N of type T
     fn no_implicit_found_error(&self, implicit_type: &Type, parameter_index: usize, function: ExprId) -> Diagnostic {
-        let type_string = self.type_to_string(implicit_type);
         let function_name = self.try_get_name(function);
         let location = function.locate(self);
+        // Only the compiler calls this function, to coerce a function to a `par` function
+        if self.is_par_borrow(function)
+            && let Type::Application(_, arguments) = self.follow_type(implicit_type)
+        {
+            let captures = self.type_to_string(&arguments[0]);
+            return Diagnostic::ParFunctionNotSend { captures, location };
+        }
+        let type_string = self.type_to_string(implicit_type);
         Diagnostic::NoImplicitFound { type_string, function_name, parameter_index, location, suggestions: Vec::new() }
     }
 
@@ -1740,6 +1778,10 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
         // Any impl of the trait would match an unknown type, so a suggestion would be arbitrary
         if self.type_args_all_unbound(target_type) {
+            return Vec::new();
+        }
+        // The impl of a coherent trait is found whether or not it is imported
+        if self.coherent_impl_for(target_type).is_some() {
             return Vec::new();
         }
 

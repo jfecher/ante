@@ -1,0 +1,51 @@
+use (_x: ref t): Unit = ()
+
+clear_then_call (f: once fn Unit [env] -> Unit) (v: mut 'v (Vec I32)): Unit can Mutate 'v =
+    clear v
+    f ()
+
+clear_then_return (x: t) (v: mut 'v (Vec I32)): t can Mutate 'v =
+    clear v
+    x
+
+closure_holds_reference (): Unit can Panic, Fail =
+    var v = Vec.of [1, 2, 3]
+    first = get v 0
+    clear_then_call (do use first) v
+
+value_holds_reference (): Unit can Panic, Fail =
+    var v = Vec.of [1, 2, 3]
+    first = get v 0
+    second = clear_then_return first v
+    use second
+
+// The closure reads v afresh when it is called
+closure_reads_afresh (): Unit can Panic, Fail =
+    var v = Vec.of [1, 2, 3]
+    clear_then_call (do use (get v 0)) v
+
+other_place (): Unit can Panic, Fail =
+    var v = Vec.of [1, 2, 3]
+    var other = Vec.of [4]
+    first = get other 0
+    second = clear_then_return first v
+    use second
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/borrows/type_argument_invalidation.an:14:5
+// 13 |     first = get v 0
+//    |     // error: a reference held by env cannot alias a place it mutates in this use of clear_then_call, but 'v was used for both
+// 14 |     clear_then_call (do use first) v
+//    |     ^^^^^^^^^^^^^^^
+// 
+// examples/typechecking/borrows/type_argument_invalidation.an:19:14
+// 18 |     first = get v 0
+//    |     // error: a reference held by t cannot alias a place it mutates in this use of clear_then_return, but 'v was used for both
+// 19 |     second = clear_then_return first v
+//    |              ^^^^^^^^^^^^^^^^^
+// 20 |     use second
+// 
+// Found 2 errors and 0 warnings
+

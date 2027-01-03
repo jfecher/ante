@@ -1,0 +1,119 @@
+import Std.Rc.type, ref_count
+
+effect Yield =
+    once yield: fn Unit -> Unit
+
+effect Pass a =
+    once pass: fn a -> Unit
+
+type Suspended env (e: effect) =
+    | Done
+    | More (once fn Unit [env] -> Suspended env e can e)
+
+send {Send t} (_x: ref t): Unit = ()
+
+sendable (numbers: Vec I32): Unit =
+    suspended = move handle
+            yield ()
+            _ = len numbers
+            Done
+        | yield () -> More resume
+    send suspended
+
+// Printing after resuming would use the handler of the thread the resume came from
+performs_an_effect (): Unit can Print =
+    suspended = handle
+            yield ()
+            println "resumed"
+            Done
+        | yield () -> More resume
+    send suspended
+
+used_by_handled_expression (count: Rc I32 'p): Unit =
+    suspended = move handle
+            yield ()
+            _ = count
+            Done
+        | yield () -> More resume
+    send suspended
+
+used_by_branch (count: Rc I32 'p): Unit =
+    suspended = move handle
+            yield ()
+            Done
+        | yield () ->
+            _ = ref_count count
+            More resume
+    send suspended
+
+passed_by_operation (count: Rc I32 'p): Unit =
+    suspended = move handle
+            pass count
+            Done
+        | pass _ -> More resume
+    send suspended
+
+// A handle's effects are only known once all of it is checked
+effect_after_sending (): Unit can Print =
+    handle yield ()
+    | yield () ->
+        send resume
+        println "sent"
+        resume ()
+
+// A variable may come to hold the resume of a handle written after it is sent
+assigned_after_sending (count: Rc I32 'p): Unit =
+    var suspended = handle
+            yield ()
+            Done
+        | yield () -> More resume
+    send suspended
+    suspended := move handle
+            yield ()
+            _ = ref_count count
+            Done
+        | yield () -> More resume
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/resume_send.an:30:5
+// 29 |         | yield () -> More resume
+//    |     // error: No implicit found for type Send (Suspended ResumeEnv Print) required by send
+// 30 |     send suspended
+//    |     ^^^^
+// 
+// examples/typechecking/resume_send.an:38:5
+// 37 |         | yield () -> More resume
+//    |     // error: No implicit found for type Send (Suspended ResumeEnv _) required by send
+// 38 |     send suspended
+//    |     ^^^^
+// 
+// examples/typechecking/resume_send.an:47:5
+// 46 |             More resume
+//    |     // error: No implicit found for type Send (Suspended ResumeEnv _) required by send
+// 47 |     send suspended
+//    |     ^^^^
+// 
+// examples/typechecking/resume_send.an:54:5
+// 53 |         | pass _ -> More resume
+//    |     // error: No implicit found for type Send (Suspended ResumeEnv _) required by send
+// 54 |     send suspended
+//    |     ^^^^
+// 
+// examples/typechecking/resume_send.an:60:9
+// 59 |     | yield () ->
+//    |         // error: A `resume` needs to be Send here, but it performs Print which the thread it came from handles
+// 60 |         send resume
+//    |         ^^^^
+// 61 |         println "sent"
+// 
+// examples/typechecking/resume_send.an:70:5
+// 69 |         | yield () -> More resume
+//    |     // error: A `resume` needs to be Send here, but its handle uses a value which is not Send
+// 70 |     send suspended
+//    |     ^^^^
+// 71 |     suspended := move handle
+// 
+// Found 6 errors and 0 warnings
+

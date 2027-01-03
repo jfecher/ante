@@ -320,6 +320,9 @@ pub enum TypeKind {
     /// A place with a mutability modifier, e.g. the `mut 'a` in `Slice (mut 'a) t`
     PlaceMode(ReferenceKind, Box<Type>),
 
+    /// A place like the `par mut 'a` in `Spawn (par mut 'a)`, or the environment of `fn a [par 'p] -> b`
+    Par(Box<Type>),
+
     /// An explicit `forall (n: U32) t. T` polytype
     Forall(Generics, Box<Type>),
 

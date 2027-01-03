@@ -717,25 +717,33 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 None => self.type_is_copy_in(&function.environment, location, in_scope),
             },
             _ => {
-                // Cache the result since we ask about the same types repeatedly
-                let subject = typ.follow_all(&self.bindings);
-                let reusable = !subject.contains_unbound_variable(&self.bindings)
-                    && in_scope.iter().all(|name| !self.name_types[name].contains_unbound_variable(&self.bindings));
-                let key = reusable.then(|| (in_scope.to_vec(), subject));
-                if let Some(found) = key.as_ref().and_then(|key| self.item.copy_memo.get(key)) {
-                    return *found;
-                }
-                let scc_candidates_tried = self.item.scc_candidates_tried;
-                let copy = self.copy_type(typ.clone());
-                let found = self.implicit_exists_now(copy, location, in_scope);
-                if let Some(key) = key
-                    && self.item.scc_candidates_tried == scc_candidates_tried
-                {
-                    self.item.copy_memo.insert(key, found);
-                }
-                found
+                let copy = self.copy_trait();
+                self.trait_holds_memoized(copy, typ, location, in_scope, true)
             },
         }
+    }
+
+    /// True if an impl of `trait_` for `typ` is found using `in_scope`, cached if `cacheable`
+    pub(super) fn trait_holds_memoized(
+        &mut self, trait_: (TopLevelName, usize), typ: &Type, location: Location, in_scope: &[NameId], cacheable: bool,
+    ) -> bool {
+        let subject = typ.follow_all(&self.bindings);
+        let reusable = cacheable
+            && !subject.contains_unbound_variable(&self.bindings)
+            && in_scope.iter().all(|name| !self.name_types[name].contains_unbound_variable(&self.bindings));
+        let key = reusable.then(|| (in_scope.to_vec(), trait_.0, subject));
+        if let Some(found) = key.as_ref().and_then(|key| self.item.trait_memo.get(key)) {
+            return *found;
+        }
+        let scc_candidates_tried = self.item.scc_candidates_tried;
+        let goal = self.trait_type(trait_, typ.clone());
+        let found = self.implicit_exists_now(goal, location, in_scope);
+        if let Some(key) = key
+            && self.item.scc_candidates_tried == scc_candidates_tried
+        {
+            self.item.trait_memo.insert(key, found);
+        }
+        found
     }
 
     /// Each of an impl's `parameters`, of the given types, which isn't trivially `Copy`

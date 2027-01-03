@@ -1,0 +1,70 @@
+// A function coerced to a `[par 'p]` function stays in its frame and runs wherever the handler calls it
+main () =
+    var total = 0
+    limit = 10
+
+    run_tasks do
+        fork do println "limit is ${limit}"
+        fork do total := total + limit
+        println "both tasks ran"
+    println total
+
+    // A task which is never run still drops what it owns
+    skip_tasks do
+        guard = Guard "skipped"
+        fork (move fn () -> println guard.name)
+        println "after skipped task"
+
+    run_tasks do
+        guard = Guard "ran"
+        fork (move fn () -> println guard.name)
+        println "after task"
+
+    Vec.of [1, 2, 3] |> sum_in_task |> println
+
+    var first = 1
+    var second = 2
+    handle
+        fork do first := first + limit
+        fork do second := second + limit
+    | fork task -> resume (task ())
+    println (first + second)
+
+effect Fork 'p =
+    fork: fn (once fn Unit [par 'p] -> Unit can Print, Mutate 'p) -> Unit can Mutate 'p
+
+run_tasks (body: once fn Unit => a can Fork 'p, Print, Mutate 'm): a can Print, Mutate 'm, Mutate 'p =
+    handle body ()
+    | fork task -> resume (task ())
+
+skip_tasks (body: once fn Unit => a can Fork 'p, Print, Mutate 'm): a can Print, Mutate 'm =
+    handle body ()
+    | fork _ -> resume ()
+
+type Guard = name: String
+
+impl drop_guard: Drop Guard with
+    drop guard = dbg "dropped ${guard.name}"
+
+sum_in_task (numbers: Vec I32): I32 can Print =
+    var sum = 0
+    run_tasks do
+        fork do
+            for number in numbers do
+                sum := sum + number
+    sum
+
+// args: --delete-binary --no-color
+// expected stdout:
+// limit is 10
+// both tasks ran
+// 10
+// after skipped task
+// ran
+// after task
+// 6
+// 23
+
+// expected stderr:
+// dropped skipped
+// dropped ran

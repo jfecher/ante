@@ -6,12 +6,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     diagnostics::Diagnostic,
-    incremental::{DbHandle, GetItem, GetItemRaw, RawItem},
+    incremental::{DbHandle, GetItem, GetItemRaw, GetType, RawItem},
     iterator_extensions::mapvec,
     name_resolution::Origin,
     parser::{
         cst::{self, Expr, PlaceSegment, ReferenceKind, Segments, TopLevelItemKind, TypeDefinitionBody},
-        ids::{ExprId, NameId, NameStore},
+        ids::{ExprId, NameId, NameStore, TopLevelName},
     },
     shared_arc::Shared,
     type_inference::{
@@ -41,11 +41,18 @@ impl ScopeDepth {
     }
 }
 
+/// The depth of each place which stands for a `handle` rather than for a value
+pub(super) const RESUME_HANDLE_DEPTH: ScopeDepth = ScopeDepth(u32::MAX);
+
 /// An explicit mutability modifier on a place, as in `mut 'p` or `imm 'p`
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum PlaceMode {
     Mut,
     Imm,
+    /// Borrowed by a function which may run in parallel and mutate it
+    ParMut,
+    /// Borrowed by a function which may run in parallel and only read it
+    ParImm,
 }
 
 impl PlaceMode {
@@ -60,8 +67,21 @@ impl PlaceMode {
 
     fn mutability(self) -> Mutability {
         match self {
-            PlaceMode::Mut => Mutability::Mutable,
-            PlaceMode::Imm => Mutability::ReadOnly,
+            PlaceMode::Mut | PlaceMode::ParMut => Mutability::Mutable,
+            PlaceMode::Imm | PlaceMode::ParImm => Mutability::ReadOnly,
+        }
+    }
+
+    /// True for `par mut` and `par imm`
+    pub fn is_par(self) -> bool {
+        matches!(self, PlaceMode::ParMut | PlaceMode::ParImm)
+    }
+
+    /// The mode a `par` applies over a place with the given mode
+    pub fn par(mode: Option<PlaceMode>) -> PlaceMode {
+        match mode {
+            Some(PlaceMode::Mut | PlaceMode::ParMut) => PlaceMode::ParMut,
+            _ => PlaceMode::ParImm,
         }
     }
 }
@@ -71,6 +91,8 @@ impl std::fmt::Display for PlaceMode {
         match self {
             PlaceMode::Mut => write!(f, "mut"),
             PlaceMode::Imm => write!(f, "imm"),
+            PlaceMode::ParMut => write!(f, "par mut"),
+            PlaceMode::ParImm => write!(f, "par imm"),
         }
     }
 }
@@ -176,6 +198,13 @@ pub(super) fn same_place(a: &Type, b: &Type) -> bool {
 
 /// Join two entries for the same place into one usable however either is
 pub(super) fn join_entries(a: Type, b: Type) -> Type {
+    // A `par` place stays `par`, and `par mut` if either entry is
+    let par = |entry: &Type| entry_mode(entry).filter(|mode| mode.is_par());
+    match (par(&a), par(&b)) {
+        (Some(_), None) | (Some(PlaceMode::ParMut), Some(_)) => return a,
+        (None, Some(_)) | (Some(_), Some(_)) => return b,
+        (None, None) => (),
+    }
     let (a_mutability, b_mutability) = (entry_mutability(&a), entry_mutability(&b));
     if a_mutability == b_mutability {
         // Prefer the entry without a modifier for printing
@@ -311,6 +340,23 @@ impl PlaceEntry {
         match self.root {
             EntryRoot::Concrete(root) => Some(Place { root, segments: self.segments }),
             _ => None,
+        }
+    }
+
+    /// This entry as it is written in a places row, with the given mode
+    pub fn with_mode(&self, mode: Option<PlaceMode>) -> Type {
+        let segments = self.segments.clone();
+        let projection = |base: Type| match (segments.is_empty(), mode) {
+            (true, None) => base,
+            _ => Type::PlaceProjection(Shared::new(base), Shared::new(segments.clone()), mode),
+        };
+        match self.root {
+            EntryRoot::Concrete(root) => {
+                let access = mode.map_or(PlaceAccess::Plain { mutable: true }, PlaceAccess::Mode);
+                Type::Place(Place { root, segments: segments.clone() }, access)
+            },
+            EntryRoot::Generic(generic) => projection(Type::Generic(generic)),
+            EntryRoot::Unbound(id) => projection(Type::Variable(id)),
         }
     }
 }
@@ -535,10 +581,14 @@ where
 
     /// Print a place argument outside a reference, as ` (mut 'p)` if every entry is mutable
     pub(super) fn fmt_moded_place_arg(&mut self, places: &Type, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        if self.in_effect {
-            return self.fmt_place_arg(places, false, true, f);
+        let mode = self.uniform_place_mode(places);
+        if self.in_effect && !mode.is_some_and(PlaceMode::is_par) {
+            // Only `par` modes matter to an effect
+            let entries = Type::canonicalize_places(std::slice::from_ref(places), self.bindings, &Default::default());
+            let par = entries.iter().any(|entry| entry_mode(entry).is_some_and(PlaceMode::is_par));
+            return self.fmt_place_arg(places, false, !par, f);
         }
-        match self.uniform_place_mode(places) {
+        match mode {
             Some(mode) => {
                 write!(f, " ({mode}")?;
                 self.fmt_place_arg(places, false, true, f)?;
@@ -546,6 +596,14 @@ where
             },
             None => self.fmt_place_arg(places, false, false, f),
         }
+    }
+
+    /// Print the places of a `Mutate`, which are those not `par imm`
+    pub(super) fn fmt_mutated_places(&mut self, places: &Type, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let none = TypeBindings::default();
+        let mut entries = Type::canonicalize_places(std::slice::from_ref(places), self.bindings, &none);
+        entries.retain(|entry| entry_mode(entry) != Some(PlaceMode::ParImm));
+        self.fmt_place_arg(&Type::places(&entries, self.bindings, &none), false, true, f)
     }
 
     pub(super) fn fmt_place_entries(
@@ -608,10 +666,18 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let mut compatible = true;
         let m = Self::match_row_entries(a_list, b_list, |a_place, b_place| {
             let same = same_place(a_place, b_place);
-            if same {
-                compatible &= entry_mutability(a_place).subtype(entry_mutability(b_place), mutability);
+            match (entry_mode(a_place), entry_mode(b_place)) {
+                // A `par imm` place fits where it is `par mut`, but not the reverse
+                (Some(a), Some(b)) if a.is_par() && b.is_par() && mutability == RowMode::Coercible => {
+                    same && (a == b || b == PlaceMode::ParMut)
+                },
+                _ => {
+                    if same {
+                        compatible &= entry_mutability(a_place).subtype(entry_mutability(b_place), mutability);
+                    }
+                    same
+                },
             }
-            same
         });
         if compatible { Ok(Some(m)) } else { Err(()) }
     }
@@ -781,18 +847,114 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         // Whether a mutated place is mutable was checked already
         let none = TypeBindings::default();
         let entries = mapvec(Type::canonicalize_places(&[places], &self.bindings, &none), without_mode);
-        let places = Type::places(&entries, &self.bindings, &none);
+        self.mutate_of(Type::places(&entries, &self.bindings, &none))
+    }
+
+    /// `Mutate places`, keeping the modes of `places`
+    pub(super) fn mutate_of(&self, places: Type) -> Type {
         let mutate = Type::UserDefined(Origin::TopLevelDefinition(self.mutate_name));
         Type::Application(Shared::new(mutate), Shared::new(vec![places]))
     }
 
-    /// If `effect` is `Mutate 'p`, return `'p`
-    pub(super) fn mutated_places(&self, effect: &Type) -> Option<Type> {
+    /// If `effect` is `Mutate 'p`, return `'p` as it is written
+    fn mutate_argument<'t>(&'t self, effect: &'t Type) -> Option<&'t Type> {
         let Type::Application(constructor, args) = effect.follow(&self.bindings) else { return None };
         match constructor.follow(&self.bindings) {
-            Type::UserDefined(Origin::TopLevelDefinition(name)) if *name == self.mutate_name => args.first().cloned(),
+            Type::UserDefined(Origin::TopLevelDefinition(name)) if *name == self.mutate_name => args.first(),
             _ => None,
         }
+    }
+
+    /// True if `effect` is a `Mutate` effect
+    pub(super) fn is_mutate(&self, effect: &Type) -> bool {
+        self.mutate_argument(effect).is_some()
+    }
+
+    /// If `effect` is `Mutate 'p`, return `'p`
+    pub(super) fn mutated_places(&self, effect: &Type) -> Option<Type> {
+        self.mutate_argument(effect).map(|places| self.without_par_imm(places))
+    }
+
+    /// The places row without its `par imm` entries, which can't be mutated through
+    fn without_par_imm(&self, places: &Type) -> Type {
+        let none = TypeBindings::default();
+        if !self.mentions_mode(places, |mode| mode == PlaceMode::ParImm, &none) {
+            return places.clone();
+        }
+        let mut entries = Type::canonicalize_places(std::slice::from_ref(places), &self.bindings, &none);
+        entries.retain(|entry| entry_mode(entry) != Some(PlaceMode::ParImm));
+        Type::places(&entries, &self.bindings, &none)
+    }
+
+    /// True if `is_mode` holds for the mode of an entry of the places row
+    fn mentions_mode(
+        &self, places: &Type, is_mode: impl Fn(PlaceMode) -> bool + Copy, new_bindings: &TypeBindings,
+    ) -> bool {
+        match places.follow_two(&self.bindings, new_bindings) {
+            Type::Place(_, PlaceAccess::Mode(found)) | Type::PlaceProjection(_, _, Some(found)) => is_mode(found),
+            Type::Places(Some(entries)) => entries.iter().any(|entry| self.mentions_mode(entry, is_mode, new_bindings)),
+            _ => false,
+        }
+    }
+
+    /// Each entry of a places row along with its mode
+    pub(super) fn moded_entries(&self, places: &Type) -> Vec<(PlaceEntry, Option<PlaceMode>)> {
+        let none = TypeBindings::default();
+        let entries = Type::canonicalize_places(std::slice::from_ref(places), &self.bindings, &none);
+        entries.iter().filter_map(|entry| Some((PlaceEntry::new(entry)?, entry_mode(entry)))).collect()
+    }
+
+    /// True if an effect's place argument `a` may be used as `b` by naming only some of `b`'s `par` places
+    pub(super) fn par_borrows_within(&self, a: &Type, b: &Type, new_bindings: &TypeBindings) -> bool {
+        let a = a.follow_two(&self.bindings, new_bindings);
+        let b = b.follow_two(&self.bindings, new_bindings);
+        if !a.is_place_row() && !b.is_place_row() {
+            return false;
+        }
+        let empty = matches!(&a, Type::Places(entries) if entries.as_ref().is_none_or(|entries| entries.is_empty()));
+        empty
+            || self.mentions_mode(&a, PlaceMode::is_par, new_bindings)
+            || self.mentions_mode(&b, PlaceMode::is_par, new_bindings)
+    }
+
+    /// True if `constructor` is an effect other than `Mutate`
+    pub(super) fn is_handled_effect(&self, constructor: &Type) -> bool {
+        let Some((name, _)) = constructor.definition_head(&self.bindings) else { return false };
+        let (item, _) = GetItem(name.top_level_item).get(self.compiler);
+        name != self.mutate_name && item.type_definition().is_some_and(|definition| definition.kind.is_effect())
+    }
+
+    /// The type of each operation of the effect, or `None` if the effect is not known yet
+    fn effect_operations(&self, effect: &Type) -> Option<Vec<Type>> {
+        let constructor = match effect.follow(&self.bindings) {
+            Type::Application(constructor, _) => constructor.follow(&self.bindings),
+            other => other,
+        };
+        let name = match constructor {
+            Type::UserDefined(Origin::TopLevelDefinition(name)) => *name,
+            Type::Variable(_) | Type::Generic(_) => return None,
+            _ => return Some(Vec::new()),
+        };
+        let (item, _) = GetItem(name.top_level_item).get(self.compiler);
+        let Some(cst::TypeDefinitionBody::Struct(operations)) =
+            item.type_definition().map(|definition| &definition.body)
+        else {
+            return Some(Vec::new());
+        };
+        Some(mapvec(operations, |(operation, _)| {
+            GetType(TopLevelName::new(name.top_level_item, *operation)).get(self.compiler)
+        }))
+    }
+
+    /// True if a handler of the effect may resume the code performing it
+    pub(super) fn effect_may_resume(&self, effect: &Type) -> bool {
+        let returns = |operation: &Type| !matches!(operation.ignore_forall(), Type::Function(function) if matches!(function.return_type, Type::Primitive(PrimitiveType::Never)));
+        self.effect_operations(effect).is_none_or(|operations| operations.iter().any(returns))
+    }
+
+    /// True if the effect is known to have no operations, so performing it uses no handler
+    pub(super) fn effect_has_no_operations(&self, effect: &Type) -> bool {
+        self.effect_operations(effect).is_some_and(|operations| operations.is_empty())
     }
 
     /// Every place mutated by a `Mutate` effect in the effect row `effects`
@@ -800,6 +962,14 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         let effects = self.collect_effects(effects, &TypeBindings::default());
         let mutated = effects.iter().filter_map(|effect| self.mutated_places(effect));
         mutated.flat_map(|places| self.place_entries(&places)).collect()
+    }
+
+    /// Every `par mut` place mutated by a `Mutate` effect in the effect row `effects`
+    pub(super) fn par_mutated_entries(&self, effects: &Type) -> Vec<PlaceEntry> {
+        let effects = self.collect_effects(effects, &TypeBindings::default());
+        let mutated = effects.iter().filter_map(|effect| self.mutated_places(effect));
+        let entries = mutated.flat_map(|places| self.moded_entries(&places));
+        entries.filter(|(_, mode)| *mode == Some(PlaceMode::ParMut)).map(|(entry, _)| entry).collect()
     }
 
     /// Split `effects` into the row that applies now and the entries only this function's boundary can decide
@@ -956,6 +1126,19 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         }
     }
 
+    /// [Self::collect_pending_capture_places] for the rows of those places
+    fn collect_pending_capture_rows(&self, closure: &PendingClosure, out: &mut Vec<Type>) {
+        for name in self.lambda_free_vars(closure.lambda, closure.self_name).free_vars {
+            let owned = closure.is_move || closure.owned.as_ref().is_some_and(|owned| owned.contains(&name));
+            if !owned {
+                out.push(PlaceEntry::from(self.binding_place(name)).with_mode(None));
+            }
+            if let Some(typ) = self.name_types.get(&name) {
+                self.collect_place_rows(typ, out);
+            }
+        }
+    }
+
     /// Recursively collect every places row entry reachable from `typ`
     pub(super) fn collect_place_entries(&self, typ: &Type, out: &mut Vec<PlaceEntry>) {
         match typ.follow(&self.bindings) {
@@ -965,6 +1148,10 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             {
                 out.extend(self.place_entries(&args[0]));
                 self.collect_place_entries(&args[1], out);
+            },
+            // A resume refers to what it captures through its places alone
+            Type::Application(constructor, args) if constructor.is_resume_env(&self.bindings) => {
+                args.first().into_iter().for_each(|places| self.collect_place_entries(places, out));
             },
             Type::Application(constructor, args) => {
                 self.collect_place_entries(constructor, out);
@@ -991,9 +1178,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             },
             // A function holds its environment's places plus whatever its result may refer to
             Type::Function(function) => {
-                match self.pending_closure_of(&function.environment) {
-                    Some(closure) => self.collect_pending_capture_places(closure, out),
-                    None => self.collect_place_entries(&function.environment, out),
+                let closures = self.pending_closures_of(&function.environment);
+                if closures.is_empty() {
+                    self.collect_place_entries(&function.environment, out);
+                }
+                for closure in closures {
+                    self.collect_pending_capture_places(closure, out);
                 }
                 self.collect_place_entries(&function.effects, out);
 
@@ -1008,6 +1198,79 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             },
             Type::Primitive(_) | Type::Generic(_) | Type::Variable(_) | Type::UserDefined(_) | Type::U32(_) => (),
         }
+    }
+
+    /// Collect every places row reachable from `typ`, as [Self::collect_place_entries] does for their entries
+    pub(super) fn collect_place_rows(&self, typ: &Type, out: &mut Vec<Type>) {
+        match typ.follow(&self.bindings) {
+            Type::Application(constructor, args) if constructor.is_resume_env(&self.bindings) => {
+                args.first().into_iter().for_each(|places| self.collect_place_rows(places, out));
+            },
+            Type::Application(constructor, args) => {
+                self.collect_place_rows(constructor, out);
+                let lone = self.lone_place_arguments(constructor, args);
+                for (index, arg) in args.iter().enumerate() {
+                    if lone.contains(&index) {
+                        out.push(arg.clone());
+                    } else {
+                        self.collect_place_rows(arg, out);
+                    }
+                }
+            },
+            Type::Tuple(elements) => {
+                for element in elements.iter() {
+                    self.collect_place_rows(element, out);
+                }
+            },
+            Type::Places(_) | Type::Place(..) | Type::PlaceProjection(..) => out.push(typ.clone()),
+            Type::Forall(_, typ) => self.collect_place_rows(typ, out),
+            Type::Effects(effects) => {
+                for effect in effects.iter().flat_map(|effects| effects.iter()) {
+                    if self.mutated_places(effect).is_none() {
+                        self.collect_place_rows(effect, out);
+                    }
+                }
+            },
+            Type::Function(function) => {
+                let closures = self.pending_closures_of(&function.environment);
+                if closures.is_empty() {
+                    self.collect_place_rows(&function.environment, out);
+                }
+                for closure in closures {
+                    self.collect_pending_capture_rows(closure, out);
+                }
+                self.collect_place_rows(&function.effects, out);
+                self.collect_place_rows(&function.return_type, out);
+            },
+            Type::Primitive(_) | Type::Generic(_) | Type::Variable(_) | Type::UserDefined(_) | Type::U32(_) => (),
+        }
+    }
+
+    /// The index of each argument of `constructor` which is a lone generic or variable standing for a place
+    fn lone_place_arguments(&self, constructor: &Type, args: &[Type]) -> Vec<usize> {
+        let is_lone = |arg: &Type| matches!(arg.follow(&self.bindings), Type::Generic(_) | Type::Variable(_));
+        if !args.iter().any(is_lone) {
+            return Vec::new();
+        }
+        let Some(Kind::TypeConstructorComplex { params, .. }) =
+            constructor.follow(&self.bindings).constructor_kind(self.compiler)
+        else {
+            return Vec::new();
+        };
+        let is_place = |index: &usize| params.get(*index) == Some(&Kind::Place) && is_lone(&args[*index]);
+        (0..args.len()).filter(is_place).collect()
+    }
+
+    /// Each place `typ` refers to only as a `par` place
+    pub(super) fn par_only_entries(&self, typ: &Type) -> Vec<PlaceEntry> {
+        let none = TypeBindings::default();
+        let mut rows = Vec::new();
+        self.collect_place_rows(typ, &mut rows);
+        let entries = Type::canonicalize_places(&rows, &self.bindings, &none);
+        let is_par = |entry: &&Type| entry_mode(entry).is_some_and(PlaceMode::is_par);
+        let plain: Vec<_> = entries.iter().filter(|entry| !is_par(entry)).filter_map(PlaceEntry::new).collect();
+        let par = entries.iter().filter(is_par).filter_map(PlaceEntry::new);
+        par.filter(|entry| !plain.contains(entry)).collect()
     }
 
     /// Collect the places of each resume environment within typ
@@ -1150,6 +1413,12 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         self.item.resume_sites.contains_key(&handle_body)
     }
 
+    /// The place standing for the handle at this index of [Self::resume_handles] in the type of its resume
+    pub(super) fn resume_handle_place(index: usize) -> Type {
+        let handle = Place::anonymous(ExprId::new(index as u32), RESUME_HANDLE_DEPTH);
+        Type::Place(handle, PlaceAccess::Plain { mutable: false })
+    }
+
     /// The place standing for the handlers the resumes of the handle with this body rely on, which
     /// live as long as a variable declared at the given scope
     pub(super) fn resume_place(&self, handle_body: ExprId, scope: ScopeDepth) -> Type {
@@ -1163,11 +1432,14 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     pub(super) fn performs_no_effects(&self, effects: &Type) -> bool {
         let effects = self.collect_effects(effects, &TypeBindings::default());
         effects.iter().all(|effect| match effect {
-            Type::Variable(id) => {
-                !self.item_types.values().any(|typ| typ.count_unification_var_occurrences(*id, &self.bindings) > 1)
-            },
-            effect => self.mutated_places(effect).is_some(),
+            Type::Variable(id) => self.effect_variable_is_pure(*id),
+            effect => self.is_mutate(effect),
         })
+    }
+
+    /// True unless an item is generic over this effect variable
+    pub(super) fn effect_variable_is_pure(&self, id: TypeVariableId) -> bool {
+        !self.item_types.values().any(|typ| typ.count_unification_var_occurrences(id, &self.bindings) > 1)
     }
 
     /// Adds the entries to the places row which the given variable stands for. The variable may
@@ -1323,8 +1595,13 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 for parameter in &function.parameters {
                     Self::reject_implicit_places(&parameter.typ, db);
                 }
-                if let Some(env) = function.environment.as_ref() {
-                    Self::reject_implicit_places(env, db);
+                match function.environment.as_deref() {
+                    // The storage of a `[par 'p]` function is an elided place
+                    Some(env) if matches!(env.kind, cst::TypeKind::Par(_)) => {
+                        db.accumulate(Diagnostic::MissingExplicitPlace { location: env.location.clone() });
+                    },
+                    Some(env) => Self::reject_implicit_places(env, db),
+                    None => (),
                 }
                 Self::reject_implicit_places(&function.return_type, db);
             },
@@ -1347,6 +1624,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             | cst::TypeKind::Unit
             | cst::TypeKind::Place(_)
             | cst::TypeKind::PlaceMode(..)
+            | cst::TypeKind::Par(_)
             | cst::TypeKind::Pure
             | cst::TypeKind::IntegerConstant(_) => (),
         }

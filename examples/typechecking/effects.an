@@ -71,7 +71,8 @@ main () =
 // 
 // examples/typechecking/effects.an:27:1
 // 26 | // main must always handle all effects not in IO
-// 27 | main () =	// error: main here uses Log but it should only use Print, Fs, Net, Panic
+//    | // error: main here uses Log but it should only use Print, Spawn '(), Fs, Net, Panic
+// 27 | main () =
 //    | ^^^^
 // 28 |     log "foo"
 // 

@@ -1,0 +1,115 @@
+// The functions given to a call may run in any order, so what their `par` functions borrow may not conflict
+effect Fork 'p =
+    fork: fn (once fn Unit [par 'p] -> Unit can Print, Mutate 'p) -> Unit can Mutate 'p
+
+run_tasks (body: once fn Unit => a can Fork 'p, Print, Mutate 'm): a can Print, Mutate 'm, Mutate 'p =
+    handle body ()
+    | fork task -> resume (task ())
+
+twice (f: fn Unit => Unit can e): Unit can e =
+    f ()
+    f ()
+
+both (f: once fn Unit => Unit can e) (g: once fn Unit => Unit can e): Unit can e =
+    f ()
+    g ()
+
+// Reads `x` while the tasks of `body` may be running
+watch (x: ref 'x I32) (body: once fn Unit => Unit can Fork 'p, Print, Mutate 'm): Unit can Print, Mutate 'm, Mutate 'p =
+    handle body ()
+    | fork task ->
+        println x
+        resume (task ())
+
+// A reference which may or may not be mutable is borrowed as `par imm`
+read_through (x: ref 'x I32): Unit can Fork (par 'x) =
+    fork do println x
+
+write_through (x: mut 'x I32): Unit can Fork (par mut 'x), Mutate 'x =
+    fork do x := 1
+
+repeated_reader () =
+    var total = 0
+    run_tasks do
+        twice do fork do println total
+
+watched_reader () =
+    var total = 0
+    watch total do fork do println total
+
+repeated_writer () =
+    var total = 0
+    run_tasks do
+        twice do fork do total := total + 1
+
+two_arguments () =
+    var total = 0
+    run_tasks do
+        both (do fork do total := total + 1) (do fork do total := total + 2)
+
+watched_writer () =
+    var total = 0
+    watch total do fork do total := total + 1
+
+through_functions () =
+    var total = 0
+    run_tasks do
+        read_through total
+        read_through total
+        write_through total
+
+called_twice () =
+    var total = 0
+    run_tasks do
+        fork_writer = do fork do total := total + 1
+        fork_writer ()
+        fork_writer ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/borrows/par_aliasing.an:43:15
+// 42 |     run_tasks do
+//    |         // error: 'total is borrowed mutably within this function, which may be called again while a `par` function still borrows it
+// 43 |         twice do fork do total := total + 1
+//    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+// 
+// examples/typechecking/borrows/par_aliasing.an:48:15
+// 47 |     run_tasks do
+//    |         // error: 'total is borrowed by a `par` function within this function, but another argument of this call mutates or borrows it as well
+// 48 |         both (do fork do total := total + 1) (do fork do total := total + 2)
+//    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+// 
+// examples/typechecking/borrows/par_aliasing.an:52:5
+// 51 |     var total = 0
+//    |     // error: 'x cannot alias 'm in this use of watch, but 'total was used for both
+// 52 |     watch total do fork do total := total + 1
+//    |     ^^^^^
+// 
+// examples/typechecking/borrows/par_aliasing.an:52:5
+// 51 |     var total = 0
+//    |     // error: 'x cannot alias 'p in this use of watch, but 'total was used for both
+// 52 |     watch total do fork do total := total + 1
+//    |     ^^^^^
+// 
+// examples/typechecking/borrows/par_aliasing.an:59:9
+// 56 |     run_tasks do
+//    |         // note: a `par` function borrows it here, and may run in parallel
+// 57 |         read_through total
+//    |         ------------------
+// 58 |         read_through total
+//    |         // error: 'total cannot be mutated while a `par` function borrows it
+// 59 |         write_through total
+//    |         ^^^^^^^^^^^^^^^^^^^
+// 
+// examples/typechecking/borrows/par_aliasing.an:66:9
+// 64 |         fork_writer = do fork do total := total + 1
+//    |         // note: a `par` function borrows it mutably here, and may run in parallel
+// 65 |         fork_writer ()
+//    |         --------------
+//    |         // error: 'total cannot be used while a `par` function borrows it mutably
+// 66 |         fork_writer ()
+//    |         ^^^^^^^^^^^
+// 
+// Found 6 errors and 0 warnings
+

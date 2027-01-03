@@ -1,121 +1,188 @@
 import Std.C
-import Std.C.malloc, free, VoidPtr
+import Std.C.malloc, free, memcpy, VoidPtr
 import Std.String.c_string_view
-import Std.Mem.Type, null, forget, ref_to_ptr, ptr_to_ref
+import Std.Mem.Type, null, forget, offset_bytes, transmute, ptr_store, ref_to_ptr
 import Std.Sync.Atomic.module, type
 
-pthread_create: fn VoidPtr VoidPtr (fn VoidPtr -> VoidPtr) VoidPtr -> I32 = extern "pthread_create"
+pthread_create: fn (Ptr VoidPtr) VoidPtr (fn VoidPtr -> VoidPtr can Fs, Net) VoidPtr -> I32 = extern "pthread_create"
 pthread_join: fn VoidPtr (Ptr VoidPtr) -> I32 = extern "pthread_join"
 pthread_detach: fn VoidPtr -> I32 = extern "pthread_detach"
 
-// This size should be large enough on mac & linux gcc at least.
-// TODO: Remove hard-coded sizes
-pthread_t_size: Usz = 8
-
-// The result of a thread, shared by the thread and its handle. The last to release it drops it.
-type Packet a =
-    holders: Atomic U32
-    result: a
-
+/// Running a task on another thread, which may use each place in `'p` until this is handled
 #pub
-type Thread a =
-    raw: VoidPtr
-    packet: Ptr (Packet a)
+effect Spawn 'p =
+    spawn_task: fn (RawTask 'p) -> Unit can Mutate 'p
 
-// What a new thread is started with. `thread_entry` calls the first field.
-type Start e a =
-    run: fn VoidPtr -> VoidPtr is pure
-    thunk: once fn Unit [e] -> a is pure
-    packet: Ptr (Packet a)
-
-/// Spawn a new OS thread running `f`. Unchecked: join it before anything `f` refers to goes out of scope.
+/// A task which is yet to be started
 #pub
-spawn (f: once fn Unit [e] -> a is pure): Thread a can Panic =
-    // `run` must capture nothing for `thread_entry` to call it
-    run: fn VoidPtr -> VoidPtr is pure = fn payload ->
+type RawTask 'p = state: VoidPtr
+
+/// A task which is never started drops its function without calling it
+#pub
+impl drop_raw_task: Drop (RawTask 'p) with
+    drop task = trust_me do
+        header = header_of task.state
+        discard = header.discard
+        discard header.slot
+        release task.state
+
+/// A task started by `spawn`
+#pub
+type Task a = state: VoidPtr
+
+/// A dropped task keeps running. Its result is dropped once it finishes.
+#pub
+impl drop_task: Drop (Task a) with
+    drop task = trust_me do
+        header = header_of task.state
+        if header.detached and not header.joined then
+            _ = pthread_detach header.thread
+        release task.state
+
+/// What a task's state starts with, before the function to call, its result and the task's function
+type Header =
+    run: fn VoidPtr -> VoidPtr can Fs, Net
+    drop_result: fn VoidPtr -> Unit
+    discard: fn (Ptr Bool) -> Unit
+    slot: Ptr Bool
+    thread: VoidPtr
+    owners: Atomic U32
+    started: Bool
+    has_result: Bool
+    joined: Bool
+    detached: Bool
+
+header_of (state: VoidPtr): mut Header can Unsafe = transmute state
+
+/// Each part of a task's state starts at a multiple of 16 bytes to be aligned
+aligned (size: Usz): Usz = (size + 15) / 16 * 16
+
+call_offset (): Usz = aligned (size_of (MkType: Type Header))
+
+result_offset (_: Type a): Usz =
+    call = size_of (MkType: Type (fn (Ptr Bool) Unit -> a can Fs, Net, Print, Panic))
+    call_offset () + aligned call
+
+slot_offset (result: Type a): Usz = result_offset result + aligned (size_of result)
+
+result_of (state: VoidPtr): Ptr a can Unsafe = transmute (offset_bytes state (result_offset (MkType: Type a)))
+
+/// Run `f` on another thread, for as long as whichever function handles `Spawn` lets it
+#pub
+spawn (f: once fn Unit [par 'p] -> a can Fs, Net, Print, Panic, Mutate 'p) {Send a}: Task a can Spawn 'p, Mutate 'p =
+    // These can't capture anything for a task's state to hold them
+    run: fn VoidPtr -> VoidPtr can Fs, Net = fn state ->
         trust_me do
-        start = transmute payload : Ptr (Start e a)
-        started = deref_ptr start
-        free start
-        thunk = started.thunk
-        packet = started.packet
-        ptr_store (ref_to_ptr (ptr_to_ref packet).result) (thunk ())
-        release packet
-        null ()
+            header = header_of state
+            call = deref_ptr (transmute (offset_bytes state (call_offset ())) : Ptr (fn (Ptr Bool) Unit -> a can Fs, Net, Print, Panic))
+            result = abort_on_panic do print_to_stdout do call header.slot ()
+            ptr_store (result_of state : Ptr a) result
+            header.has_result := true
+            if header.detached then release state
+            null ()
 
-    packet: Ptr (Packet a) = malloc (size_of (MkType: Type (Packet a)))
-    trust_me do ptr_store (ref_to_ptr (ptr_to_ref packet).holders) (Atomic.of 2)
-    start: Ptr (Start e a) = malloc (size_of (MkType: Type (Start e a)))
-    trust_me do ptr_store start (Start run f packet)
-    raw = malloc pthread_t_size
-    error = pthread_create raw (null ()) thread_entry (trust_me do transmute start)
+    drop_result: fn VoidPtr -> Unit = fn state ->
+        trust_me do drop (deref_ptr (result_of state : Ptr a))
+
+    env = par_environment f
+    trust_me do
+        result_type = MkType: Type a
+        state: VoidPtr = malloc (slot_offset result_type + env.size)
+        slot: Ptr Bool = transmute (offset_bytes state (slot_offset result_type))
+        header = Header run drop_result env.discard slot (null ()) (Atomic.of 2) false false false false
+        ptr_store (transmute state : Ptr Header) header
+        ptr_store (transmute (offset_bytes state (call_offset ()))) env.call
+        // The task may outlive the frame its function is kept in, so the function moves into its state
+        memcpy (transmute slot) (ref_to_ptr env.slot) env.size
+        ptr_store (ref_to_ptr env.slot) false
+        spawn_task (RawTask state)
+        Task state
+
+/// Block until the task finishes and return its result
+#pub
+join (task: Task a): a = trust_me do
+    state = task.state
+    forget task
+    if not (header_of state).started then
+        release state
+        abort_on_panic do panic "join: this task was never started"
+    else
+        wait state
+        (header_of state).has_result := false
+        result = deref_ptr (result_of state : Ptr a)
+        release state
+        result
+
+/// Run `body` with each task it spawns on a new thread, joining them all before returning
+#pub
+scoped (body: once fn Unit [env] -> a can Spawn 'p, Mutate 'm, Fs, Net): a can Mutate 'm, Mutate 'p, Fs, Net, Panic =
+    var scope = Scope (Vec.empty ())
+    handle body ()
+    | spawn_task task ->
+        push scope.tasks (start task false)
+        resume ()
+
+/// Run `body` with each task it spawns left to run on its own thread, which nothing waits for
+#pub
+detached (body: once fn Unit [env] -> a can Spawn '(), e): a can e, Panic =
+    handle body ()
+    | spawn_task task ->
+        _ = start task true
+        resume ()
+
+/// Run a task on this thread, for a handler of `Spawn` which starts no threads
+#pub
+run_task (task: RawTask 'p): Unit can Fs, Net, Mutate 'p = trust_me do
+    state = task.state
+    forget task
+    header = header_of state
+    header.started := true
+    header.joined := true
+    run = header.run
+    _ = run state
+    release state
+
+/// The tasks of a `scoped` call, which are joined when this is dropped
+type Scope = tasks: Vec VoidPtr
+
+impl drop_scope: Drop Scope with
+    drop scope =
+        for state in scope.tasks do
+            wait state
+            release state
+
+/// Start a task on a new thread and return its state
+start (task: RawTask 'p) (detached: Bool): VoidPtr can Panic, Mutate 'p = trust_me do
+    state = task.state
+    forget task
+    header = header_of state
+    header.started := true
+    header.detached := detached
+    error = pthread_create (ref_to_ptr header.thread) (null ()) thread_entry state
     if error != 0 then
-        // The thread never ran, so `f` still has to be dropped
-        _unused = trust_me do (deref_ptr start).thunk
-        free start
-        free packet
-        free raw
-        failed error "Thread.spawn: could not start a thread"
-    Thread raw packet
+        message = c_string_view (C.strerror error)
+        panic "spawn: could not start a thread: ${message}"
+    state
 
-/// Panic with `item` and the error's message if a pthread call failed
-check (error: I32) (item: String): Unit can Panic =
-    if error != 0 then failed error item
+/// pthread_create needs a free function, so a task's state starts with the function to run
+thread_entry (state: VoidPtr): VoidPtr can Fs, Net =
+    run = trust_me do deref_ptr (transmute state : Ptr (fn VoidPtr -> VoidPtr can Fs, Net))
+    run state
 
-failed (error: I32) (item: String): Never can Panic =
-    message = trust_me do c_string_view (C.strerror error)
-    panic "${item}: ${message}"
+/// Block until the task's thread has finished
+wait (state: VoidPtr): Unit = trust_me do
+    header = header_of state
+    if not header.joined then
+        _ = pthread_join header.thread (null ())
+        header.joined := true
 
-/// pthread_create needs a free function, so this takes a pointer whose first field is the closure to run
-thread_entry (payload: VoidPtr): VoidPtr =
-    run = trust_me do deref_ptr (transmute payload : Ptr (fn VoidPtr -> VoidPtr is pure))
-    run payload
-
-// Release a thread's result, dropping it if this is the last holder
-release (packet: Ptr (Packet a)): Unit = trust_me do
-    slot = ptr_to_ref packet
-    if fetch_sub_acq_rel slot.holders 1 == 1 then
-        result = deref_ptr (ref_to_ptr slot.result)
-        free packet
-        drop result
-
-/// Block until the thread finishes and return its result.
-#pub
-join (t: Thread a): a can Panic = trust_me do
-    var ret = null ()
-
-    raw = t.raw
-    packet = t.packet
-    forget t
-    tid = deref_ptr (transmute raw : Ptr VoidPtr)
-    // TODO: this can mangle ret with PTHREAD_CANCELED
-    error = pthread_join tid (transmute (mut ret))
-    free raw
-    if error != 0 then
-        // The thread may still be running, in which case it drops its own result
-        release packet
-        failed error "Thread.join: could not join the thread"
-    result = deref_ptr (ref_to_ptr (ptr_to_ref packet).result)
-    free packet
-    result
-
-/// A dropped thread keeps running. Its result is dropped once it finishes.
-#pub
-impl drop_thread: Drop (Thread a) with
-    drop t = trust_me do
-        tid = deref_ptr (transmute t.raw : Ptr VoidPtr)
-        _ = pthread_detach tid
-        free t.raw
-        release t.packet
-
-/// Let the thread run on, reporting if it couldn't be detached. Its result is dropped once it finishes.
-#pub
-detach (t: Thread a): Unit can Panic = trust_me do
-    raw = t.raw
-    packet = t.packet
-    forget t
-    tid = deref_ptr (transmute raw : Ptr VoidPtr)
-    error = pthread_detach tid
-    free raw
-    release packet
-    check error "Thread.detach: could not detach the thread"
+/// Give up one owner's hold on a task's state. The last owner drops what it still holds.
+release (state: VoidPtr): Unit = trust_me do
+    header = header_of state
+    if Atomic.fetch_sub header.owners 1 == 1 then
+        discard = header.discard
+        discard header.slot
+        if header.has_result then
+            drop_result = header.drop_result
+            drop_result state
+        free state
