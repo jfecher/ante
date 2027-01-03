@@ -982,3 +982,10 @@ impl drop_seqmap: Drop (SeqMap k v h) with
         if map.data != null () then
             discard_unseen map
             release map.data
+
+// Clones share their entries, so a SeqMap is only as thread-safe as an Arc
+#pub
+impl send_seqmap {Send k} {Send v} {Send h} {Sync k} {Sync v} {Sync h}: Send (SeqMap k v h)
+
+#pub
+impl sync_seqmap {Send k} {Send v} {Send h} {Sync k} {Sync v} {Sync h}: Sync (SeqMap k v h)

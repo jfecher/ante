@@ -1,0 +1,18 @@
+import Std.Sync.Thread.spawn, scoped, join
+import Std.Collections.HashSet
+import Std.Collections.OrdSet
+
+// A set is Send and Sync if its elements are, so tasks may read one they borrow
+main () =
+    names = HashSet.of ["first", "second"]
+    numbers = OrdSet.of [3]
+
+    counts = scoped do
+        name_count = spawn do HashSet.len names
+        number_count = spawn do OrdSet.len numbers
+        join name_count, join number_count
+    println counts
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 2, 1

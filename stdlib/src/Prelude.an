@@ -8,7 +8,7 @@ import Std.Fail.type, fail, try, on_fail, fail_if, or_panic, panic_on_fail, abor
 import Std.Stream.type, impl, stream, Emit, emit, iter, map, filter, foldl, (for), (while), Loop, (break), (continue)
 import Std.Collections.Vec.module, type, impl
 import Std.Collections.Seq.module, type, impl
-import Std.String.type, len, append_string, clone_string, eq_string, cmp_string
+import Std.String.type, len, append_string, clone_string, eq_string, cmp_string, send_string, sync_string
 import Std.Slice.impl
 import Std.Cast.type, impl, cast, TryCast, try_cast
 import Std.Num.Add, (+), add_i8, add_i16, add_i32, add_i64, add_isz, add_u8, add_u16, add_u32, add_u64, add_usz, add_f32, add_f64,
@@ -25,10 +25,11 @@ import Std.Hash.type, impl, hash
 import Std.Print.type, impl, write, write_char, write_u64, write_i64, write_f64, print_to_sink, print_to_stdout,
     print_to_stderr, dbg, Display, print, println
 import Std.Array.impl, array_len, array_get_unchecked
-import Std.Mem.impl, null, offset, deref_ptr, ptr_store, ptr_to_ref
+import Std.Mem.impl, null, offset, deref_ptr, ptr_store, ptr_to_ref, ref_to_ptr, size_of, forget, Type
 import Std.Time.Duration.impl
 import Std.Time.Instant.impl
 import Std.Unsafe.Unsafe, trust_me
+import Std.Sync.Thread.Spawn, detached
 
 export String, Cast, cast, cast_same, cast_ptr_usz, cast_usz_ptr, cast_u8_u16, cast_u8_u32, cast_u8_u64,
     cast_u8_usz, cast_u16_u8, cast_u16_u32, cast_u16_u64, cast_u16_usz, cast_u32_u8, cast_u32_u16,
@@ -70,7 +71,8 @@ export String, Cast, cast, cast_same, cast_ptr_usz, cast_usz_ptr, cast_u8_u16, c
     fail_if, or_panic, panic_on_fail, abort_on_fail, Stream, stream, Emit, emit, iter, stream_fn,
     stream_once_fn, stream_array, map, filter, foldl, (for), (while), Loop, (break), (continue), stream_range,
     Vec, print_vec, extract_vec, insert_vec, stream_vec, stream_ref_vec, eq_vec, clone_vec, cmp_vec,
-    Seq, clone_seq, print_seq, stream_seq, eq_seq, cmp_seq, extract_seq, insert_seq, eq_string,
+    send_vec, sync_vec, Seq, clone_seq, print_seq, stream_seq, eq_seq, cmp_seq, extract_seq, insert_seq,
+    send_seq, sync_seq, send_string, sync_string, eq_string,
     cmp_string, cmp_array, copy_slice, extract_slice, extract_ref_slice, insert_slice, stream_slice,
     print_slice, cmp_slice, Unsafe, trust_me
 
@@ -121,7 +123,7 @@ effect Net =
 /// A convenience alias for the set of all effects `main` may use.
 /// This may expand over time.
 #pub
-effect IO = Fs, Net, Print, Panic
+effect IO = Fs, Net, Print, Panic, Spawn '()
 
 /// Mutating a place `'p`, which invalidates any reference to an unstable place within it like `'p!`.
 /// This is performed by assigning through a `mut 'p` reference and cannot be handled.
@@ -197,6 +199,67 @@ trait Clone t =
 #coherent
 trait Drop t =
     drop: fn t -> Unit
+
+/// Values of this type may be moved to another thread
+#pub
+#coherent
+trait Send t
+
+/// References to this type may be shared between threads
+#pub
+#coherent
+trait Sync t
+
+/// Keeps a function coerced to a `[par 'p]` function in the frame which coerced it
+#pub
+type ParSlot f =
+    live: Bool
+    function: f
+
+/// The environment of a `[par 'p]` function: a function kept in `'s` which may use the places `'p`
+#pub
+type ParEnv 's 'p a b (e: effect) =
+    slot: mut 's Bool
+    size: Usz
+    call: fn (Ptr Bool) a -> b can e, Mutate 'p
+    discard: fn (Ptr Bool) -> Unit
+
+#pub
+impl drop_par_slot: Drop (ParSlot f) with
+    drop slot = if slot.live then drop slot.function else forget slot.function
+
+#pub
+impl send_par_env: Send (ParEnv 's 'p a b e)
+
+/// The compiler calls this by name to keep a function it coerces to a `[par 'p]` function
+par_slot (function: f): ParSlot f = ParSlot true function
+
+/// The compiler calls this by name to make the function in `slot` a `[par 'p]` function
+par_borrow (slot: mut 's (ParSlot (once fn a [env] -> b can e, m))) {Send env}: once fn a [ParEnv 's 'p a b e] -> b can e, Mutate 'p =
+    call: fn (Ptr Bool) a -> b can e, Mutate 'p = fn live argument ->
+        function = trust_me do
+            typed = ptr_to_ref (transmute live : Ptr (ParSlot (once fn a [env] -> b can e)))
+            ptr_store live false
+            deref typed.function
+        function argument
+    // Drops the function without calling it, if it has not been called
+    discard: fn (Ptr Bool) -> Unit = fn live ->
+        trust_me do
+            unused = deref_ptr (transmute live : Ptr (ParSlot (once fn a [env] -> b can e)))
+            ptr_store live false
+            drop unused
+    size = size_of (MkType: Type (ParSlot (once fn a [env] -> b can e, m)))
+    env: ParEnv 's 'p a b e = ParEnv slot.live size call discard
+    move fn argument -> par_call env argument
+
+/// Call the function a `[par 'p]` function was coerced from
+par_call (env: ParEnv 's 'p a b e) (argument: a): b can e, Mutate 'p =
+    env.call (ref_to_ptr env.slot) argument
+
+/// The environment of a `[par 'p]` function, which is everything needed to call it later
+#pub
+par_environment (function: once fn a [ParEnv 's 'p a b e] -> b can e, Mutate 'p): ParEnv 's 'p a b e =
+    intrinsic "ClosureEnvironment" function
 
 #pub
 impl copy_i8: Copy I8 with (.*) x = trust_me do deref x
@@ -329,6 +392,7 @@ ignore (_x: a): Unit = ()
 run_main (main: Unit can IO): Unit can Fs, Net =
     abort_on_panic do
     print_to_stdout do
+    detached do
     main ()
 
 /// Panics if `cond` is false

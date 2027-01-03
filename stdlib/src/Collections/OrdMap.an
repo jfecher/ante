@@ -276,3 +276,9 @@ drop_nodes (node: Ptr (Node k v)): Unit =
     drop_nodes entry.right
     drop entry.key
     drop entry.value
+
+#pub
+impl send_ordmap {Send k} {Send v} {Send c}: Send (OrdMap k v c)
+
+#pub
+impl sync_ordmap {Sync k} {Sync v} {Sync c}: Sync (OrdMap k v c)

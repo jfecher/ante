@@ -75,6 +75,7 @@ where
                 Value::Unit
             },
             "PointerOffset" => push_prim(self, 2, &|a| Prim::PointerOffset { pointer: a[0], offset: a[1] }),
+            "ClosureEnvironment" => push_prim(self, 1, &|a| Prim::ClosureEnvironment(a[0])),
             "Forget" => {
                 assert_eq!(args.len(), 1);
                 self.expression(args[0].expr);

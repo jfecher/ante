@@ -286,7 +286,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
     }
 
     /// Create a call to `function` with `argument`. The call still needs to be type checked.
-    fn call_expr(&mut self, function: ExprId, argument: ExprId, location: Location) -> ExprId {
+    pub(super) fn call_expr(&mut self, function: ExprId, argument: ExprId, location: Location) -> ExprId {
         let call = cst::Call { function, arguments: vec![cst::Argument::explicit(argument)] };
         self.push_expr(Expr::Call(call), Type::ERROR, location)
     }

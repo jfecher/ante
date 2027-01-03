@@ -1,0 +1,104 @@
+// A task borrows each place the functions and references it captures refer to
+import Std.Sync.Thread.Task, Spawn, spawn, scoped, join
+
+named_function (): I32 can IO =
+    var count = 10
+    increment = do count + 1
+    scoped do
+        task = spawn increment
+        count := 5
+        join task
+
+captured_function (): I32 can IO =
+    var count = 10
+    increment = do count + 1
+    scoped do
+        task = spawn do increment ()
+        count := 5
+        join task
+
+either_branch (first: Bool): I32 can IO =
+    var left = 10
+    var right = 20
+    scoped do
+        task = spawn (if first then (do left + 1) else (do right + 2))
+        left := 5
+        right := 5
+        join task
+
+// Nothing waits for a task spawned here, so it cannot borrow `'p`
+forward_reference (number: ref 'p I32): Task I32 can Spawn '() =
+    spawn (move fn () -> number + 1)
+
+forward_function (f: once fn Unit [par 'p] -> I32 can Fs, Net, Print, Panic): Task I32 can Spawn '() =
+    spawn (move fn () -> f ())
+
+type Holder 'p = number: ref 'p I32
+
+forward_holder (holder: Holder 'p): Task I32 can Spawn '() =
+    spawn (move fn () -> holder.number + 1)
+
+// The handler of `Spawn (par 'p)` joins the task while `'p` is still alive
+declared_borrow (number: ref 'p I32): Task I32 can Spawn (par 'p) =
+    spawn (move fn () -> number + 1)
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/borrows/par_captured_places.an:9:9
+//  7 |     scoped do
+//    |         // note: a `par` function borrows it here, and may run in parallel
+//  8 |         task = spawn increment
+//    |                ---------------
+//  9 |         count := 5	// error: 'count cannot be mutated while a `par` function borrows it
+//    |         ^^^^^^^^^^
+// 10 |         join task
+// 
+// examples/typechecking/borrows/par_captured_places.an:17:9
+// 15 |     scoped do
+//    |         // note: a `par` function borrows it here, and may run in parallel
+// 16 |         task = spawn do increment ()
+//    |                ---------------------
+// 17 |         count := 5	// error: 'count cannot be mutated while a `par` function borrows it
+//    |         ^^^^^^^^^^
+// 18 |         join task
+// 
+// examples/typechecking/borrows/par_captured_places.an:25:9
+// 23 |     scoped do
+//    |         // note: a `par` function borrows it here, and may run in parallel
+// 24 |         task = spawn (if first then (do left + 1) else (do right + 2))
+//    |                ------------------------------------------------------
+// 25 |         left := 5	// error: 'left cannot be mutated while a `par` function borrows it
+//    |         ^^^^^^^^^
+// 26 |         right := 5
+// 
+// examples/typechecking/borrows/par_captured_places.an:26:9
+// 23 |     scoped do
+//    |         // note: a `par` function borrows it here, and may run in parallel
+// 24 |         task = spawn (if first then (do left + 1) else (do right + 2))
+//    |                ------------------------------------------------------
+// 25 |         left := 5
+// 26 |         right := 5	// error: 'right cannot be mutated while a `par` function borrows it
+//    |         ^^^^^^^^^^
+// 27 |         join task
+// 
+// examples/typechecking/borrows/par_captured_places.an:31:5
+// 30 | forward_reference (number: ref 'p I32): Task I32 can Spawn '() =
+//    |     // error: This can perform Spawn (par imm 'p) but only Spawn '() is allowed here
+// 31 |     spawn (move fn () -> number + 1)
+//    |     ^^^^^
+// 
+// examples/typechecking/borrows/par_captured_places.an:34:5
+// 33 | forward_function (f: once fn Unit [par 'p] -> I32 can Fs, Net, Print, Panic): Task I32 can Spawn '() =
+//    |     // error: This can perform Spawn (par imm '(p, _)) but only Spawn '() is allowed here
+// 34 |     spawn (move fn () -> f ())
+//    |     ^^^^^
+// 
+// examples/typechecking/borrows/par_captured_places.an:39:5
+// 38 | forward_holder (holder: Holder 'p): Task I32 can Spawn '() =
+//    |     // error: This can perform Spawn (par imm 'p) but only Spawn '() is allowed here
+// 39 |     spawn (move fn () -> holder.number + 1)
+//    |     ^^^^^
+// 
+// Found 7 errors and 0 warnings
+

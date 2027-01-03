@@ -1,0 +1,34 @@
+import Std.Sync.Thread.spawn, scoped
+import Std.Sync.Mutex.module, type, impl
+
+main () =
+    count = Mutex.of 0
+    suspended = handle
+            locks_then_yields count
+            Done
+        | yield () -> More resume
+
+    // The lock was acquired on this thread, and the task releases it
+    scoped do
+        _ = spawn (move fn () -> finish suspended)
+    with_lock count (fn count -> count.*) |> println
+
+effect Yield =
+    once yield: fn Unit -> Unit
+
+type Suspended env =
+    | Done
+    | More (once fn Unit [env] -> Suspended env)
+
+locks_then_yields (count: ref Mutex U32): Unit can Yield =
+    with_lock count fn count ->
+        yield ()
+        count += 1
+
+finish (suspended: Suspended env): Unit =
+    match suspended
+    | Done -> ()
+    | More rest -> finish (rest ())
+
+// args: --delete-binary --no-color
+// expected stdout: 1

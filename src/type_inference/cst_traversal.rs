@@ -31,7 +31,7 @@ use crate::{
 
 /// Where an expression is used, for the few expressions whose meaning this changes
 #[derive(Copy, Clone, PartialEq, Eq)]
-enum ExprPosition {
+pub(super) enum ExprPosition {
     Value,
     /// The function of a call
     Callee,
@@ -162,12 +162,17 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         self.infer_expr_at(id, expected, ExprPosition::Value)
     }
 
-    fn infer_expr_at(&mut self, id: ExprId, expected: &Type, position: ExprPosition) -> Type {
+    pub(super) fn infer_expr_at(&mut self, id: ExprId, expected: &Type, position: ExprPosition) -> Type {
         // Pre-insert the hint so coercions copying this expression mid-inference
         // can read a type for it. This is overwritten with the inferred type below.
         let previous_type = self.expr_types.insert(id, expected.clone());
 
         let expr = self.resolved_expr(id);
+
+        // A lambda is never a `[par 'p]` function itself, so it is coerced to one
+        if self.yields_lambda(id) && self.coerces_to_par(expected) {
+            return self.coerce_to_par(id, expected, position);
+        }
 
         let typ = match expr.as_ref() {
             Expr::Literal(literal) if !self.is_builtin_dictionary(id) => self.infer_literal(literal, id),
@@ -255,7 +260,10 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
     /// Check the type `actual` inferred for the expression `id` against `expected`
     fn check_inferred(&mut self, actual: &Type, expected: &Type, id: ExprId, kind: TypeErrorKind) {
-        if !self.try_function_row_coercion(actual, expected, id, kind.clone()) {
+        if self.needs_par_coercion(actual, expected) {
+            let coerced = self.coerce_to_par(id, expected, ExprPosition::Value);
+            self.unify(&coerced, expected, kind, id);
+        } else if !self.try_function_row_coercion(actual, expected, id, kind.clone()) {
             self.unify(actual, expected, kind, id);
         }
     }
@@ -268,6 +276,18 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         match self.follow_type(expected) {
             Type::Variable(_) => self.next_type_variable(),
             _ => expected.clone(),
+        }
+    }
+
+    /// True if the value of `expr` is a lambda written within it
+    fn yields_lambda(&self, expr: ExprId) -> bool {
+        match self.resolved_expr(expr).as_ref() {
+            Expr::Lambda(_) => true,
+            Expr::If(if_) => self.yields_lambda(if_.then) || if_.else_.is_some_and(|else_| self.yields_lambda(else_)),
+            Expr::Match(match_) => match_.cases.iter().any(|(_, branch)| self.yields_lambda(*branch)),
+            Expr::Chain(chain) => self.yields_lambda(chain.body) || self.yields_lambda(chain.else_),
+            Expr::Sequence(items) => items.last().is_some_and(|item| self.yields_lambda(item.expr)),
+            _ => false,
         }
     }
 
@@ -872,8 +892,10 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         // binding the return, which can affect argument types, but it can also lead to coercion errors.
         // As a compromise, we only unify non-type variable returns currently just because it
         // happened to keep most examples working.
+        // The `[par 'p]` function expected decides what the argument is coerced to
+        let par = self.par_function_places(expected).is_some();
         if !matches!(self.follow_type(&actual_return_type), Type::Variable(_))
-            && !self.needs_function_row_coercion(&actual_return_type, expected)
+            && (par || !self.needs_function_row_coercion(&actual_return_type, expected))
             && let Ok(bindings) = self.try_unify(&actual_return_type, expected)
             && !self.binds_undecided_environment(&bindings)
         {
@@ -1690,6 +1712,10 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         // places.
         let resume_places_end = self.next_variable(Kind::Place);
         let resume_places = Type::places(&[resume_places_end.clone()], &self.bindings, &TypeBindings::default());
+        let resume_handle = Self::resume_handle_place(self.resume_handles.len());
+        let resume_handles =
+            Type::places(&[resume_handle, self.next_variable(Kind::Place)], &self.bindings, &TypeBindings::default());
+        let mut operation_types = Vec::new();
 
         // Everything the handle itself may perform, which is what the body leaves unhandled and
         // what each branch performs. Calling resume runs the rest of the body and whichever
@@ -1721,8 +1747,11 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 return_type: r.clone(),
                 effects: e.clone(),
             }));
-            let actual = self.infer_path(pattern.function, &function_type);
+            let actual = self.infer_operation_pattern(pattern.function, *branch, &function_type);
             self.unify(&actual, &function_type, TypeErrorKind::EffectPattern, pattern.function);
+            operation_types.extend(parameter_types.iter().map(|parameter| parameter.typ.clone()));
+            operation_types.push(r.clone());
+            let e = self.operation_effect(&e);
 
             match &handled_effect {
                 None => handled_effect = Some(e),
@@ -1735,7 +1764,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             let resume_type = Type::Function(Shared::new(FunctionType {
                 once: Type::ONCE,
                 parameters: vec![ParameterType::explicit(r)],
-                environment: Type::resume_env(resume_places.clone()),
+                environment: Type::resume_env(resume_places.clone(), resume_handles.clone(), combined.clone()),
                 return_type: result_type.clone(),
                 effects: combined.clone(),
             }));
@@ -1757,6 +1786,9 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         // There's always at least one case, so `handled_effect` is always set by now.
         let handled_effect = handled_effect.as_ref().unwrap();
         let item = self.current_item.expect("handle expressions are within an item");
+        let lambdas = std::iter::once((handle.expression, Some(handle.handler_name)));
+        let lambdas = lambdas.chain(handle.cases.iter().map(|(_, branch)| (*branch, None))).collect();
+        self.resume_handles.push(super::ResumeHandle { item, lambdas, operation_types });
         self.handled_effects.push((body_row.clone(), handled_effect.clone(), item, handle.cases[0].0.function));
         self.unify(&handler_name_type, handled_effect, TypeErrorKind::General, handle.expression);
 
@@ -1774,7 +1806,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         //
         // If the body performs the effect at several different types, we let the branches decide
         // which one is handled
-        let subtract_first = !self.count_effect(&body_row, handled_effect).is_some_and(|count| count > 1);
+        let several = self.count_effect(&body_row, handled_effect).is_some_and(|count| count > 1);
+        let subtract_first = !several || self.effect_has_place_arguments(handled_effect);
         let subtract = |this: &mut Self| {
             let mut new_bindings = TypeBindings::default();
             let leftover = this.subtract_effect(&body_row, handled_effect, &mut new_bindings);
@@ -1799,6 +1832,15 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             self.unify(&result_type, &Type::NEVER, TypeErrorKind::General, handle.expression);
         }
 
+        // An effect only a branch performs is reported at that branch
+        let ambient_row = self.current_effect_row.clone();
+        let allowed = |row: &Type| self.try_unify(&self.split_deferred_effects(row).0, &ambient_row).is_ok();
+        let branch_bodies = handle.cases.iter().map(|(_, branch)| self.unwrap_lambda(*branch).body);
+        let disallowed = branch_bodies.zip(&branch_rows).find(|(_, row)| !allowed(row)).map(|(body, _)| body);
+        let disallowed = disallowed.filter(|_| allowed(&leftover));
+        let disallowed = disallowed.map(|body| self.find_call_performing(body, &|row| !allowed(row)).unwrap_or(body));
+        let effects_location = disallowed.unwrap_or(handle.expression);
+
         // Reunifying with each row here lets us give a single error message of each unhandled capability
         self.unify(&leftover, &combined, TypeErrorKind::Effects, handle.expression);
 
@@ -1806,7 +1848,8 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             self.unify(branch_row, &combined, TypeErrorKind::Effects, handle.expression);
         }
         self.open_handle_rows.pop();
-        self.propagate_effects(&combined, handle.expression);
+        self.propagate_effects(&combined, effects_location);
+
         self.item.resume_sites.insert(handle.expression, (resume_places_end, combined));
         // Only a resume used as a value could go anywhere
         let is_value = |(pattern, branch): &(cst::HandlePattern, ExprId)| {
@@ -1818,6 +1861,78 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         }
 
         result_type
+    }
+
+    /// Instantiate the operation a branch handles, leaving each place its effect does not name open
+    fn infer_operation_pattern(&mut self, path: PathId, branch: ExprId, expected: &Type) -> Type {
+        let name = match self.path_origin(path) {
+            Some(Origin::EffectOperation { name, .. }) if !self.item_types.contains_key(&name) => name,
+            _ => return self.infer_path(path, expected),
+        };
+        let typ = GetType(name).get(self.compiler);
+        let Type::Forall(generics, body) = &typ else { return self.infer_path(path, expected) };
+
+        let none = TypeBindings::default();
+        let (mut named, mut given) = (Vec::new(), Vec::new());
+        if let Type::Function(function) = body.as_ref() {
+            named = self.operation_effect(&function.effects).free_vars(&none);
+            for parameter in &function.parameters {
+                given.extend(parameter.typ.free_vars(&none));
+            }
+        }
+        let bindings = mapvec(generics.iter().zip(generics.kinds()), |(generic, kind)| {
+            if *kind != Kind::Place || named.contains(generic) || !given.contains(generic) {
+                return self.next_variable(kind.clone());
+            }
+            let end = self.next_variable(Kind::Place);
+            self.item.operation_places.entry(branch).or_default().push(end.clone());
+            Type::places(&[end], &self.bindings, &none)
+        });
+        for binding in &bindings {
+            if let Type::Variable(id) = binding
+                && self.has_kind(*id, &Kind::Effect)
+            {
+                self.deferred_effect_defaults.insert(*id);
+            }
+        }
+        let actual = typ.apply_type(&bindings, &self.bindings);
+        self.current_extended_context_mut().insert_instantiation(path, bindings);
+        self.path_types.insert(path, actual.clone());
+        actual
+    }
+
+    /// The effect an operation with this row belongs to, apart from any `Mutate` it declares
+    fn operation_effect(&self, row: &Type) -> Type {
+        let effects = self.collect_effects(row, &TypeBindings::default());
+        let effect = effects.into_iter().find(|effect| self.mutated_places(effect).is_none());
+        effect.unwrap_or_else(|| row.clone())
+    }
+
+    /// True if every argument of the effect is a place, so it is only ever performed at one type
+    fn effect_has_place_arguments(&self, effect: &Type) -> bool {
+        let Type::Application(constructor, _) = self.follow_type(effect) else { return false };
+        match self.follow_type(constructor).constructor_kind(self.compiler) {
+            Some(Kind::TypeConstructorComplex { params, .. }) => params.iter().all(|kind| *kind == Kind::Place),
+            _ => false,
+        }
+    }
+
+    /// The first call within `expr`, other than a call of a resume, whose function's effects match
+    fn find_call_performing(&self, expr: ExprId, matches: &dyn Fn(&Type) -> bool) -> Option<ExprId> {
+        let resolved = self.resolved_expr(expr);
+        match resolved.as_ref() {
+            cst::Expr::Lambda(_) => return None,
+            cst::Expr::Call(call) => {
+                if let Some(function) = self.expr_function_type(call.function)
+                    && !self.is_resume_env(&function.environment)
+                    && matches(&function.effects)
+                {
+                    return Some(expr);
+                }
+            },
+            _ => (),
+        }
+        resolved.children().into_iter().find_map(|child| self.find_call_performing(child, matches))
     }
 
     /// Warn about each `handle` whose body never performs the handled effect. Handlers are
@@ -1848,6 +1963,17 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
         for entry in &to_remove {
             if let Some(pos) = self.subtype_matching_effect(&list, |_| false, entry, Variance::Covariant, new_bindings)
+            {
+                list.remove(pos);
+            }
+            // Each use of the effect may name different `par` places
+            let none = TypeBindings::default();
+            let par = |effect: &Type| {
+                matches!(effect, Type::Application(_, arguments)
+                if arguments.iter().all(|argument| self.par_borrows_within(argument, argument, &none)))
+            };
+            while let Some(pos) =
+                self.subtype_matching_effect(&list, |i| !par(&list[i]), entry, Variance::Covariant, new_bindings)
             {
                 list.remove(pos);
             }

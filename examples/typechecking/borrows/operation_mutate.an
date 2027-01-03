@@ -1,0 +1,60 @@
+use (_x: ref t): Unit = ()
+
+effect Log 'p =
+    log: fn I32 -> Unit can Mutate 'p
+    count: fn Unit -> Usz
+
+log_to (v: mut 'v (Vec I32)) (body: once fn Unit => Unit can Log 'v, Mutate 'v, ef): Unit can Mutate 'v, Panic, ef =
+    handle body ()
+    | log x ->
+        push v x
+        resume ()
+    | count () -> resume (len v)
+
+clear_on_count (v: mut 'v (Vec I32)) (body: once fn Unit => Unit can Log 'v, Mutate 'v, ef): Unit can Mutate 'v, Panic, ef =
+    handle body ()
+    | log _ -> resume ()
+    | count () ->
+        clear v
+        resume 0
+
+holds_nothing (): Unit can Panic, Fail =
+    var v = Vec.of [1, 2, 3]
+    log_to v do
+        first = get v 0
+        use first
+        log 4
+        _ = count ()
+
+holds_across_log (): Unit can Panic, Fail =
+    var v = Vec.of [1, 2, 3]
+    log_to v do
+        first = get v 0
+        log 4
+        use first
+
+holds_across_count (): Unit can Panic, Fail =
+    var v = Vec.of [1, 2, 3]
+    log_to v do
+        first = get v 0
+        _ = count ()
+        use first
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/borrows/operation_mutate.an:18:9
+// 17 |     | count () ->
+// 18 |         clear v	// error: This mutates 'v, but count does not declare `can Mutate` for it
+//    |         ^^^^^^^
+// 19 |         resume 0
+// 
+// examples/typechecking/borrows/operation_mutate.an:34:13
+// 32 |         first = get v 0
+// 33 |         log 4	// note: first may be invalidated by this mutation
+//    |         -----
+// 34 |         use first	// error: first may have been invalidated by an earlier mutation
+//    |             ^^^^^
+// 
+// Found 2 errors and 0 warnings
+

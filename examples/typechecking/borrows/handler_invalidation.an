@@ -1,0 +1,138 @@
+effect Plain =
+    plain: fn Unit -> Unit
+
+mutates_before_resume (): Unit can Panic, Fail =
+    var v = Vec.of [1, 2, 3]
+    handle
+        first = get v 0
+        plain ()
+        use first
+    | plain () ->
+        push v 4
+        resume ()
+
+shrinks_while_streaming (): Unit can Panic =
+    var v = Vec.of [1, 2, 3]
+    handle Stream.stream (ref v)
+    | emit _ ->
+        _ = pop v
+        resume ()
+
+branch_only (): Unit can Panic =
+    var v = Vec.of [1, 2, 3]
+    handle plain ()
+    | plain () ->
+        push v 4
+        resume ()
+
+use (_x: ref t): Unit = ()
+
+clear_on_plain (body: once fn Unit => Unit can Plain, ef) (v: mut 'v (Vec I32)): Unit can Mutate 'v, ef =
+    handle body ()
+    | plain () ->
+        clear v
+        resume ()
+
+through_function (): Unit can Panic, Fail =
+    var v = Vec.of [1, 2, 3]
+    body = do
+        first = get v 0
+        plain ()
+        use first
+    clear_on_plain body v
+
+// The closure was written outside the handle, so it may hold a reference across plain
+closure_from_outside (): Unit can Panic, Fail =
+    var v = Vec.of [1, 2, 3]
+    body = do
+        first = get v 0
+        plain ()
+        use first
+    handle body ()
+    | plain () ->
+        clear v
+        resume ()
+
+// The same closure written within the handle is checked where it performs plain
+closure_from_inside (): Unit can Panic, Fail =
+    var v = Vec.of [1, 2, 3]
+    handle
+        body = do
+            first = get v 0
+            plain ()
+            use first
+        body ()
+    | plain () ->
+        clear v
+        resume ()
+
+body_mutates_later (): Unit can Panic, Fail =
+    var v = Vec.of [1, 2, 3]
+    handle
+        first = get v 0
+        plain ()
+        use first
+        push v 4
+    | plain () -> resume ()
+
+closure_holds_nothing (): Unit can Panic, Fail =
+    var v = Vec.of [1, 2, 3]
+    handle
+        body = do
+            plain ()
+            first = get v 0
+            use first
+        body ()
+    | plain () ->
+        push v 4
+        resume ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/borrows/handler_invalidation.an:9:13
+//  8 |         plain ()
+//  9 |         use first	// error: first may have been invalidated by an earlier mutation
+//    |             ^^^^^
+// 10 |     | plain () ->
+// 11 |         push v 4	// note: first may be invalidated by this mutation
+//    |         --------
+// 12 |         resume ()
+// 
+// examples/typechecking/borrows/handler_invalidation.an:16:12
+// 15 |     var v = Vec.of [1, 2, 3]
+//    |     // error: 'v may be mutated by a handler while this call is suspended
+// 16 |     handle Stream.stream (ref v)
+//    |            ^^^^^^^^^^^^^^^^^^^^
+// 17 |     | emit _ ->
+// 18 |         _ = pop v	// note: the handler mutates it here
+//    |             -----
+// 19 |         resume ()
+// 
+// examples/typechecking/borrows/handler_invalidation.an:42:20
+// 41 |         use first
+//    |     // error: a place an argument performing effects refers to cannot alias a place it mutates in this use of clear_on_plain, but 'v was used for both
+// 42 |     clear_on_plain body v
+//    |                    ^^^^
+// 
+// examples/typechecking/borrows/handler_invalidation.an:51:12
+// 50 |         use first
+// 51 |     handle body ()	// error: 'v may be mutated by a handler while this call is suspended
+//    |            ^^^^^^^
+// 52 |     | plain () ->
+// 53 |         clear v	// note: the handler mutates it here
+//    |         -------
+// 54 |         resume ()
+// 
+// examples/typechecking/borrows/handler_invalidation.an:63:17
+// 62 |             plain ()
+// 63 |             use first	// error: first may have been invalidated by an earlier mutation
+//    |                 ^^^^^
+// 64 |         body ()
+// 65 |     | plain () ->
+// 66 |         clear v	// note: first may be invalidated by this mutation
+//    |         -------
+// 67 |         resume ()
+// 
+// Found 5 errors and 0 warnings
+

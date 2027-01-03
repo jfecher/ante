@@ -287,6 +287,7 @@ pub enum Token {
     Once,
     Or,
     Owned,
+    Par,
     Pure,
     Imm,
     Ref,
@@ -393,6 +394,7 @@ impl Token {
                 | Once
                 | Or
                 | Owned
+                | Par
                 | Pure
                 | Imm
                 | Ref
@@ -600,6 +602,7 @@ impl Display for Token {
             Token::Once => write!(f, "once"),
             Token::Or => write!(f, "or"),
             Token::Owned => write!(f, "owned"),
+            Token::Par => write!(f, "par"),
             Token::Pure => write!(f, "pure"),
             Token::Imm => write!(f, "imm"),
             Token::Return => write!(f, "return"),
@@ -729,6 +732,7 @@ pub fn lookup_keyword(word: &str) -> Option<Token> {
         "once" => Some(Token::Once),
         "or" => Some(Token::Or),
         "owned" => Some(Token::Owned),
+        "par" => Some(Token::Par),
         "pure" => Some(Token::Pure),
         "imm" => Some(Token::Imm),
         "ref" => Some(Token::Ref),

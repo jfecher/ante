@@ -1,0 +1,39 @@
+import Std.Sync.Thread.spawn, scoped, join
+
+// The function a task runs may be written in a branch of an `if` or `match`
+main () =
+    base = 10
+    choice = 0
+    limit: Maybe I32 = Some 3
+
+    results = scoped do
+        from_if = spawn (if choice == 0 then (do base + 1) else (do base + 2))
+        from_match = spawn (match choice | 0 -> (do 1) | _ -> (do 2))
+        from_chain = spawn (if limit is Some n and n > 2 then (do base + 5) else (do base))
+        join from_if, join from_match, join from_chain
+    println results
+
+    // Only the branch taken makes its function, which drops what it owns once
+    length = scoped do
+        task = spawn (if choice == 0 then
+                guard = Guard "then"
+                move fn () -> len guard.name
+            else
+                guard = Guard "otherwise"
+                move fn () -> len guard.name
+            )
+        join task
+    println length
+
+type Guard = name: String
+
+impl drop_guard: Drop Guard with
+    drop guard = dbg "dropped ${guard.name}"
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 11, 1, 15
+// 4
+
+// expected stderr:
+// dropped then

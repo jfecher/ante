@@ -211,3 +211,9 @@ impl drop_deque: Drop (Deque t) with
             for i in 0 .. d.len do
                 drop (trust_me do deref (slot d i))
             deallocate d.data
+
+#pub
+impl send_deque {Send t}: Send (Deque t)
+
+#pub
+impl sync_deque {Sync t}: Sync (Deque t)

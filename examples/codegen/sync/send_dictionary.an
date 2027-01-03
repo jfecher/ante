@@ -1,0 +1,14 @@
+import Std.Collections.HashMap.module, type, impl
+
+// The hasher a HashMap holds is a dictionary, which is Send if its impl's parameters are
+main () =
+    var map: HashMap String I32 = HashMap.empty ()
+    _ = insert map "a" 1
+    send map
+    println "sent"
+
+send {Send t} (_x: ref t): Unit = ()
+
+// args: --delete-binary --no-color
+// expected stdout:
+// sent

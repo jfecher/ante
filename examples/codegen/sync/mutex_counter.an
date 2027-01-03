@@ -1,24 +1,19 @@
-import Std.Sync.Thread.spawn
-import Std.Sync.Mutex.module, type
-import Std.Sync.Arc.module, type, impl
+import Std.Sync.Thread.spawn, scoped
+import Std.Sync.Mutex.module, type, impl
 
-// Two threads each increment a value guarded by a Mutex 1000 times.
+// Two tasks each increment a value guarded by a borrowed Mutex 1000 times.
 // with_lock should prevent any partial updates so the final value is exactly 2000.
-worker (m: Arc (Mutex U32)): Unit =
-    for _ in 0..1000 do
-        with_lock (as_ref m) fn v ->
-            v += 1
-
 main () =
-    m = Arc.of (Mutex.of 0)
-    c1 = clone m
-    c2 = clone m
-    t1 = spawn (do worker c1)
-    t2 = spawn (do worker c2)
-    join t1
-    join t2
-    println (with_lock (as_ref m) (fn count -> count.*))
+    count = Mutex.of 0
+    scoped fn () ->
+        _ = spawn (fn () -> worker count)
+        _ = spawn (fn () -> worker count)
+    println (with_lock count (fn count -> count.*))
+
+worker (count: ref Mutex U32): Unit =
+    for _ in 0..1000 do
+        with_lock count fn count ->
+            count += 1
 
 // args: --delete-binary --no-color
 // expected stdout: 2000
-

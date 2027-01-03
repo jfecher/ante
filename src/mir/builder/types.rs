@@ -232,7 +232,12 @@ where
 
     /// The identity of the effect `name` applied to `args` within evidence
     pub(super) fn effect_key_of(&self, name: TopLevelName, args: Option<&[TCType]>) -> EffectKey {
-        let args = mapvec(args.unwrap_or(&[]), |arg| self.convert_type(arg, None));
+        let kinds = self.declare_named(name).kinds;
+        // An effect may be performed where other places are allowed, so its key leaves them out
+        let args = mapvec(args.unwrap_or(&[]).iter().enumerate(), |(index, arg)| match kinds.get(index) {
+            Some(Kind::Place) => Type::UNIT,
+            _ => self.convert_type(arg, None),
+        });
         EffectKey { effect: EffectName::Declared(name), args }
     }
 

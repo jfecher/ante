@@ -1055,6 +1055,12 @@ impl<'a, 'b> TypeConverter<'a, 'b> {
                     None => (place, Kind::Place),
                 }
             },
+            crate::parser::cst::TypeKind::Par(place) => {
+                let (place, mode) = self.convert_par_place(place);
+                let none = TypeBindings::default();
+                let mode = mode.unwrap_or(PlaceMode::ParImm);
+                (Type::apply_place_mode(&place, mode, &none, &none), Kind::Place)
+            },
             crate::parser::cst::TypeKind::NoClosureEnv => (Type::NO_CLOSURE_ENV, Kind::Type),
             crate::parser::cst::TypeKind::Tuple(elements) => {
                 let elements = mapvec(elements, |t| self.convert_with_kind(t, Kind::Type));
@@ -1271,7 +1277,12 @@ impl<'a, 'b> TypeConverter<'a, 'b> {
             ParameterType::new(typ, param.is_implicit)
         });
         self.in_signature_parameter = outer_in_signature_parameter;
-        let environment = match function.environment.as_ref() {
+        let par = function.environment.as_deref().and_then(|environment| match &environment.kind {
+            cst::TypeKind::Par(places) => Some((places, &environment.location)),
+            _ => None,
+        });
+        let mut environment = match function.environment.as_ref() {
+            Some(_) if par.is_some() => Type::NO_CLOSURE_ENV,
             Some(environment) => self.convert_with_place(environment, ElidedPlace::Infer),
             None => Type::NO_CLOSURE_ENV,
         };
@@ -1287,8 +1298,53 @@ impl<'a, 'b> TypeConverter<'a, 'b> {
         let effects = self.with_elided_place(ElidedPlace::Infer, |this| {
             this.convert_effects_clause(function.effects.as_deref(), implicit_effects)
         });
+        if let Some((places, location)) = par {
+            environment = self.convert_par_environment(places, &parameters, &return_type, &effects, location);
+        }
         let once = if function.once { Type::ONCE } else { Type::MANY };
         Type::Function(Shared::new(FunctionType { once, parameters, environment, return_type, effects }))
+    }
+
+    /// The environment `[par places]` of a function with the given parameters, return type and effects
+    fn convert_par_environment(
+        &mut self, places: &cst::Type, parameters: &[ParameterType], return_type: &Type, effects: &Type,
+        location: &Location,
+    ) -> Type {
+        let [parameter] = parameters else {
+            self.db.accumulate(Diagnostic::ParFunctionParameters { location: location.clone() });
+            return Type::ERROR;
+        };
+        let none = TypeBindings::default();
+        let places = match self.convert_par_place(places) {
+            (places, Some(mode)) => Type::apply_place_mode(&places, mode, &none, &none),
+            (places, None) => places,
+        };
+        let storage = if self.in_signature_parameter { self.next_omitted() } else { self.next_type_variable() };
+        let effects = self.without_mutations(effects);
+        Type::par_env(self.db, storage, places, parameter.typ.clone(), return_type.clone(), effects)
+    }
+
+    /// The effects a `[par 'p]` function's environment is typed with, which leave out its `Mutate 'p`
+    fn without_mutations(&self, effects: &Type) -> Type {
+        let none = TypeBindings::default();
+        let mutate = super::prelude_type_name(self.db, "Mutate");
+        let mut entries = Type::canonicalize_effects(std::slice::from_ref(effects), &none, &none);
+        entries.retain(|entry| {
+            !matches!(entry, Type::Application(..))
+                || entry.effect_head(&none, &none) != Some(Origin::TopLevelDefinition(mutate))
+        });
+        Type::effects(&entries, &none, &none)
+    }
+
+    /// The place after a `par` and its mode, if one was written
+    fn convert_par_place(&mut self, place: &cst::Type) -> (Type, Option<PlaceMode>) {
+        match &place.kind {
+            cst::TypeKind::PlaceMode(kind, place) => {
+                let mode = PlaceMode::par(PlaceMode::of_reference(*kind));
+                (self.convert_with_kind(place, Kind::Place), Some(mode))
+            },
+            _ => (self.convert_with_kind(place, Kind::Place), None),
+        }
     }
 
     /// Convert `typ` with `place` for its elided places
@@ -1440,9 +1496,9 @@ impl<'a, 'b> TypeConverter<'a, 'b> {
     }
 }
 
-/// Hack: true if `item` defines the pair type, which is written infix
-fn is_pair_item(item: &cst::TopLevelItem, context: &DesugarContext) -> bool {
-    matches!(item.kind.name(), cst::ItemName::Single(name) if context[name].as_str() == ",")
+/// Hack: true if `item` defines a type of this name, for the Prelude types which are printed specially
+fn is_item_named(item: &cst::TopLevelItem, context: &DesugarContext, name: &str) -> bool {
+    matches!(item.kind.name(), cst::ItemName::Single(item_name) if context[item_name].as_str() == name)
 }
 
 /// Collect the distinct place of each reference in `typ`, except within function types
@@ -2127,10 +2183,26 @@ impl Type {
         }
     }
 
-    /// The environment of the resume of a handler. This is [PrimitiveType::ResumeEnv] applied to
-    /// the places resume may not outlive.
-    pub(crate) fn resume_env(places: Type) -> Type {
-        Type::Application(Shared::new(Type::Primitive(PrimitiveType::ResumeEnv)), Shared::new(vec![places]))
+    /// The environment of a resume: the places it may not outlive, its handles and the effects it performs
+    pub(crate) fn resume_env(places: Type, handles: Type, effects: Type) -> Type {
+        let arguments = vec![places, handles, effects];
+        Type::Application(Shared::new(Type::Primitive(PrimitiveType::ResumeEnv)), Shared::new(arguments))
+    }
+
+    /// The environment of a `[par places]` function kept in `storage`
+    pub(crate) fn par_env(
+        db: &DbHandle, storage: Type, places: Type, parameter: Type, return_type: Type, effects: Type,
+    ) -> Type {
+        let name = super::prelude_type_name(db, "ParEnv");
+        let constructor = Type::UserDefined(Origin::TopLevelDefinition(name));
+        Type::Application(Shared::new(constructor), Shared::new(vec![storage, places, parameter, return_type, effects]))
+    }
+
+    /// If this is the environment of a `[par 'p]` function, returns `'p`
+    pub(crate) fn par_env_places(&self, db: &DbHandle, bindings: &TypeBindings) -> Option<Type> {
+        let (name, args) = self.definition_head(bindings)?;
+        let args = args.filter(|args| args.len() == 5)?;
+        (name == super::prelude_type_name(db, "ParEnv")).then(|| args[1].clone())
     }
 
     /// True if this is the environment of a handler's resume
@@ -2384,7 +2456,11 @@ where
                     HiddenEnvironments::All => true,
                 } || (self.hide_unshared_environments && self.is_unshared_variable(environment));
 
-                if !has_env {
+                if let Some(places) = self.par_env_places(environment) {
+                    write!(f, " [par")?;
+                    self.fmt_place_arg(&places, false, false, f)?;
+                    write!(f, "] -> ")?;
+                } else if !has_env {
                     write!(f, " -> ")?;
                 } else if hidden {
                     write!(f, " => ")?;
@@ -2399,19 +2475,25 @@ where
                 self.elided_place = outer_place;
                 Ok(())
             }),
-            // The places a resume may not outlive are only written if there are any
+            // Only the places a resume may not outlive are written, if there are any
             Type::Application(constructor, args)
-                if matches!(constructor.follow(self.bindings), Type::Primitive(PrimitiveType::ResumeEnv))
-                    && args.iter().all(|arg| match arg.follow_all(self.bindings) {
-                        Type::Places(places) => places
-                            .iter()
-                            .flat_map(|places| places.iter())
-                            .all(|place| matches!(place, Type::Variable(_))),
-                        Type::Variable(_) => true,
-                        _ => false,
-                    }) =>
+                if matches!(constructor.follow(self.bindings), Type::Primitive(PrimitiveType::ResumeEnv)) =>
             {
-                write!(f, "ResumeEnv")
+                write!(f, "ResumeEnv")?;
+                let unknown = |arg: &Type| match arg.follow_all(self.bindings) {
+                    Type::Places(places) => {
+                        places.iter().flat_map(|places| places.iter()).all(|place| matches!(place, Type::Variable(_)))
+                    },
+                    Type::Variable(_) => true,
+                    _ => false,
+                };
+                match args.first().filter(|places| !unknown(places)) {
+                    Some(places) => {
+                        write!(f, " ")?;
+                        self.fmt_type(places, true, f)
+                    },
+                    None => Ok(()),
+                }
             },
             Type::Application(constructor, args) => {
                 let constructor = constructor.follow(self.bindings);
@@ -2421,7 +2503,7 @@ where
 
                 // A type whose arguments are all omitted is written like a type without any
                 try_parenthesize(parenthesize && shown != 0, f, |f| {
-                    let is_pair = item.as_ref().is_some_and(|(item, context)| is_pair_item(item, context));
+                    let is_pair = item.as_ref().is_some_and(|(item, context)| is_item_named(item, context, ","));
 
                     if is_pair && args.len() == 2 {
                         self.fmt_type(&args[0], true, f)?;
@@ -2450,6 +2532,11 @@ where
                             } else if is_reference && self.in_signature {
                                 write!(f, " ")?;
                                 self.fmt_type(arg, !self.is_type_application(arg), f)?;
+                            } else if item
+                                .as_ref()
+                                .is_some_and(|(item, context)| is_item_named(item, context, "Mutate"))
+                            {
+                                self.fmt_mutated_places(arg, f)?;
                             } else if place_param || arg.follow(self.bindings).is_place_row() {
                                 self.fmt_moded_place_arg(arg, f)?;
                             } else {
@@ -2487,6 +2574,13 @@ where
                 if entries.is_empty() { write!(f, "()") } else { self.fmt_place_entries(&entries, false, f) }
             },
         }
+    }
+
+    /// If `environment` is that of a `[par 'p]` function, returns `'p`
+    fn par_env_places(&self, environment: &Type) -> Option<Type> {
+        let Type::Application(constructor, args) = environment else { return None };
+        let (item, context) = constructor.defining_item(self.bindings, self.db)?;
+        (args.len() == 5 && is_item_named(&item, &context, "ParEnv")).then(|| args[1].clone())
     }
 
     /// The number of trailing arguments of a type defined by `definition` to omit when printing,
@@ -2594,7 +2688,7 @@ where
         match typ.follow(self.bindings) {
             Type::Application(constructor, _) => {
                 let item = constructor.defining_item(self.bindings, self.db);
-                let is_pair = item.is_some_and(|(item, context)| is_pair_item(&item, &context));
+                let is_pair = item.is_some_and(|(item, context)| is_item_named(&item, &context, ","));
                 !is_pair && !constructor.is_reference_constructor(self.bindings)
             },
             _ => false,

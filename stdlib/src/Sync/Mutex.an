@@ -1,31 +1,51 @@
 import Std.C.malloc, free, VoidPtr
-import Std.Mem.transmute, null
+import Std.Mem.Type, transmute, null, offset_bytes, ptr_store, ptr_to_ref
+import Std.Sync.Atomic.module, type
 
 pthread_mutex_init: fn VoidPtr VoidPtr -> I32 = extern "pthread_mutex_init"
 pthread_mutex_lock: fn VoidPtr -> I32 = extern "pthread_mutex_lock"
 pthread_mutex_unlock: fn VoidPtr -> I32 = extern "pthread_mutex_unlock"
 pthread_mutex_destroy: fn VoidPtr -> I32 = extern "pthread_mutex_destroy"
 
+pthread_cond_init: fn VoidPtr VoidPtr -> I32 = extern "pthread_cond_init"
+pthread_cond_wait: fn VoidPtr VoidPtr -> I32 = extern "pthread_cond_wait"
+pthread_cond_signal: fn VoidPtr -> I32 = extern "pthread_cond_signal"
+pthread_cond_destroy: fn VoidPtr -> I32 = extern "pthread_cond_destroy"
+
 // This size should be large enough on mac & linux gcc at least.
 // TODO: Remove hard-coded sizes
 mutex_buf_size: Usz = 64
+cond_buf_size: Usz = 64
+
+// The states of a lock. A thread which may be waiting is signalled when the lock is released.
+free_lock: I32 = 0
+held: I32 = 1
+held_with_waiter: I32 = 2
 
 /// A mutual exclusion primitive that is useful for protecting data shared between threads. Can be created using `Mutex.of`.
 ///
-/// When locked (e.g. via `with_lock`) other threads trying to acquire the lock will block until the lock has been released by the original thread.
+/// When locked (e.g. via `with_lock`) other threads trying to acquire the lock will block until the lock has been released.
 ///
 /// If the thread that locked this mutex has aborted without releasing the lock, it may leave the mutex locked, potentially continuing to block other threads forever.
 #pub
 type Mutex t =
-    // Actually a pthread_mutex_t
+    // A pthread_mutex_t held only within `lock` and `unlock`, to wait for the lock or to signal a waiter
     raw: VoidPtr
+    // A pthread_cond_t signalled when the lock is released while a thread may be waiting
+    released: VoidPtr
+    // The lock itself, which any thread may release
+    state: Ptr (Atomic I32)
     value: t
 
 #pub
-of (value: t): Mutex t =
-    raw = malloc mutex_buf_size
+of (value: t): Mutex t = trust_me do
+    raw = malloc (mutex_buf_size + cond_buf_size + size_of (MkType: Type (Atomic I32)))
+    released = offset_bytes raw mutex_buf_size
+    state: Ptr (Atomic I32) = transmute (offset_bytes released cond_buf_size)
     _ = pthread_mutex_init raw (null ())
-    Mutex raw value
+    _ = pthread_cond_init released (null ())
+    ptr_store state (Atomic.of free_lock)
+    Mutex raw released state value
 
 /// Acquires the lock, blocking until it can be acquired, then runs `f`, then releases the
 /// lock, returning the result of `f`.
@@ -33,18 +53,49 @@ of (value: t): Mutex t =
 /// This may deadlock 
 #pub
 with_lock (m: ref Mutex t) (f: once fn (mut t) => r): r =
-    _ = pthread_mutex_lock m.raw
+    lock m
 
     // We have to use an unsafe conversion for the internal mutability here
     ref_to_mut: fn (ref t) -> mut t = fn r -> trust_me do transmute r
     result = f (ref_to_mut m.value)
 
-    _ = pthread_mutex_unlock m.raw
+    unlock m
     result
+
+/// Releases the lock, which must be held, runs `f`, which must not use the Mutex's value, then acquires the lock again
+#pub
+without_lock (m: ref Mutex t) (f: once fn Unit => Unit): Unit can Unsafe =
+    unlock m
+    f ()
+    lock m
+
+// `f` may be resumed on another thread, which a pthread_mutex_t could not be unlocked from
+lock (m: ref Mutex t): Unit = trust_me do
+    state = ptr_to_ref m.state
+    if Atomic.compare_and_swap state free_lock held != free_lock then
+        _ = pthread_mutex_lock m.raw
+        while Atomic.swap state held_with_waiter != free_lock do
+            _ = pthread_cond_wait m.released m.raw
+        _ = pthread_mutex_unlock m.raw
+
+unlock (m: ref Mutex t): Unit = trust_me do
+    if Atomic.swap (ptr_to_ref m.state) free_lock == held_with_waiter then
+        // Holding `raw` keeps this signal from coming before a thread which is about to wait
+        _ = pthread_mutex_lock m.raw
+        _ = pthread_cond_signal m.released
+        _ = pthread_mutex_unlock m.raw
 
 #pub
 impl drop_mutex: Drop (Mutex t) with
     drop (m: Mutex t) =
+        _ = pthread_cond_destroy m.released
         _ = pthread_mutex_destroy m.raw
         free m.raw
         drop m.value
+
+// Only the thread holding the lock touches the value
+#pub
+impl send_mutex {Send t}: Send (Mutex t)
+
+#pub
+impl sync_mutex {Send t}: Sync (Mutex t)

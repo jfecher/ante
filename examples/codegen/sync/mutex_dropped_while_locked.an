@@ -1,0 +1,22 @@
+import Std.Sync.Thread.spawn, scoped
+import Std.Sync.Mutex.module, impl
+
+// The handled expression is never resumed, so it never releases the lock
+main () =
+    count = Mutex.of 0
+    handle
+        with_lock count fn count ->
+            yield ()
+            count += 1
+    | yield () -> ()
+
+    // A locked Mutex may still be dropped, on any thread
+    scoped do
+        _ = spawn (move fn () -> drop count)
+    println "dropped"
+
+effect Yield =
+    once yield: fn Unit -> Unit
+
+// args: --delete-binary --no-color
+// expected stdout: dropped

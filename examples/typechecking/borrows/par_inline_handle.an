@@ -1,0 +1,102 @@
+// An inline handle gives its branches each `par` function, which borrow their places until the handle ends
+effect Fork 'p =
+    fork: fn (once fn Unit [par 'p] -> Unit can Print, Mutate 'p) -> Unit can Mutate 'p
+
+shared_readers () =
+    total = 1
+    handle
+        fork do println total
+        fork do println total
+        println total
+    | fork task -> resume (task ())
+
+host_writes_reader () =
+    var total = 1
+    handle
+        fork do println total
+        total := 3
+    | fork task -> resume (task ())
+
+branch_reads_writer () =
+    var total = 1
+    handle
+        fork do total := 2
+    | fork task ->
+        println total
+        resume (task ())
+
+branch_writes_reader () =
+    var total = 1
+    handle
+        fork do println total
+    | fork task ->
+        total := 5
+        resume (task ())
+
+after_handle () =
+    var total = 1
+    handle
+        fork do total := 2
+    | fork task -> resume (task ())
+    total := 3
+    println total
+
+writer_of_other () =
+    var first = 1
+    var second = 1
+    handle
+        fork do first := 2
+        // No task has borrowed second yet
+        second := 4
+        fork do second := 3
+        println first
+    | fork task -> resume (task ())
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/borrows/par_inline_handle.an:17:9
+// 15 |     handle
+//    |         // note: a `par` function borrows it here, and may run in parallel
+// 16 |         fork do println total
+//    |         ---------------------
+// 17 |         total := 3	// error: 'total cannot be mutated while a `par` function borrows it
+//    |         ^^^^^^^^^^
+// 18 |     | fork task -> resume (task ())
+// 
+// examples/typechecking/borrows/par_inline_handle.an:25:17
+// 22 |     handle
+//    |         // note: a `par` function borrows it mutably here, and may run in parallel
+// 23 |         fork do total := 2
+//    |         ------------------
+// 24 |     | fork task ->
+//    |         // error: 'total cannot be used while a `par` function borrows it mutably
+// 25 |         println total
+//    |                 ^^^^^
+// 26 |         resume (task ())
+// 
+// examples/typechecking/borrows/par_inline_handle.an:33:9
+// 30 |     handle
+//    |         // note: a `par` function borrows it here, and may run in parallel
+// 31 |         fork do println total
+//    |         ---------------------
+// 32 |     | fork task ->
+// 33 |         total := 5	// error: 'total cannot be mutated while a `par` function borrows it
+//    |         ^^^^^^^^^^
+// 34 |         resume (task ())
+// 
+// examples/typechecking/borrows/par_inline_handle.an:52:17
+// 47 |     handle
+//    |         // note: a `par` function borrows it mutably here, and may run in parallel
+// 48 |         fork do first := 2
+//    |         ------------------
+// 49 |         // No task has borrowed second yet
+// .. | 
+// 51 |         fork do second := 3
+//    |         // error: 'first cannot be used while a `par` function borrows it mutably
+// 52 |         println first
+//    |                 ^^^^^
+// 53 |     | fork task -> resume (task ())
+// 
+// Found 4 errors and 0 warnings
+

@@ -1,0 +1,141 @@
+import Std.Rc.type
+import Std.Box.type, impl
+import Std.Sync.Arc.type, impl
+import Std.Sync.Mutex.type, impl
+
+type Point = x: I32, y: I32
+
+type Tree =
+    | Leaf
+    | Node (Box Tree) I32 (Box Tree)
+
+type Holder t = value: t
+
+type Raw = pointer: Ptr I32
+
+shared type Frozen = count: I32
+
+shared mut type Counter = count: I32
+
+send {Send t} (_x: ref t): Unit = ()
+sync {Sync t} (_x: ref t): Unit = ()
+
+generic {Send t} (x: ref t): Unit = send x
+
+missing (x: ref t): Unit = send x
+
+plain_data (point: ref Point) (holder: ref Holder Point) (pair: ref (I32, String)) (frozen: ref Frozen): Unit =
+    send point
+    sync point
+    send holder
+    send pair
+    send frozen
+    send (ref point)
+    generic point
+
+// A recursive type is Send if everything else in it is
+recursive (tree: ref Tree): Unit =
+    send tree
+    sync tree
+
+containers (v: ref Vec I32) (arc: ref Arc (Mutex (Vec I32))): Unit =
+    send v
+    send arc
+    sync arc
+
+functions (point: ref Point): Unit =
+    var count = 0
+    reader = do count + point.x
+    send reader
+
+rejected (raw: ref Raw) (counter: ref Counter) (rc: ref Rc I32 'p) (holder: ref Holder Raw) (arc: ref Arc (Rc I32 'p)): Unit =
+    send raw
+    send counter
+    sync counter
+    send rc
+    holds_rc = do rc
+    send holds_rc
+    send holder
+    send arc
+
+// A Mutex makes its value Sync, but only if it is Send
+mutex_of_rc (mutex: ref Mutex (Rc I32 'p)) (fine: ref Mutex (Vec I32)): Unit =
+    sync fine
+    sync mutex
+
+type Token t = id: I32
+
+impl send_token {Send t}: Send (Token t)
+
+// An impl written for a type decides whether it is Send, whatever its fields are
+conditional (number: ref Token I32) (pointer: ref Token (Ptr I32)): Unit =
+    send number
+    send pointer
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/send_sync.an:25:28
+//    | // error: No implicit found for type Send t required by send
+// 25 | missing (x: ref t): Unit = send x
+//    |                            ^^^^
+// 
+// examples/typechecking/send_sync.an:52:5
+// 51 | rejected (raw: ref Raw) (counter: ref Counter) (rc: ref Rc I32 'p) (holder: ref Holder Raw) (arc: ref Arc (Rc I32 'p)): Unit =
+// 52 |     send raw	// error: No implicit found for type Send Raw required by send
+//    |     ^^^^
+// 53 |     send counter
+// 
+// examples/typechecking/send_sync.an:53:5
+// 52 |     send raw
+//    |     // error: No implicit found for type Send (Counter (mut '_)) required by send
+// 53 |     send counter
+//    |     ^^^^
+// 54 |     sync counter
+// 
+// examples/typechecking/send_sync.an:54:5
+// 53 |     send counter
+//    |     // error: No implicit found for type Sync (Counter (mut '_)) required by sync
+// 54 |     sync counter
+//    |     ^^^^
+// 55 |     send rc
+// 
+// examples/typechecking/send_sync.an:55:5
+// 54 |     sync counter
+// 55 |     send rc	// error: No implicit found for type Send (Rc I32 (mut 'p)) required by send
+//    |     ^^^^
+// 56 |     holds_rc = do rc
+// 
+// examples/typechecking/send_sync.an:57:5
+// 56 |     holds_rc = do rc
+//    |     // error: No implicit found for type Send (fn Unit => ref 'rc (Rc I32 (mut 'p))) required by send
+// 57 |     send holds_rc
+//    |     ^^^^
+// 58 |     send holder
+// 
+// examples/typechecking/send_sync.an:58:5
+// 57 |     send holds_rc
+// 58 |     send holder	// error: No implicit found for type Send (Holder Raw) required by send
+//    |     ^^^^
+// 59 |     send arc
+// 
+// examples/typechecking/send_sync.an:59:5
+// 58 |     send holder
+//    |     // error: No implicit found for type Send (Arc (Rc I32 (mut 'p))) required by send
+// 59 |     send arc
+//    |     ^^^^
+// 
+// examples/typechecking/send_sync.an:64:5
+// 63 |     sync fine
+//    |     // error: No implicit found for type Sync (Mutex (Rc I32 (mut 'p))) required by sync
+// 64 |     sync mutex
+//    |     ^^^^
+// 
+// examples/typechecking/send_sync.an:73:5
+// 72 |     send number
+//    |     // error: No implicit found for type Send (Token (Ptr I32)) required by send
+// 73 |     send pointer
+//    |     ^^^^
+// 
+// Found 10 errors and 0 warnings
+

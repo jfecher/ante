@@ -1,5 +1,5 @@
-// A thread's result is dropped exactly once, whether the thread is dropped, detached or joined
-import Std.Sync.Thread.module
+// A task's result is dropped exactly once, whether the task is dropped or joined
+import Std.Sync.Thread.spawn, join, spawn_task, Spawn, Task
 import Std.Sync.Arc.module, type, impl
 import Std.Sync.Atomic.module, type
 import Std.Time.sleep
@@ -16,21 +16,29 @@ impl drop_counted: Drop Counted with
 main () =
     drops = Arc.of (Atomic.of 0)
 
-    // A dropped thread keeps running, and drops its result when it finishes
+    // A dropped task keeps running, and drops its result when it finishes
     start_and_drop (clone drops)
-    Thread.detach (start (clone drops))
 
-    joined = Thread.join (start (clone drops))
+    joined = join (start (clone drops))
     drop joined
+
+    // A task which is never started drops what its function captured
+    never_started (clone drops)
 
     wait_for (as_ref drops) 3
     println (load (as_ref drops))
 
-start (drops: Arc (Atomic U32)): Thread.Thread Counted can Panic =
-    Thread.spawn (do Counted drops)
+start (drops: Arc (Atomic U32)): Task Counted can Spawn '() =
+    spawn (move fn () -> Counted drops)
 
-start_and_drop (drops: Arc (Atomic U32)): Unit can Panic =
-    _thread = start drops
+start_and_drop (drops: Arc (Atomic U32)): Unit can Spawn '() =
+    _task = start drops
+
+never_started (drops: Arc (Atomic U32)): Unit =
+    counted = Counted drops
+    handle
+        _task = spawn (move fn () -> counted)
+    | spawn_task _ -> resume ()
 
 // Give the other threads up to a second to finish
 wait_for (drops: ref Atomic U32) (expected: U32): Unit can Fs =

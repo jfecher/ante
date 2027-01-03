@@ -1,0 +1,17 @@
+import Std.Sync.Thread.Task, Spawn, spawn, scoped, join
+
+// A task which borrows nothing may be spawned for any handler of `Spawn`
+main () =
+    numbers = Vec.of [1, 2, 3]
+    total = scoped do
+        borrowing = spawn do len numbers
+        join (constant ()) + join borrowing
+    println total
+    constant () |> join |> println
+
+constant (): Task Usz can Spawn 'p = spawn do 40
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 43
+// 40

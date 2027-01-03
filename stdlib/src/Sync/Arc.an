@@ -37,3 +37,10 @@ impl drop_arc: Drop (Arc t) with
         if previous == 1 then
             drop (deref inner.value)
             free a.ptr
+
+// Every clone may read the value, and the last one to be dropped drops it
+#pub
+impl send_arc {Send t} {Sync t}: Send (Arc t)
+
+#pub
+impl sync_arc {Send t} {Sync t}: Sync (Arc t)

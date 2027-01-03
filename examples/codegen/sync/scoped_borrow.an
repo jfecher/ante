@@ -1,0 +1,32 @@
+import Std.Sync.Thread.spawn, scoped, join
+
+// Every task is joined before `scoped` returns, so tasks may borrow locals
+main () =
+    numbers = Vec.of [1, 2, 3, 4, 5]
+    var totals = Totals 0 0
+    evens = mut totals.evens
+    odds = mut totals.odds
+
+    sum = scoped do
+        sum = spawn do sum_where numbers (fn _ -> true)
+        _ = spawn do evens := sum_where numbers (fn number -> number % 2 == 0)
+        _ = spawn do odds := sum_where numbers (fn number -> number % 2 == 1)
+        join sum
+
+    println sum
+    println totals.evens
+    println totals.odds
+
+type Totals = evens: I32, odds: I32
+
+sum_where (numbers: ref Vec I32) (include: fn I32 -> Bool): I32 =
+    var sum = 0
+    for number in numbers do
+        if include number then sum := sum + number
+    sum
+
+// args: --delete-binary --no-color
+// expected stdout:
+// 15
+// 6
+// 9

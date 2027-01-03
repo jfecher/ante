@@ -866,6 +866,11 @@ impl<'a> CstDisplay<'a> {
                 self.fmt_type(place, context, f)?;
                 write!(f, ")")
             },
+            TypeKind::Par(place) => {
+                write!(f, "(par ")?;
+                self.fmt_par_place(place, context, f)?;
+                write!(f, ")")
+            },
             TypeKind::NoClosureEnv => write!(f, "{}", NO_CLOSURE_ENV_STRING),
             TypeKind::Tuple(elements) => self.fmt_tuple_type(elements, context, f),
             TypeKind::EffectUnion(operands) => {
@@ -896,6 +901,18 @@ impl<'a> CstDisplay<'a> {
     fn fmt_place_path(&self, path: &cst::PlacePath, context: &impl IdStore, f: &mut Formatter) -> std::fmt::Result {
         self.fmt_type_name(path.root, context, f)?;
         write!(f, "{}", cst::Segments(&path.segments))
+    }
+
+    /// Print the place after a `par`, as `mut 'a` rather than `(mut 'a)`
+    fn fmt_par_place(&self, place: &Type, context: &impl IdStore, f: &mut Formatter) -> std::fmt::Result {
+        match &place.kind {
+            TypeKind::PlaceMode(kind, place) => {
+                self.fmt_reference_type(*kind, f)?;
+                write!(f, " ")?;
+                self.fmt_type(place, context, f)
+            },
+            _ => self.fmt_type(place, context, f),
+        }
     }
 
     fn fmt_reference_type(&self, kind: ReferenceKind, f: &mut Formatter) -> std::fmt::Result {
@@ -1020,6 +1037,11 @@ impl<'a> CstDisplay<'a> {
 
         match function_type.environment.as_deref() {
             Some(environment) if self.is_unnamed_environment(environment, context) => write!(f, " => ")?,
+            Some(Type { kind: TypeKind::Par(place), .. }) => {
+                write!(f, " [par ")?;
+                self.fmt_par_place(place, context, f)?;
+                write!(f, "] -> ")?;
+            },
             Some(environment) => {
                 write!(f, " [")?;
                 self.fmt_type(environment, context, f)?;

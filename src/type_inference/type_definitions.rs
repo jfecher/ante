@@ -274,11 +274,17 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
 
             match &cst_operation_type.kind {
                 cst::TypeKind::Function(function) => {
+                    let mut effects = vec![effect.clone()];
                     if function.effects.is_some() {
-                        let location = cst_operation_type.location.clone();
-                        self.compiler.accumulate(Diagnostic::EffectOperationWithEffectClause { location });
+                        match self.declared_operation_mutations(&operation_type, &effect) {
+                            Some(mutations) => effects.extend(mutations),
+                            None => {
+                                let location = cst_operation_type.location.clone();
+                                self.compiler.accumulate(Diagnostic::EffectOperationWithEffectClause { location });
+                            },
+                        }
                     }
-                    operation_type = self.set_effect_on_function_type(operation_type, effect);
+                    operation_type = self.set_effects_on_function_type(operation_type, effects);
                 },
                 _ => {
                     let location = cst_operation_type.location.clone();
@@ -326,11 +332,28 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
         })
     }
 
-    /// Given an effect operation's function type, set its effect row to the closed singleton containing `effect_type`.
-    fn set_effect_on_function_type(&self, method_type: Type, effect_type: Type) -> Type {
-        Self::map_function_type(method_type, "set_effect_on_function_type", |function_type| {
-            function_type.effects = Type::Effects(Some(Shared::new(vec![effect_type])));
+    /// Given an effect operation's function type, set its effect row to the closed row of `effects`
+    fn set_effects_on_function_type(&self, method_type: Type, effects: Vec<Type>) -> Type {
+        Self::map_function_type(method_type, "set_effects_on_function_type", |function_type| {
+            function_type.effects = Type::Effects(Some(Shared::new(effects)));
         })
+    }
+
+    /// The effects an operation declared, if each is a `Mutate` of place parameters of its effect
+    fn declared_operation_mutations(&self, operation_type: &Type, effect: &Type) -> Option<Vec<Type>> {
+        let Type::Function(function) = self.follow_type(operation_type) else { return None };
+        let parameters = match effect {
+            Type::Application(_, parameters) => parameters.as_slice(),
+            _ => &[],
+        };
+        let declared = self.collect_effects(&function.effects, &types::TypeBindings::default());
+        let names_parameters = |effect: &Type| {
+            self.mutated_places(effect).is_some_and(|places| {
+                let entries = Type::canonicalize_places(&[places], &self.bindings, &Default::default());
+                entries.iter().all(|entry| parameters.contains(entry))
+            })
+        };
+        declared.iter().all(names_parameters).then_some(declared)
     }
 
     fn map_function_type(method_type: Type, caller: &str, f: impl FnOnce(&mut types::FunctionType)) -> Type {

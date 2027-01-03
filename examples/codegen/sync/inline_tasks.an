@@ -1,0 +1,28 @@
+import Std.Sync.Thread.spawn, join, run_task, Spawn, spawn_task
+
+// `Spawn` can be handled without threads, here by running each task as soon as it is spawned
+main () =
+    var log = Vec.of ["start"]
+
+    answer = run_inline do
+        task = spawn do
+            push log "task"
+            42
+        _ = spawn do println "printed by a task"
+        join task
+
+    push log "end"
+    println answer
+    println log
+
+run_inline (body: once fn Unit => a can Spawn 'p, Mutate 'm, e): a can Mutate 'm, Mutate 'p, Fs, Net, e =
+    handle body ()
+    | spawn_task task ->
+        run_task task
+        resume ()
+
+// args: --delete-binary --no-color
+// expected stdout:
+// printed by a task
+// 42
+// [start, task, end]
