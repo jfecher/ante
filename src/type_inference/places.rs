@@ -1178,13 +1178,7 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
             },
             // A function holds its environment's places plus whatever its result may refer to
             Type::Function(function) => {
-                let closures = self.pending_closures_of(&function.environment);
-                if closures.is_empty() {
-                    self.collect_place_entries(&function.environment, out);
-                }
-                for closure in closures {
-                    self.collect_pending_capture_places(closure, out);
-                }
+                self.collect_environment_entries(function, out);
                 self.collect_place_entries(&function.effects, out);
 
                 // TODO: This keeps tests working but seems like a hack, investigate further
@@ -1197,6 +1191,17 @@ impl<'local, 'inner> TypeChecker<'local, 'inner> {
                 out.extend(returned.into_iter().filter(|entry| !supplied.contains(entry)));
             },
             Type::Primitive(_) | Type::Generic(_) | Type::Variable(_) | Type::UserDefined(_) | Type::U32(_) => (),
+        }
+    }
+
+    /// Collect each place the environment of `function` may refer to
+    pub(super) fn collect_environment_entries(&self, function: &FunctionType, out: &mut Vec<PlaceEntry>) {
+        let closures = self.pending_closures_of(&function.environment);
+        if closures.is_empty() {
+            self.collect_place_entries(&function.environment, out);
+        }
+        for closure in closures {
+            self.collect_pending_capture_places(closure, out);
         }
     }
 

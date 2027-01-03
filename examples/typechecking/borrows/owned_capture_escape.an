@@ -1,0 +1,112 @@
+import Std.Collections.Vec
+
+type R = x: I32
+
+impl drop_r: Drop R with
+    drop (_r: R) = ()
+
+effect Ask =
+    ask: fn Unit -> I32
+
+show (_x: ref R): Unit = ()
+use (_x: ref I32): Unit = ()
+same (r: ref R): ref R = r
+same_i32 (x: ref I32): ref I32 = x
+call (f: fn Unit => a): a = f ()
+
+// A closure holds its own copy of what it captures by value, which is gone once the closure is
+returns_copied_capture () =
+    n = 1i32
+    x = call (move fn () -> same_i32 n)
+    use x
+
+returns_moved_capture () =
+    r = R 2
+    show (call (move fn () -> same r))
+
+returns_from_named_closure () =
+    n = 3i32
+    f = move fn () -> same_i32 n
+    use (f ())
+
+returns_part_of_capture () =
+    v: Vec I32 = Vec.of [1, 2, 3]
+    use (call (move fn () -> get v 0))
+
+move_handle_returns_capture () =
+    n = 4i32
+    x = move handle
+            _ = ask ()
+            same_i32 n
+        | ask () -> resume 1
+    use x
+
+// These are fine
+returns_captured_reference (r: ref 'r R) = move fn () -> same r
+
+borrowing_closure () =
+    n = 5i32
+    f = do same_i32 n
+    use (f ())
+
+assigns_its_own_copy () =
+    var n = 6i32
+    bump = move fn () ->
+        n += 1
+        n
+    _ = bump ()
+
+// The reference passed in refers to the variable outside the closure
+returns_its_argument () =
+    n = 7i32
+    f = move fn (x: ref I32) ->
+        use n
+        x
+    use (f n)
+
+main () = ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/borrows/owned_capture_escape.an:20:29
+// 19 |     n = 1i32
+//    |     // error: This reference to n outlives the closure which captures n by value
+//    |     // note: n is captured by value here
+// 20 |     x = call (move fn () -> same_i32 n)
+//    |               --------------^^^^^^^^^^
+// 21 |     use x
+// 
+// examples/typechecking/borrows/owned_capture_escape.an:25:31
+// 24 |     r = R 2
+//    |     // error: This reference to r outlives the closure which captures r by value
+//    |     // note: r is captured by value here
+// 25 |     show (call (move fn () -> same r))
+//    |                 --------------^^^^^^
+// 
+// examples/typechecking/borrows/owned_capture_escape.an:29:23
+// 28 |     n = 3i32
+//    |     // error: This reference to n outlives the closure which captures n by value
+//    |     // note: n is captured by value here
+// 29 |     f = move fn () -> same_i32 n
+//    |         --------------^^^^^^^^^^
+// 30 |     use (f ())
+// 
+// examples/typechecking/borrows/owned_capture_escape.an:34:30
+// 33 |     v: Vec I32 = Vec.of [1, 2, 3]
+//    |     // error: This reference to v! outlives the closure which captures v by value
+//    |     // note: v is captured by value here
+// 34 |     use (call (move fn () -> get v 0))
+//    |                --------------^^^^^^^
+// 
+// examples/typechecking/borrows/owned_capture_escape.an:40:13
+// 38 |     x = move handle
+// 39 |             _ = ask ()	// note: n is captured by value here
+//    | ----------------------
+//    |             // error: This reference to n outlives the move handle body which captures n by value
+// 40 |             same_i32 n
+//    |             ^^^^^^^^^^
+// 41 |         | ask () -> resume 1
+// 
+// Found 5 errors and 0 warnings
+

@@ -1,0 +1,123 @@
+import Std.Collections.Vec
+
+type R = x: I32
+
+impl drop_r: Drop R with
+    drop (_r: R) = ()
+
+take (_r: R): Unit = ()
+show (_x: ref R): Unit = ()
+both (_x: ref R) (_u: Unit): Unit = ()
+both_i32 (_x: ref I32) (_u: Unit): Unit = ()
+same (r: ref R): ref R = r
+two (f: fn Unit => Unit) (_u: Unit): Unit = f ()
+two_once (f: once fn Unit => Unit) (_u: Unit): Unit = f ()
+
+// An argument is only used once those after it are evaluated, so they cannot move what it refers to
+temporary_then_move () =
+    r = R 1
+    both (same r) (take r)
+
+variable_then_move () =
+    r = R 2
+    x = same r
+    both x (take r)
+
+closure_then_move () =
+    r = R 3
+    two (do show r) (take r)
+
+callee_then_move () =
+    r = R 4
+    f = do show r
+    f (take r)
+
+tuple_then_move () =
+    r = R 5
+    _pair = same r, take r
+
+temporary_then_mutation () =
+    var v: Vec I32 = Vec.of [1, 2, 3]
+    both_i32 (get v 0) (push v 4)
+
+variable_then_mutation () =
+    var v: Vec I32 = Vec.of [1, 2, 3]
+    x = get v 0
+    both_i32 x (push v 4)
+
+// These are fine
+later_argument_only_reads () =
+    var v: Vec Usz = Vec.of [1, 2, 3]
+    push v (len v)
+
+reassigned () =
+    var r = R 6
+    both (same r) (r := R 7)
+
+unrelated_move () =
+    r = R 8
+    other = R 9
+    both (same r) (take other)
+
+// The closure moved `r` into itself before `other` is moved
+closure_owning_what_it_uses () =
+    r = R 10
+    other = R 11
+    two_once (do take r) (take other)
+
+main () = ()
+
+// args: --check --no-color
+// expected exit status: 1
+// expected stderr:
+// examples/typechecking/borrows/in_flight_references.an:19:11
+// 18 |     r = R 1
+//    |     // error: This reference may refer to r which has already been moved
+//    |     // note: r was previously moved here
+// 19 |     both (same r) (take r)
+//    |           ^^^^^^        -
+// 
+// examples/typechecking/borrows/in_flight_references.an:24:10
+// 23 |     x = same r
+//    |     // error: This reference may refer to r which has already been moved
+//    |     // note: r was previously moved here
+// 24 |     both x (take r)
+//    |          ^       -
+// 
+// examples/typechecking/borrows/in_flight_references.an:28:10
+// 27 |     r = R 3
+//    |     // error: This reference may refer to r which has already been moved
+//    |     // note: r was previously moved here
+// 28 |     two (do show r) (take r)
+//    |          ^^^^^^^^^        -
+// 
+// examples/typechecking/borrows/in_flight_references.an:33:5
+// 32 |     f = do show r
+//    |     // error: This reference may refer to r which has already been moved
+//    |     // note: r was previously moved here
+// 33 |     f (take r)
+//    |     ^       -
+// 
+// examples/typechecking/borrows/in_flight_references.an:37:13
+// 36 |     r = R 5
+//    |     // error: This reference may refer to r which has already been moved
+//    |     // note: r was previously moved here
+// 37 |     _pair = same r, take r
+//    |             ^^^^^^       -
+// 
+// examples/typechecking/borrows/in_flight_references.an:41:15
+// 40 |     var v: Vec I32 = Vec.of [1, 2, 3]
+//    |     // error: This value may have been invalidated by an earlier mutation
+//    |     // note: it may be invalidated by this mutation
+// 41 |     both_i32 (get v 0) (push v 4)
+//    |               ^^^^^^^   --------
+// 
+// examples/typechecking/borrows/in_flight_references.an:46:14
+// 45 |     x = get v 0
+//    |     // error: x may have been invalidated by an earlier mutation
+//    |     // note: x may be invalidated by this mutation
+// 46 |     both_i32 x (push v 4)
+//    |              ^  --------
+// 
+// Found 7 errors and 0 warnings
+

@@ -625,7 +625,8 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
                 let (in_place_count, first_move) = (self.finished_in_place.len(), self.lambda_moves.len());
                 self.find_unhandled_lambdas(&call);
                 let reentry_errors = self.reentry_errors;
-                self.walk_in_flight(call.arguments.iter().map(|argument| argument.expr), depth);
+                let arguments = call.arguments.iter().map(|argument| argument.expr);
+                self.walk_in_flight(Some(call.function), arguments, depth);
                 let in_place = self.take_in_place(in_place_count);
                 let moved = self.flag_lambda_moves(in_place, first_move, expr, None);
                 if let Some((path, name)) = self.instantiated_callee(call.function) {
@@ -649,10 +650,10 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
             },
             Expr::TypeAnnotation(annotation) => self.walk_expr(annotation.lhs, depth, usage),
             Expr::Constructor(constructor) => {
-                self.walk_in_flight(constructor.fields.iter().map(|(_, field)| *field), depth);
+                self.walk_in_flight(None, constructor.fields.iter().map(|(_, field)| *field), depth);
             },
             Expr::Handle(handle) => self.walk_handle(&handle, expr, depth),
-            Expr::ArrayLiteral(elements) => self.walk_in_flight(elements.iter().copied(), depth),
+            Expr::ArrayLiteral(elements) => self.walk_in_flight(None, elements.iter().copied(), depth),
             Expr::Variable(path) => self.walk_variable(path, expr, usage),
             Expr::Chain(chain) => self.walk_chain(&chain, depth, usage),
             Expr::Fallthrough if !self.diverged => self.fall_through(expr),
@@ -692,17 +693,55 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
     }
 
     /// Walks expressions which are evaluated in order and only used once the last one is. Each is
-    /// in flight while those after it are evaluated.
-    fn walk_in_flight(&mut self, exprs: impl IntoIterator<Item = ExprId>, depth: ScopeDepth) {
+    /// in flight while those after it are evaluated, and so is `callee`, which was already walked.
+    fn walk_in_flight(
+        &mut self, callee: Option<ExprId>, exprs: impl IntoIterator<Item = ExprId>, depth: ScopeDepth,
+    ) {
         let start = self.in_flight.len();
-        for expr in exprs {
+        let mut waiting = Vec::new();
+        if let Some(callee) = callee {
+            // The type of a function being called names what its arguments refer to as well
+            let function = self.tc.expr_function_type(callee);
+            self.wait(callee, &mut waiting, |tc, entries| {
+                function.inspect(|function| tc.collect_environment_entries(function, entries));
+            });
+        }
+        let mut exprs = exprs.into_iter().peekable();
+        while let Some(expr) = exprs.next() {
             self.walk_expr(expr, depth, Use::MOVE);
             // A literal owns nothing, and the name of an intrinsic is not a value at all
             if !matches!(self.tc.resolved_expr(expr).as_ref(), Expr::Literal(_)) {
                 self.in_flight.push(expr);
             }
+            // A loop part runs within the call, so what it moves is not moved while the others wait
+            if !waiting.is_empty() && !self.tc.is_loop_part(expr) {
+                waiting.retain(|(waited, tick, entries)| !self.check_still_valid(*waited, *tick, entries));
+            }
+            // Nothing is evaluated after the last one, so it never waits
+            if exprs.peek().is_some() {
+                self.wait(expr, &mut waiting, |tc, entries| {
+                    tc.expr_types.get(&expr).inspect(|typ| tc.collect_place_entries(typ, entries));
+                });
+            }
         }
         self.in_flight.truncate(start);
+    }
+
+    /// Add `expr` to `waiting` with the tick it was evaluated at, if `collect` finds a place it
+    /// refers to which is not already moved
+    fn wait(
+        &self, expr: ExprId, waiting: &mut Vec<(ExprId, u32, Vec<PlaceEntry>)>,
+        collect: impl FnOnce(&TypeChecker, &mut Vec<PlaceEntry>),
+    ) {
+        if !self.checks_references() {
+            return;
+        }
+        let mut entries = Vec::new();
+        collect(self.tc, &mut entries);
+        entries.retain(|entry| self.moved_referent(entry).is_none());
+        if !entries.is_empty() {
+            waiting.push((expr, self.moves.tick(), entries));
+        }
     }
 
     /// True if control never continues after evaluating `expr`. This should match each case
@@ -981,6 +1020,45 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
                 Some(location) => self.report_escape(atom, location, carrier.as_ref()),
                 None => self.report_escape(atom, name, carrier.as_ref()),
             }
+        }
+    }
+
+    /// Error if what the lambda returns or performs may refer to its own copy of a by-value capture
+    fn check_owned_captures_stay(&mut self, lambda: ExprId, body: ExprId, handle: bool) {
+        if !self.checks_references() {
+            return;
+        }
+        let owned = self.captures_by_value(lambda);
+        let Some(function) = self.tc.expr_function_type(lambda).filter(|_| !owned.is_empty()) else { return };
+
+        let mut atoms = Vec::new();
+        self.collect_place_atoms(&function.return_type, &mut atoms);
+        let returned = atoms.len();
+        self.collect_place_atoms(&function.effects, &mut atoms);
+        let is_owned = |atom: &Place| matches!(atom.root, PlaceRoot::Variable(name) if owned.contains(&name));
+        if !atoms.iter().any(is_owned) {
+            return;
+        }
+        // What a parameter refers to is the caller's, which may be the variable captured from
+        let mut exempt = Vec::new();
+        for parameter in &function.parameters {
+            self.collect_place_atoms(&parameter.typ, &mut exempt);
+        }
+        // A `par` function borrowing a capture is done by the time whatever handles its effect returns
+        let by_par = self.tc.par_only_entries(&function.effects);
+        exempt.extend(by_par.into_iter().filter_map(PlaceEntry::concrete));
+
+        for (index, atom) in atoms.into_iter().enumerate() {
+            let PlaceRoot::Variable(root) = atom.root else { continue };
+            if !owned.contains(&root) || exempt.contains(&atom) || !self.reported_escapes.insert(atom.clone()) {
+                continue;
+            }
+            let names = self.tc.current_extended_context();
+            let (name, capture) = (atom.display_name(names), names[root].to_string());
+            let escapes_at = if index < returned { self.narrow_value_expr(body) } else { lambda };
+            let (location, captured_at) = (escapes_at.locate(self.tc), lambda.locate(self.tc));
+            let diagnostic = Diagnostic::OwnedCaptureEscapes { name, capture, location, captured_at, handle };
+            self.tc.compiler.accumulate(diagnostic);
         }
     }
 
@@ -1996,27 +2074,14 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
             self.check_par_borrowed(ParAccess::Use, &entries, &by_par, &locator.locate(self.tc));
         }
 
-        for entry in &entries {
-            let EntryRoot::Concrete(root @ PlaceRoot::Variable(_)) = entry.root else { continue };
-            let path = Place { root, segments: entry.segments.clone() }.stable_prefix();
-
-            if let Some((moved_path, moved_in)) = self.moves.moved(&path)
-                && !self.moves.errored.contains(moved_path)
-            {
-                let (moved_path, moved_in) = (moved_path.clone(), moved_in.clone());
-                let name = moved_path.display_name(self.tc.current_extended_context());
-                let location = locator.locate(self.tc);
-                self.tc.compiler.accumulate(Diagnostic::ReferenceToMovedValue { name, location, moved_in });
-                self.moves.errored.insert(moved_path);
-            }
-        }
+        self.check_none_moved(&entries, &locator);
 
         let unstable: Vec<_> = entries.into_iter().filter(PlaceEntry::is_unstable).collect();
         let Some(holder) = holder.filter(|_| !unstable.is_empty()) else { return };
         let location = locator.locate(self.tc);
 
         if let Some((name, invalidated_at)) = self.invalidation(holder, &unstable) {
-            let location = location.clone();
+            let (name, location) = (Some(name), location.clone());
             let reentry = self.reentry_sites.contains(&invalidated_at);
             self.reentry_errors += reentry as usize;
             let diagnostic = Diagnostic::UseOfInvalidatedReference { name, location, invalidated_at, reentry };
@@ -2026,6 +2091,48 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         if let Some(uses) = self.uses.last_mut() {
             uses.entry(holder.clone()).or_insert((location, unstable));
         }
+    }
+
+    /// The moved place `entry` refers into and where it was moved
+    fn moved_referent(&self, entry: &PlaceEntry) -> Option<(&Place, &Location)> {
+        let EntryRoot::Concrete(root @ PlaceRoot::Variable(_)) = entry.root else { return None };
+        self.moves.moved(&Place { root, segments: entry.segments.clone() }.stable_prefix())
+    }
+
+    /// Report each of `entries` which was moved. True if any was.
+    fn check_none_moved(&mut self, entries: &[PlaceEntry], locator: &impl Locateable) -> bool {
+        let mut any_moved = false;
+        for entry in entries {
+            let Some((moved_path, moved_in)) = self.moved_referent(entry) else { continue };
+            any_moved = true;
+            if !self.moves.errored.contains(moved_path) {
+                let (moved_path, moved_in) = (moved_path.clone(), moved_in.clone());
+                let name = moved_path.display_name(self.tc.current_extended_context());
+                let location = locator.locate(self.tc);
+                self.tc.compiler.accumulate(Diagnostic::ReferenceToMovedValue { name, location, moved_in });
+                self.moves.errored.insert(moved_path);
+            }
+        }
+        any_moved
+    }
+
+    /// Report one of `entries`, which the waiting value of `expr` refers to, being moved or
+    /// mutated since `tick`. True if one was.
+    fn check_still_valid(&mut self, expr: ExprId, tick: u32, entries: &[PlaceEntry]) -> bool {
+        if self.check_none_moved(entries, &expr) {
+            return true;
+        }
+        if self.moves.tick() == tick {
+            return false;
+        }
+        let unstable: Vec<_> = entries.iter().filter(|entry| entry.is_unstable()).cloned().collect();
+        let Some(invalidated_at) = self.moves.invalidated_since(tick, &unstable).cloned() else { return false };
+        let names = self.tc.current_extended_context();
+        let name = self.tc.try_build_move_path(expr).map(|holder| holder.display_name(names));
+        let location = self.narrow_value_expr(expr).locate(self.tc);
+        let diagnostic = Diagnostic::UseOfInvalidatedReference { name, location, invalidated_at, reentry: false };
+        self.tc.compiler.accumulate(diagnostic);
+        true
     }
 
     /// The name of `holder` and where it was invalidated, if a mutation since it was assigned invalidates `entries`
@@ -2768,6 +2875,10 @@ impl<'a, 'local, 'inner> BorrowChecker<'a, 'local, 'inner> {
         let diverged = self.diverged;
         self.walk_and_check_escapes(lambda.body, body_depth, Use::MOVE);
         self.check_parameter_places(&lambda.parameters, body_depth);
+        let handle = kind == LambdaKind::HandleBody;
+        if kind == LambdaKind::Closure || (handle && lambda.is_move) {
+            self.check_owned_captures_stay(lambda_expr, lambda.body, handle);
+        }
         if is_loop_part && !self.diverged {
             self.drop_reassigned_since(self.moves.scope_count() - 1, DropSlot::After(lambda.body));
         }

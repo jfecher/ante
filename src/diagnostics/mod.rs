@@ -401,7 +401,8 @@ pub enum Diagnostic {
         moved_in: Location,
     },
     UseOfInvalidatedReference {
-        name: String,
+        /// The variable holding the reference, unless it is a temporary value
+        name: Option<String>,
         location: Location,
         invalidated_at: Location,
         /// True if a closure called again while it is suspended is what mutates
@@ -580,6 +581,16 @@ pub enum Diagnostic {
         name: Option<String>,
         location: Location,
         declared_at: Location,
+    },
+    /// A reference to a capture leaves the closure or `move handle` body which took it by value
+    OwnedCaptureEscapes {
+        name: String,
+        /// The captured variable `name` is or is part of
+        capture: String,
+        location: Location,
+        captured_at: Location,
+        /// True if a `move handle` body is what captures it, rather than a closure
+        handle: bool,
     },
     /// A resume leaves the function or handle whose handlers the code it resumes relies on
     ResumeOutlivesHandlers {
@@ -1131,7 +1142,7 @@ impl Diagnostic {
                 format!("{place} may be mutated if a handler calls this closure again while this call is suspended")
             },
             Diagnostic::UseOfInvalidatedReference { name, location: _, invalidated_at: _, reentry: _ } => {
-                format!("{} may have been invalidated by an earlier mutation", color_name(name))
+                format!("{} may have been invalidated by an earlier mutation", place_or(name, "This value"))
             },
             Diagnostic::PlacesMayAlias { function, first, second, place, location: _ } => {
                 let function = color_name(function);
@@ -1363,6 +1374,11 @@ impl Diagnostic {
                     color_keyword("handle"),
                 )
             },
+            Diagnostic::OwnedCaptureEscapes { name, capture, location: _, captured_at: _, handle } => {
+                let (name, capture) = (color_name(name), color_name(capture));
+                let owner = if *handle { format!("{} body", color_keyword("move handle")) } else { "closure".into() };
+                format!("This reference to {name} outlives the {owner} which captures {capture} by value")
+            },
             Diagnostic::EscapingReference { name, location: _, declared_at: _ } => {
                 if let Some(name) = name {
                     format!("This reference to {} outlives its scope", color_name(name))
@@ -1496,6 +1512,7 @@ impl Diagnostic {
             | Diagnostic::ResumeUsedAsValue { location, .. }
             | Diagnostic::ResumeOutlivesHandlers { location, .. }
             | Diagnostic::ResumeOutlivesCapture { location, .. }
+            | Diagnostic::OwnedCaptureEscapes { location, .. }
             | Diagnostic::EscapingReference { location, .. } => location,
         }
     }
@@ -1520,15 +1537,14 @@ impl Diagnostic {
                 };
                 Some((location, format!("{} must be assigned again before {exit}", color_name(name))))
             },
-            Diagnostic::UseOfInvalidatedReference { name, location: _, invalidated_at, reentry: true } => {
-                let name = color_name(name);
-                let message = format!(
-                    "{name} may be invalidated if a handler calls this closure again while this call is suspended"
-                );
-                Some((invalidated_at, message))
+            Diagnostic::UseOfInvalidatedReference { name, location: _, invalidated_at, reentry } => {
+                let how = match reentry {
+                    true => "if a handler calls this closure again while this call is suspended",
+                    false => "by this mutation",
+                };
+                Some((invalidated_at, format!("{} may be invalidated {how}", place_or(name, "it"))))
             },
-            Diagnostic::UseOfInvalidatedReference { name, location: _, invalidated_at, reentry: false }
-            | Diagnostic::InvalidatedInRepeatedContext { name, location: _, invalidated_at, .. } => {
+            Diagnostic::InvalidatedInRepeatedContext { name, location: _, invalidated_at, .. } => {
                 let message = format!("{} may be invalidated by this mutation", color_name(name));
                 Some((invalidated_at, message))
             },
@@ -1608,6 +1624,9 @@ impl Diagnostic {
                     color_name(name)
                 );
                 Some((declared_at, note))
+            },
+            Diagnostic::OwnedCaptureEscapes { capture, captured_at, .. } => {
+                Some((captured_at, format!("{} is captured by value here", color_name(capture))))
             },
             Diagnostic::EscapingReference { name, declared_at, .. } => {
                 let message = if let Some(name) = name {

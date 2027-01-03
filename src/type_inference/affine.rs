@@ -445,6 +445,11 @@ impl MoveTracker {
         self.scopes.last_mut().unwrap().mutations.extend(mutations);
     }
 
+    /// The tick of the latest mutation
+    pub(super) fn tick(&self) -> u32 {
+        self.clock
+    }
+
     /// The number of mutations recorded so far
     pub(super) fn mutation_count(&self) -> usize {
         self.mutation_log.len()
@@ -508,7 +513,11 @@ impl MoveTracker {
 
     /// Where a mutation since `holder` was assigned may have invalidated one of its references to `entries`
     pub(super) fn invalidated(&self, holder: &Place, entries: &[PlaceEntry]) -> Option<&Location> {
-        let since = self.assigned_at(holder);
+        self.invalidated_since(self.assigned_at(holder), entries)
+    }
+
+    /// Where a mutation after the tick `since` may have invalidated a reference to one of `entries`
+    pub(super) fn invalidated_since(&self, since: u32, entries: &[PlaceEntry]) -> Option<&Location> {
         entries.iter().find_map(|entry| self.scopes.iter().find_map(|scope| scope.invalidating(entry, since)))
     }
 
